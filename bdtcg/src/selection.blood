@@ -112,6 +112,11 @@ pub fn SelectionSpace.new(move axes: Vec<ModifierAxis>) -> SelectionSpace {
 }
 
 /// The axes in enumeration order: the first varies slowest.
+pub fn SelectionSpace.axes(me: SelectionSpace) -> [ModifierAxis] {
+    me.axes_view()
+}
+
+/// The axes in enumeration order: the first varies slowest.
 pub fn SelectionSpace.axes_view(me: SelectionSpace) -> [ModifierAxis] {
     me.axes.view_of()
 }

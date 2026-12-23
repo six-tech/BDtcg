@@ -59,52 +59,142 @@ test "the document nests tokens with explicit types and their metadata" {
     }
 }
 
+priv fn export_grouped_order(tokens: bdtcg.ResolvedTokens) -> Vec<str> {
+    let groups: Vec<str> = []
+    for tok in tokens.items_view() {
+        let g = match try { Option.Some(std.text.split_once(tok.path, ".")?) } catch { std.NotFound { .. } => .None } {
+            .Some(pair) => pair.before,
+            .None => tok.path.clone(),
+        }
+        if !groups.contains(g) {
+            groups.push(move g)
+        }
+    }
+    let out: Vec<str> = []
+    for g in groups {
+        for tok in tokens.items_view() {
+            let tg = match try { Option.Some(std.text.split_once(tok.path, ".")?) } catch { std.NotFound { .. } => .None } {
+                .Some(pair) => pair.before,
+                .None => tok.path.clone(),
+            }
+            if tg == g {
+                out.push(tok.path.clone())
+            }
+        }
+    }
+    out
+}
+
+/// All 14 upstream resolving scenarios from `document_export.rs::scenarios()`.
+priv fn export_scenarios() -> Vec<(str, bdtcg.ResolvedTokens)> needs { bdtcg.ExprHook } fails { bdtcg.DtcgError, std.json.Bad } {
+    let rt_prev = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?
+    let .Some(prev) = rt_prev.preview_source(jparse(r#"{"size":{"lg":{"$value":12}}}"#)?, [])?.ready() else { assert false }
+    [
+        (
+            "merged_resolution::group_properties_merge_per_key_and_tokens_replace_whole",
+            layered_resolve([
+                jparse(r#"{"g":{"$type":"number","$description":"first","$deprecated":"old","$extensions":{"vendor":{"a":1,"b":1}},"t":{"$value":1,"$description":"kept?","$extensions":{"x":1}}}}"#)?,
+                jparse(r#"{"g":{"$description":"second","$extensions":{"vendor":{"b":2}},"t":{"$value":2},"u":{"$value":3}}}"#)?,
+            ])?,
+        ),
+        (
+            "merged_resolution::later_tokens_inherit_group_types_declared_by_earlier_sources",
+            layered_resolve([
+                jparse(r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?,
+                jparse(r#"{"size":{"lg":{"$value":12}}}"#)?,
+            ])?,
+        ),
+        (
+            "merged_resolution::extends_reaches_groups_in_other_sources_and_groups_produced_by_extends",
+            layered_resolve([
+                jparse(r#"{"base":{"$type":"number","x":{"$value":1},"inner":{"$type":"number","v":{"$value":2}}},"late":{"$extends":"{middle.inner}"}}"#)?,
+                jparse(r##"{"middle":{"$extends":"#/base","y":{"$value":3}},"theme":{"$extends":"{base}","x":{"$value":10}}}"##)?,
+            ])?,
+        ),
+        (
+            "merged_resolution::json_pointers_read_the_merged_structure",
+            layered_resolve([
+                jparse(r#"{"$extensions":{"palette":{"red":1,"blue":2}}}"#)?,
+                jparse(r##"{"$extensions":{"palette":{"blue":20}},"red":{"$type":"number","$value":{"$ref":"#/$extensions/palette/red"}},"blue":{"$type":"number","$ref":"#/$extensions/palette/blue"},"base":{"$type":"number","$value":7}}"##)?,
+                jparse(r##"{"copy":{"$type":"number","$value":{"$ref":"#/base/$value"}}}"##)?,
+            ])?,
+        ),
+        (
+            "merged_resolution::order_and_sources_keep_their_documented_meaning (overrides)",
+            layered_resolve([
+                jparse(r#"{"a":{"$type":"number","x":{"$value":1},"y":{"$value":2}},"b":{"$type":"number","z":{"$value":3}}}"#)?,
+                jparse(r#"{"a":{"x":{"$value":10}}}"#)?,
+            ])?,
+        ),
+        (
+            "merged_resolution::order_and_sources_keep_their_documented_meaning (extends)",
+            layered_resolve([
+                jparse(r#"{"base":{"$type":"number","p":{"$value":1},"q":{"$value":2}}}"#)?,
+                jparse(r#"{"theme":{"own":{"$type":"number","$value":3},"$extends":"{base}"},"after":{"$type":"number","$value":4}}"#)?,
+            ])?,
+        ),
+        (
+            "merged_resolution::previews_merge_the_previewed_source_last",
+            move prev,
+        ),
+        (
+            "merged_resolution::nested_groups_may_extend_the_same_target_but_real_cycles_fail",
+            layered_resolve([
+                jparse(r#"{"base":{"$type":"number","t":{"$value":1}},"a":{"$extends":"{base}","x":{"$extends":"{base}"}}}"#)?,
+            ])?,
+        ),
+        (
+            "token_metadata::tokens_expose_their_own_description_deprecation_and_extensions",
+            single_resolve(jparse(r#"{"g":{"$type":"number","$description":"group text","$extensions":{"group":true},"plain":{"$value":1},"described":{"$value":2,"$description":"token text","$extensions":{"k":1}},"flagged":{"$value":3,"$deprecated":true},"reasoned":{"$value":4,"$deprecated":"Use {g.plain}"},"kept":{"$value":5,"$deprecated":false}}}"#)?)?,
+        ),
+        (
+            "token_metadata::group_deprecation_is_inherited_until_a_nearer_value_overrides_it",
+            single_resolve(jparse(r#"{"legacy":{"$type":"number","$deprecated":"Use the new scale","a":{"$value":1},"b":{"$value":2,"$deprecated":false},"c":{"$value":3,"$deprecated":true},"inner":{"$deprecated":false,"d":{"$value":4},"deeper":{"$deprecated":true,"e":{"$value":5}}}}}"#)?)?,
+        ),
+        (
+            "token_metadata::deprecation_is_evaluated_on_the_merged_structure_and_through_extends",
+            layered_resolve([
+                jparse(r#"{"old":{"$type":"number","a":{"$value":1}}}"#)?,
+                jparse(r#"{"old":{"$deprecated":true,"b":{"$value":2}}}"#)?,
+                jparse(r#"{"base":{"$type":"number","$deprecated":"base is retired","$description":"base","x":{"$value":1}},"derived":{"$extends":"{base}","y":{"$value":2}},"revived":{"$extends":"{base}","$deprecated":false,"z":{"$value":3}}}"#)?,
+            ])?,
+        ),
+        (
+            "token_metadata::groups_with_resolved_tokens_are_listed_in_path_order",
+            single_resolve(jparse(r#"{"$description":"root","$extensions":{"vendor":{"x":1}},"z":{"$type":"number","t":{"$value":1}},"a":{"$type":"color","$description":"colors","nested":{"t":{"$value":{"colorSpace":"srgb","components":[0,0,0]}}},"empty":{}},"unused":{"$description":"no tokens"}}"#)?)?,
+        ),
+        (
+            "token_metadata::metadata_does_not_change_the_fingerprint (plain)",
+            single_resolve(jparse(r#"{"g":{"$type":"number","t":{"$value":1}}}"#)?)?,
+        ),
+        (
+            "token_metadata::metadata_does_not_change_the_fingerprint (annotated)",
+            single_resolve(jparse(r#"{"g":{"$type":"number","$description":"g","$deprecated":true,"$extensions":{"k":1},"t":{"$value":1,"$description":"t","$deprecated":"x","$extensions":{"k":2}}}}"#)?)?,
+        ),
+    ]
+}
+
 test "merged and metadata scenarios round trip" {
     provide { bdtcg.ExprHook.Disabled } {
-        export_assert_round_trip(layered_resolve([
-            jparse(r#"{"g":{"$type":"number","$description":"first","$deprecated":"old","$extensions":{"vendor":{"a":1,"b":1}},"t":{"$value":1,"$description":"kept?","$extensions":{"x":1}}}}"#)?,
-            jparse(r#"{"g":{"$description":"second","$extensions":{"vendor":{"b":2}},"t":{"$value":2},"u":{"$value":3}}}"#)?,
-        ])?)?
-        export_assert_round_trip(layered_resolve([
-            jparse(r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?,
-            jparse(r#"{"size":{"lg":{"$value":12}}}"#)?,
-        ])?)?
-        export_assert_round_trip(layered_resolve([
-            jparse(r#"{"base":{"$type":"number","x":{"$value":1},"inner":{"$type":"number","v":{"$value":2}}},"late":{"$extends":"{middle.inner}"}}"#)?,
-            jparse(r##"{"middle":{"$extends":"#/base","y":{"$value":3}},"theme":{"$extends":"{base}","x":{"$value":10}}}"##)?,
-        ])?)?
-        export_assert_round_trip(layered_resolve([
-            jparse(r#"{"$extensions":{"palette":{"red":1,"blue":2}}}"#)?,
-            jparse(r##"{"$extensions":{"palette":{"blue":20}},"red":{"$type":"number","$value":{"$ref":"#/$extensions/palette/red"}},"blue":{"$type":"number","$ref":"#/$extensions/palette/blue"},"base":{"$type":"number","$value":7}}"##)?,
-            jparse(r##"{"copy":{"$type":"number","$value":{"$ref":"#/base/$value"}}}"##)?,
-        ])?)?
-        export_assert_round_trip(layered_resolve([
-            jparse(r#"{"base":{"$type":"number","p":{"$value":1},"q":{"$value":2}}}"#)?,
-            jparse(r#"{"theme":{"own":{"$type":"number","$value":3},"$extends":"{base}"},"after":{"$type":"number","$value":4}}"#)?,
-        ])?)?
-        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?
-        let .Some(prev) = rt.preview_source(jparse(r#"{"size":{"lg":{"$value":12}}}"#)?, [])?.ready() else { assert false }
-        export_assert_round_trip(prev)?
-        export_assert_round_trip(layered_resolve([
-            jparse(r#"{"base":{"$type":"number","t":{"$value":1}},"a":{"$extends":"{base}","x":{"$extends":"{base}"}}}"#)?,
-        ])?)?
-        export_assert_round_trip(single_resolve(jparse(r#"{"g":{"$type":"number","$description":"group text","$extensions":{"group":true},"plain":{"$value":1},"described":{"$value":2,"$description":"token text","$extensions":{"k":1}},"flagged":{"$value":3,"$deprecated":true},"reasoned":{"$value":4,"$deprecated":"Use {g.plain}"},"kept":{"$value":5,"$deprecated":false}}}"#)?)?)?
-        export_assert_round_trip(single_resolve(jparse(r#"{"legacy":{"$type":"number","$deprecated":"Use the new scale","a":{"$value":1},"b":{"$value":2,"$deprecated":false},"c":{"$value":3,"$deprecated":true},"inner":{"$deprecated":false,"d":{"$value":4},"deeper":{"$deprecated":true,"e":{"$value":5}}}}}"#)?)?)?
-        export_assert_round_trip(layered_resolve([
-            jparse(r#"{"old":{"$type":"number","a":{"$value":1}}}"#)?,
-            jparse(r#"{"old":{"$deprecated":true,"b":{"$value":2}}}"#)?,
-            jparse(r#"{"base":{"$type":"number","$deprecated":"base is retired","$description":"base","x":{"$value":1}},"derived":{"$extends":"{base}","y":{"$value":2}},"revived":{"$extends":"{base}","$deprecated":false,"z":{"$value":3}}}"#)?,
-        ])?)?
-        export_assert_round_trip(single_resolve(jparse(r#"{"$description":"root","$extensions":{"vendor":{"x":1}},"z":{"$type":"number","t":{"$value":1}},"a":{"$type":"color","$description":"colors","nested":{"t":{"$value":{"colorSpace":"srgb","components":[0,0,0]}}},"empty":{}},"unused":{"$description":"no tokens"}}"#)?)?)?
+        let all = export_scenarios()?
+        assert all.len() == 14
+        for pair in all {
+            export_assert_round_trip(pair.1)?
+        }
     }
 }
 
 test "an interleaved resolution order comes back grouped" {
     provide { bdtcg.ExprHook.Disabled } {
-        let tokens = layered_resolve([
-            jparse(r#"{"a":{"$type":"number","x":{"$value":1},"y":{"$value":2}},"b":{"$type":"number","z":{"$value":3}}}"#)?,
-            jparse(r#"{"a":{"x":{"$value":10}}}"#)?,
-        ])?
+        let all = export_scenarios()?
+        let found: Option<bdtcg.ResolvedTokens> = .None
+        for pair in all {
+            if pair.0.ends_with("(overrides)") {
+                found = .Some(pair.1.clone())
+                break
+            }
+        }
+        let .Some(tokens) = found else { assert false }
         let order: Vec<str> = []
         for t in tokens.items_view() {
             order.push(t.path.clone())
@@ -116,6 +206,7 @@ test "an interleaved resolution order comes back grouped" {
             again_order.push(t.path.clone())
         }
         assert again_order == ["a.y", "a.x", "b.z"]
+        assert again_order == export_grouped_order(tokens)
     }
 }
 

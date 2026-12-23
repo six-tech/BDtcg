@@ -110,6 +110,32 @@ priv fn seen_record(move seen: SeenType, index: u64, token_type: TokenType) -> S
     }
 }
 
+/// Lazily enumerates `space` up to `limits.max_selections + 1` without
+/// materializing the full Cartesian product, then checks structure.
+pub fn check_structure_space_impl(
+    runtime: DtcgRuntime,
+    space: SelectionSpace,
+) -> Resolution<StructureReport> needs { ExprHook } fails { DtcgError } {
+    let limit = runtime.limits().max_selections
+    let taken: Vec<Vec<(str, str)>> = []
+    let it = space.iter()
+    loop {
+        match it.next() {
+            .Some(sel) => {
+                if taken.len() >= limit {
+                    fail .LimitExceeded {
+                        kind: "selections",
+                        limit,
+                    }
+                }
+                taken.push(move sel)
+            }
+            .None => break,
+        }
+    }
+    check_structure_impl(runtime, taken)?
+}
+
 /// Resolves every selection in `selections` and reports presence/type drift.
 pub fn check_structure_impl(
     runtime: DtcgRuntime,

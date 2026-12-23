@@ -116,18 +116,42 @@ priv fn check_source_items(resource: ResourceId, sources: std.json.Value) fails 
 
 priv fn unique_last_key_positions(keys: buf<str>) -> Vec<u64> {
     let n = std.buf.len<str>(keys)
-    let out: Vec<u64> = []
-    for i in 0u64..n {
-        let k = std.buf.get<str>(keys, i)
-        let is_last = for j in (i + 1)..n {
-            if std.buf.get<str>(keys, j) == k {
-                break false
+    let out: Vec<u64> = Vec.with_capacity<u64>(n)
+    if n <= 12 {
+        for i in 0u64..n {
+            let k = std.buf.get<str>(keys, i)
+            let seen_before = for prev in 0u64..i {
+                if std.buf.get<str>(keys, prev) == k {
+                    break true
+                }
+            } else {
+                false
             }
-        } else {
-            true
+            if seen_before {
+                continue
+            }
+            let last_idx = i
+            for j in (i + 1)..n {
+                if std.buf.get<str>(keys, j) == k {
+                    last_idx = j
+                }
+            }
+            out.push(last_idx)
         }
-        if is_last {
-            out.push(i)
+    } else {
+        let slots: Map<str, u64> = Map.new()
+        for i in 0u64..n {
+            let k = std.buf.get<str>(keys, i)
+            match slots.get_view(k) {
+                .Some(slot) => {
+                    out.set(slot, i) catch { std.NotFound { .. } => assert false }
+                }
+                .None => {
+                    let slot = out.len()
+                    slots.insert(k.clone(), slot)
+                    out.push(i)
+                }
+            }
         }
     }
     out

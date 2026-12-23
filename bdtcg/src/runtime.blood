@@ -206,7 +206,14 @@ pub fn DtcgRuntime.debug_summary(me: DtcgRuntime) -> str {
         ids.push(id.as_str())
     }
     let joined = std.text.join(ids, ", ")
-    "DtcgRuntime { root: $root_s, revision: ${me.catalog.revision()}, documents: [$joined] }"
+    let opts_s = std.text.show<RuntimeOptions>(me.options)
+    "DtcgRuntime { root: $root_s, options: $opts_s, catalog_revision: ${me.catalog.revision()}, documents: [$joined] }"
+}
+
+impl std.Show for DtcgRuntime {
+    fn show(x: DtcgRuntime, mut s: str) {
+        s.push(x.debug_summary())
+    }
 }
 
 /// The root resolver's modifiers with contexts and defaults in resolution order.
@@ -257,6 +264,16 @@ pub fn DtcgRuntime.check_structure(
     selections: [Vec<(str, str)>],
 ) -> Resolution<StructureReport> needs { ExprHook } fails { DtcgError } {
     check_structure_impl(me, selections)?
+}
+
+/// Lazily enumerates `space` up to `limits.max_selections` and reports
+/// presence/type differences across selections without materializing large
+/// Cartesian products.
+pub fn DtcgRuntime.check_structure_space(
+    me: DtcgRuntime,
+    space: SelectionSpace,
+) -> Resolution<StructureReport> needs { ExprHook } fails { DtcgError } {
+    check_structure_space_impl(me, space)?
 }
 
 /// Validates a selection across every reached resolver and completes defaults.

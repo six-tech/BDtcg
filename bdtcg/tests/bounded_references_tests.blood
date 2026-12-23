@@ -111,9 +111,9 @@ priv fn br_nested_pointer_chain(hops: u64, levels: u64) -> std.json.Value {
     doc.into_value()
 }
 
-test "deep document pointer hops hit alias depth limit without overflowing" {
+test "a hundred thousand document pointer hops hit alias depth limit without overflowing" {
     provide { bdtcg.ExprHook.Disabled } {
-        let raw = br_pointer_chain(2_000)
+        let raw = br_pointer_chain(100_000)
         let rt = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?
         let hit = try { let _ = rt.resolve([])?; false } catch { e => br_is_limit(e, "alias depth") }
         assert hit
@@ -122,7 +122,7 @@ test "deep document pointer hops hit alias depth limit without overflowing" {
 
 test "dependency collection counts document pointer hops" {
     provide { bdtcg.ExprHook.Disabled } {
-        let raw = br_pointer_chain(2_000)
+        let raw = br_pointer_chain(100_000)
         let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"answer":{"$type":"number","$value":1}}"#)?
         let hit = try {
             let _ = rt.replace_json_and_resolve_affected("tokens.json", raw, [], ["answer"])?
@@ -134,11 +134,11 @@ test "dependency collection counts document pointer hops" {
     }
 }
 
-test "deep alias hops hit alias depth limit without overflowing" {
+test "a hundred thousand alias hops hit alias depth limit without overflowing" {
     provide { bdtcg.ExprHook.Disabled } {
         let out = std.bytes.Bytes.new()
         out.push_str("{")
-        let n: u64 = 2_000
+        let n: u64 = 100_000
         for i in 0u64..(n - 1) {
             let idx = n - 1 - i
             let prev = idx - 1

@@ -44,7 +44,6 @@ pub fn Deprecation.to_json(me: Deprecation) -> std.json.Value {
 }
 
 /// One resolved token.
-@derive(std.Eq)
 pub struct ResolvedToken {
     pub path: str
     pub token_type: Option<str>
@@ -57,8 +56,47 @@ pub struct ResolvedToken {
     pub source: ResourceId
 }
 
+impl std.Eq for ResolvedToken {
+    fn eq(a: ResolvedToken, b: ResolvedToken) -> bool {
+        if a.path != b.path
+            || a.token_type != b.token_type
+            || a.description != b.description
+            || a.deprecated != b.deprecated
+            || a.source != b.source
+            || !json_eq(a.authored_value, b.authored_value)
+            || !json_eq(a.value, b.value)
+            || !json_eq(a.extensions, b.extensions)
+        {
+            return false
+        }
+        match a.snapshot {
+            .Some(sa) => match b.snapshot {
+                .Some(sb) => json_eq(sa, sb),
+                .None => false,
+            },
+            .None => b.snapshot.is_none(),
+        }
+    }
+}
+
+impl std.Show for ResolvedToken {
+    fn show(x: ResolvedToken, mut s: str) {
+        let tt = std.text.show<Option<str>>(x.token_type)
+        let av = json_encode_value(x.authored_value)
+        let v = json_encode_value(x.value)
+        let snap = match x.snapshot {
+            .Some(sv) => "Some(${json_encode_value(sv)})",
+            .None => "None",
+        }
+        let ext = json_encode_value(x.extensions)
+        let desc = std.text.show<Option<str>>(x.description)
+        let dep = std.text.show<Deprecation>(x.deprecated)
+        let src = x.source.as_str()
+        s.push("ResolvedToken { path: \"${x.path}\", token_type: $tt, authored_value: $av, value: $v, snapshot: $snap, extensions: $ext, description: $desc, deprecated: $dep, source: \"$src\" }")
+    }
+}
+
 /// A group of the merged token structure containing at least one resolved token.
-@derive(std.Eq)
 pub struct ResolvedGroup {
     pub path: str
     pub token_type: Option<str>
@@ -67,8 +105,28 @@ pub struct ResolvedGroup {
     pub extensions: std.json.Value
 }
 
+impl std.Eq for ResolvedGroup {
+    fn eq(a: ResolvedGroup, b: ResolvedGroup) -> bool {
+        a.path == b.path
+            && a.token_type == b.token_type
+            && a.description == b.description
+            && a.deprecated == b.deprecated
+            && json_eq(a.extensions, b.extensions)
+    }
+}
+
+impl std.Show for ResolvedGroup {
+    fn show(x: ResolvedGroup, mut s: str) {
+        let tt = std.text.show<Option<str>>(x.token_type)
+        let desc = std.text.show<Option<str>>(x.description)
+        let dep = std.text.show<Option<Deprecation>>(x.deprecated)
+        let ext = json_encode_value(x.extensions)
+        s.push("ResolvedGroup { path: \"${x.path}\", token_type: $tt, description: $desc, deprecated: $dep, extensions: $ext }")
+    }
+}
+
 /// One direct member of a group in resolution order.
-@derive(std.Eq)
+@derive(std.Eq, std.Show)
 pub enum GroupChild {
     Token { token: ResolvedToken }
     Group { group: ResolvedGroup }
@@ -90,13 +148,26 @@ pub fn GroupChild.name(me: GroupChild) -> str {
 }
 
 /// The resolved tokens and groups of one resolution, keeping resolution order.
-@derive(std.Eq)
 pub struct ResolvedTokens {
     priv tokens: Vec<ResolvedToken>
     priv token_index: Map<str, u64>
     priv groups: Vec<ResolvedGroup>
     priv group_index: Map<str, u64>
     priv fingerprint: str
+}
+
+impl std.Eq for ResolvedTokens {
+    fn eq(a: ResolvedTokens, b: ResolvedTokens) -> bool {
+        a.eq_semantic(b)
+    }
+}
+
+impl std.Show for ResolvedTokens {
+    fn show(x: ResolvedTokens, mut s: str) {
+        let toks = std.text.show<Vec<ResolvedToken>>(x.tokens)
+        let grps = std.text.show<Vec<ResolvedGroup>>(x.groups)
+        s.push("ResolvedTokens { tokens: $toks, groups: $grps, fingerprint: \"${x.fingerprint}\" }")
+    }
 }
 
 pub fn ResolvedTokens.new() -> ResolvedTokens {

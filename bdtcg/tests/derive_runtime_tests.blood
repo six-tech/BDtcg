@@ -81,7 +81,7 @@ impl bdtcg.DtcgTokens for DrRequired {
 @derive(std.Eq)
 priv struct DrShadowed {
     pub font: str
-    pub kind_type: str
+    pub r#type: str
     pub absent: Option<str>
     pub rest: Vec<str>
 }
@@ -98,52 +98,66 @@ impl bdtcg.DtcgTokens for DrShadowed {
         }
         DrShadowed {
             font: registry.convert<str>(ft)?,
-            kind_type: registry.convert<str>(tt)?,
+            r#type: registry.convert<str>(tt)?,
             absent,
             rest: [],
         }
     }
 }
 
-@derive(std.Eq)
-priv struct DrLeaf {
-    pub value: str
+@derive(Copy, std.Eq)
+priv struct DrLeaf<T> {
+    pub value: T
 }
 
-impl bdtcg.DtcgTokens for DrLeaf {
-    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrLeaf fails { bdtcg.DtcgError } {
+impl<T: bdtcg.FromDtcgValue> bdtcg.DtcgTokens for DrLeaf<T> {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrLeaf<T> fails { bdtcg.DtcgError } {
         let p = bdtcg.join_token_path(root, "value")
         let .Some(t) = tokens.get_view(p) else { fail .Projection { path: p, message: "required token is missing" } }
-        DrLeaf { value: registry.convert<str>(t)? }
+        DrLeaf { value: registry.convert<T>(t)? }
     }
 }
 
-@derive(std.Eq)
-priv struct DrWrapper {
-    pub inner: DrLeaf
+@derive(Copy, std.Eq)
+priv struct DrWrapper<N> {
+    pub inner: N
 }
 
-impl bdtcg.DtcgTokens for DrWrapper {
-    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrWrapper fails { bdtcg.DtcgError } {
-        DrWrapper { inner: bdtcg.DtcgTokens.project_at<DrLeaf>(tokens, registry, bdtcg.join_token_path(root, "inner"))? }
+impl<N: bdtcg.DtcgTokens> bdtcg.DtcgTokens for DrWrapper<N> {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrWrapper<N> fails { bdtcg.DtcgError } {
+        DrWrapper { inner: bdtcg.DtcgTokens.project_at<N>(tokens, registry, bdtcg.join_token_path(root, "inner"))? }
     }
 }
 
-@derive(std.Eq)
-priv struct DrHolder {
-    pub leaf: DrLeaf
-    pub font: Option<str>
-    pub rest: Vec<u8>
+@derive(Copy, std.Eq)
+priv struct DrHolder<T, R> {
+    pub leaf: DrLeaf<T>
+    pub font: Option<T>
+    pub rest: R
 }
 
-impl bdtcg.DtcgTokens for DrHolder {
-    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrHolder fails { bdtcg.DtcgError } {
-        let leaf = bdtcg.DtcgTokens.project_at<DrLeaf>(tokens, registry, bdtcg.join_token_path(root, "leaf"))?
-        let font: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "font")) {
-            .Some(t) => .Some(registry.convert<str>(t)?),
+impl<T: bdtcg.FromDtcgValue, R: std.Default> bdtcg.DtcgTokens for DrHolder<T, R> {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrHolder<T, R> fails { bdtcg.DtcgError } {
+        let leaf = bdtcg.DtcgTokens.project_at<DrLeaf<T>>(tokens, registry, bdtcg.join_token_path(root, "leaf"))?
+        let font: Option<T> = match tokens.get_view(bdtcg.join_token_path(root, "font")) {
+            .Some(t) => .Some(registry.convert<T>(t)?),
             .None => .None,
         }
-        DrHolder { leaf, font, rest: [] }
+        DrHolder { leaf, font, rest: std.Default.default<R>() }
+    }
+}
+
+@derive(std.Eq)
+priv struct DrPaletteShape {
+    pub main: str
+}
+
+impl bdtcg.DtcgTokens for DrPaletteShape {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrPaletteShape fails { bdtcg.DtcgError } {
+        let base = bdtcg.join_token_path(root, "palette")
+        let p = bdtcg.join_token_path(base, "primary")
+        let .Some(t) = tokens.get_view(p) else { fail .Projection { path: p, message: "required token is missing" } }
+        DrPaletteShape { main: registry.convert<str>(t)? }
     }
 }
 
@@ -223,24 +237,34 @@ test "present but unconvertible and missing required tokens fail" {
 test "generated code is hygienic and unraws field names" {
     provide { bdtcg.ExprHook.Disabled } {
         let .Some(s) = dr_runtime()?.project<DrShadowed>([])?.ready() else { assert false }
-        assert s == DrShadowed { font: "Inter", kind_type: "body", absent: .None, rest: [] }
+        assert s == DrShadowed { font: "Inter", r#type: "body", absent: .None, rest: [] }
     }
 }
 
 test "generic leaf and nested fields get their own bounds" {
     provide { bdtcg.ExprHook.Disabled } {
         let rt = dr_runtime()?
-        let .Some(holder) = rt.project<DrHolder>([])?.ready() else { assert false }
+        let .Some(holder) = rt.project<DrHolder<str, Vec<u8>>>([])?.ready() else { assert false }
         assert holder.leaf == DrLeaf { value: "teal" }
         assert holder.font == .Some("Inter")
+        assert holder.rest.is_empty()
         let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
-        let wrapper = bdtcg.DtcgTokens.project_at<DrWrapper>(tokens, bdtcg.TypeRegistry.default(), "wrapper")?
+        let wrapper = bdtcg.DtcgTokens.project_at<DrWrapper<DrLeaf<str>>>(tokens, bdtcg.TypeRegistry.default(), "wrapper")?
         assert wrapper.inner == DrLeaf { value: "nested" }
     }
 }
 
 test "derives named projection shapes with stable component metadata" {
-    assert bdtcg.DtcgComponentTokens.component_id<DrButton>() == "button"
+    provide { bdtcg.ExprHook.Disabled } {
+        assert bdtcg.DtcgComponentTokens.component_id<DrButton>() == "button"
+        assert std.mem.size_of<DrPaletteShape>() > 0
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"palette":{"primary":{"$type":"fontFamily","$value":"teal"}}}"#,
+        )?
+        let .Some(shape) = rt.project<DrPaletteShape>([])?.ready() else { assert false }
+        assert shape == DrPaletteShape { main: "teal" }
+    }
 }
 
 test "derives a narrow projection and runtime project palette and button views" {

@@ -8,6 +8,7 @@ namespace bdtcg
 /// Core `bdtcg` remains strictly `caps: []` with zero VM dependencies.
 pub service ExprHook default ExprHook.Disabled {
     fn is_enabled() -> bool
+    fn validate_extension(path: str, resource: ResourceId, ext_json: str) -> () fails { DtcgError }
     fn evaluate_token(
         path: str,
         resource: ResourceId,
@@ -22,6 +23,12 @@ pub layer ExprHook.Disabled: ExprHook {
     fn is_enabled() -> bool {
         false
     }
+
+    fn validate_extension(
+        _path: str,
+        _resource: ResourceId,
+        _ext_json: str,
+    ) -> () fails { DtcgError } {}
 
     fn evaluate_token(
         path: str,
@@ -214,6 +221,8 @@ priv fn TokenResolver.evaluate_expression(
         .Some(ev) => ev,
         .None => return (move value, .None, cost),
     }
+    let ext_json = json_encode_value(ext_val)
+    ExprHook.validate_extension(path, token.source, ext_json)?
     let hops = cost.hops
     let inputs_obj = JsonObject.new()
     match ext_val.get_view("inputs") {
@@ -248,9 +257,14 @@ priv fn TokenResolver.evaluate_expression(
     } else {
         0
     }
-    let ext_json = json_encode_value(ext_val)
     let inputs_json = json_encode_value(inputs_obj.into_value())
-    let result = ExprHook.evaluate_token(path, token.source, ext_json, inputs_json, max_nodes)?
+    let result = ExprHook.evaluate_token(path, token.source, ext_json, inputs_json, max_nodes) catch {
+        DtcgError.LimitExceeded { kind: "value nodes", .. } => fail .LimitExceeded {
+            kind: "value nodes",
+            limit: me.limits.max_value_nodes,
+        },
+        err => fail err,
+    }
     let nodes = json_node_count(result)
     let result_depth = value_depth(result)
     let combined_depth = if result_depth > 0 { sat_add_u64(depth, result_depth - 1) } else { depth }
@@ -435,14 +449,21 @@ priv fn TokenResolver.resolve_token_pointer(
         tail.push(parts[i].clone())
     }
     if parts[marker] == r"$value" {
-        let (selected, nodes, sel_depth): (std.json.Value, u64, u64) = match me.resolved.get_view(token_path) {
+        let (nodes, sel_depth): (u64, u64) = match me.resolved.get_view(token_path) {
             .Some(tok) => match walk_json_pointer(tok.value, tail) {
-                .Some(sv) => (sv.to_owned(), json_node_count(sv), value_depth(sv)),
+                .Some(sv) => (json_node_count(sv), value_depth(sv)),
                 .None => fail .InvalidPointer { pointer: reference.clone() },
             },
             .None => assert false,
         }
         me.charge(nodes)?
+        let selected: std.json.Value = match me.resolved.get_view(token_path) {
+            .Some(tok) => match walk_json_pointer(tok.value, tail) {
+                .Some(sv) => sv.to_owned(),
+                .None => assert false,
+            },
+            .None => assert false,
+        }
         (move selected, ValueCost {
             hops: sat_add_u64(cost.hops, 1),
             nodes,

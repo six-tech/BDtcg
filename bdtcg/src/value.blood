@@ -112,14 +112,17 @@ priv fn component_in_range(comp: std.json.Value, has_min: bool, min_val: f64, ha
     }
     match comp.as_f64() {
         .Some(v) => {
-            if has_min && v < min_val {
+            if !std.f64.is_finite(v) {
+                return false
+            }
+            if has_min && !(v >= min_val) {
                 return false
             }
             if has_max {
                 if inclusive_max {
-                    if v > max_val { return false }
+                    if !(v <= max_val) { return false }
                 } else {
-                    if v >= max_val { return false }
+                    if !(v < max_val) { return false }
                 }
             }
             true
@@ -182,7 +185,7 @@ priv fn is_valid_color_json(value: std.json.Value) -> bool {
     }
     match value.get_view("alpha") {
         .Some(alpha) => match alpha.as_f64() {
-            .Some(a) => if a < 0.0 || a > 1.0 { return false },
+            .Some(a) => if !(a >= 0.0 && a <= 1.0) { return false },
             .None => return false,
         },
         .None => {}

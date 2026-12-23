@@ -1,0 +1,272 @@
+namespace bdtcg.tests
+
+// Dedicated parity regression tests covering:
+// 1. Canonical JSON number serialization & fingerprint parity (`1.00`/`1.0`, `1e2`/`100.0`, `-0`/`-0.0`, etc.)
+// 2. `json_numbers_eq` / `json_eq` on `-0` vs `-0.0` vs `0.0` vs `0`
+// 3. `ResolvedTokens` order-independent `==` and `std.Show` for `ResolvedToken`, `ResolvedGroup`, `GroupChild`, `ResolvedTokens`, `DtcgRuntime`
+// 4. Lazy `check_structure_space` rejecting >100,000-combination spaces instantly without OOM + `SelectionSpace.axes()` + Unicode `match_name`
+// 5. `ExprHook.validate_extension` error precedence before input resolution + `LimitExceeded.limit == limits.max_value_nodes`
+// 6. Defensive NaN checks in `value.blood`
+// 7. Duplicate-key first-occurrence visit order in `LocalReferencePolicy.check_resolver`
+
+test "canonical json number serialization matches serde_json" {
+    let cases: [(str, str); 13] = [
+        ("0", "0"),
+        ("-42", "-42"),
+        ("18446744073709551615", "18446744073709551615"),
+        ("1.00", "1.0"),
+        ("1e2", "100.0"),
+        ("0.0", "0.0"),
+        ("-0", "-0.0"),
+        ("-0.0", "-0.0"),
+        ("-0.00", "-0.0"),
+        ("1.50", "1.5"),
+        ("1.5", "1.5"),
+        ("1e-7", "1e-7"),
+        ("1e20", "1e+20"),
+    ]
+    for pair in cases {
+        let val = std.json.Value.parse(pair.0)?
+        let canon = bdtcg.encode_canonical_json(val)
+        assert canon == pair.1
+    }
+}
+
+test "fingerprint parity on equivalent numeric representations" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let r_a = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"a":{"$type":"number","$value":1.00},"b":{"$type":"number","$value":1e2},"c":{"$type":"number","$value":-0}}"#)?
+        let r_b = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"a":{"$type":"number","$value":1.0},"b":{"$type":"number","$value":100.0},"c":{"$type":"number","$value":-0.0}}"#)?
+        let .Some(ta) = r_a.resolve([])?.ready() else { assert false }
+        let .Some(tb) = r_b.resolve([])?.ready() else { assert false }
+        assert ta.fingerprint() == tb.fingerprint()
+        assert ta == tb
+
+        let r_int = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":100},"c":{"$type":"number","$value":0}}"#)?
+        let .Some(ti) = r_int.resolve([])?.ready() else { assert false }
+        assert ta.fingerprint() != ti.fingerprint()
+        assert ta != ti
+    }
+}
+
+test "json_eq classifies minus zero as float matching serde_json" {
+    let neg_zero_raw = std.json.Value.parse("-0")?
+    let neg_zero_f = std.json.Value.parse("-0.0")?
+    let pos_zero_f = std.json.Value.parse("0.0")?
+    let pos_zero_i = std.json.Value.parse("0")?
+    assert bdtcg.json_eq(neg_zero_raw, neg_zero_f)
+    assert bdtcg.json_eq(neg_zero_raw, pos_zero_f)
+    assert !bdtcg.json_eq(neg_zero_raw, pos_zero_i)
+    assert !bdtcg.json_eq(pos_zero_f, pos_zero_i)
+
+    let f_100 = std.json.Value.parse("1e2")?
+    let f_100_dot = std.json.Value.parse("100.0")?
+    let i_100 = std.json.Value.parse("100")?
+    assert bdtcg.json_eq(f_100, f_100_dot)
+    assert !bdtcg.json_eq(f_100, i_100)
+}
+
+test "ResolvedTokens order-independent equality and Show impls" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let r1 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"size":{"$type":"dimension","$value":{"value":4,"unit":"px"}},"shadow":{"$type":"shadow","$value":{"color":{"colorSpace":"srgb","components":[0,0,0],"alpha":0.5},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}}}}"#,
+        )?
+        let r2 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"size":{"$type":"dimension","$value":{"unit":"px","value":4}},"shadow":{"$type":"shadow","$value":{"spread":{"unit":"px","value":0},"blur":{"unit":"px","value":2},"offsetY":{"unit":"px","value":1},"offsetX":{"unit":"px","value":0},"color":{"alpha":0.5,"components":[0,0,0],"colorSpace":"srgb"}}}}"#,
+        )?
+        let .Some(t1) = r1.resolve([])?.ready() else { assert false }
+        let .Some(t2) = r2.resolve([])?.ready() else { assert false }
+        assert t1 == t2
+        assert t1.get("size") == t2.get("size")
+        assert t1.get("shadow") == t2.get("shadow")
+        assert t1.group("") == t2.group("")
+        assert t1.children("") == t2.children("")
+
+        let shown_rt = std.text.show<bdtcg.DtcgRuntime>(r1)
+        assert shown_rt == r1.debug_summary()
+        assert shown_rt.contains("options:")
+        assert shown_rt.contains("max_documents")
+        assert !std.text.show<bdtcg.ResolvedTokens>(t1).is_empty()
+        let .Some(sz) = t1.get("size") else { assert false }
+        assert std.text.show<bdtcg.ResolvedToken>(sz).contains("size")
+        let .Some(grp) = t1.group("") else { assert false }
+        assert std.text.show<bdtcg.ResolvedGroup>(grp).contains("ResolvedGroup")
+        let .Some(kids) = t1.children("") else { assert false }
+        assert !kids.is_empty()
+        assert !std.text.show<bdtcg.GroupChild>(kids[0]).is_empty()
+    }
+}
+
+test "lazy check_structure_space rejects huge space without materializing and exposes axes" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let mods = bdtcg.JsonObject.with_capacity(20)
+        let order: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(20)
+        for i in 0u64..20 {
+            mods.insert("m$i", jparse(r#"{"default":"a","contexts":{"a":[],"b":[]}}"#)?)
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/modifiers/m$i"))
+            order.push(r.into_value())
+        }
+        let doc = bdtcg.JsonObject.new()
+        doc.insert("version", bdtcg.json_str("2025.10"))
+        doc.insert("modifiers", mods.into_value())
+        doc.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+        let rt = bdtcg.DtcgRuntime.from_json("r.json", bdtcg.json_encode_value(doc.into_value()))?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        assert sp.axes().len() == 20
+        assert sp.combinations() == .Some(1_048_576)
+        let hit = try { let _ = rt.check_structure_space(sp)?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "selections", limit: 1024 } => true,
+            unexpected => fail unexpected,
+        }
+        assert hit
+
+        // Small space succeeds lazily via check_structure_space too.
+        let small = bdtcg.DtcgRuntime.from_json(
+            "s.json",
+            r##"{"version":"2025.10","modifiers":{"theme":{"default":"light","contexts":{"light":[{"a":{"$type":"number","$value":1}}],"dark":[{"a":{"$type":"number","$value":2}}]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme"}]}"##,
+        )?
+        let .Some(small_sp) = small.selection_space()?.ready() else { assert false }
+        assert small_sp.axes().len() == 1
+        let .Some(rep) = small.check_structure_space(small_sp)?.ready() else { assert false }
+        assert rep.is_consistent()
+        assert rep.selections.len() == 2
+    }
+}
+
+test "match_name performs Unicode case folding" {
+    match bdtcg.match_name("É", ["é", "other"]) {
+        .Found { name } => assert name == "é",
+        _ => assert false,
+    }
+    match bdtcg.match_name("THÈME", ["Thème", "density"]) {
+        .Found { name } => assert name == "Thème",
+        _ => assert false,
+    }
+    match bdtcg.match_name("é", ["É", "é"]) {
+        .Found { name } => assert name == "é",
+        _ => assert false,
+    }
+    match bdtcg.match_name("ÉCLAIR", ["Éclair", "éclair"]) {
+        .Ambiguous { candidates } => assert candidates.len() == 2,
+        _ => assert false,
+    }
+}
+
+priv layer MockExprHook.ValidateFirst: bdtcg.ExprHook {
+    fn is_enabled() -> bool {
+        true
+    }
+
+    fn validate_extension(path: str, resource: bdtcg.ResourceId, ext_json: str) -> () fails { bdtcg.DtcgError } {
+        if !ext_json.contains("\"script\"") {
+            fail .Expression {
+                resource: resource.clone(),
+                path: path.clone(),
+                message: "missing required `script` field",
+            }
+        }
+    }
+
+    fn evaluate_token(
+        _path: str,
+        _resource: bdtcg.ResourceId,
+        _ext_json: str,
+        _inputs_json: str,
+        max_nodes: u64,
+    ) -> std.json.Value fails { bdtcg.DtcgError } {
+        // Simulate a host VM tripping the remaining-node budget and reporting
+        // `max_nodes` (the remaining budget, NOT the configured total limit).
+        fail .LimitExceeded {
+            kind: "value nodes",
+            limit: max_nodes,
+        }
+    }
+}
+
+test "ExprHook validate_extension precedes input resolution and value node limit reports configured max" {
+    provide { MockExprHook.ValidateFirst } {
+        // Malformed expression (no `script`) AND broken input alias `{missing}`:
+        // `validate_extension` must fail BEFORE input resolution runs.
+        let rt_bad = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"t":{"$type":"number","$value":1,"$extensions":{"dxn.dtcg.expressions":{"inputs":{"x":"{missing}"}}}}}"#,
+        )?
+        let got_validation_err = try { let _ = rt_bad.resolve([])?; false } catch {
+            bdtcg.DtcgError.Expression { path, message, .. } => {
+                path == "t" && message == "missing required `script` field"
+            }
+            unexpected => fail unexpected,
+        }
+        assert got_validation_err
+
+        // First copy 5 nodes via alias `{a}` out of a 10-node configured limit,
+        // leaving remaining budget = 5. Mock `evaluate_token` fails with
+        // `limit: max_nodes` (5), which `TokenResolver` must rewrite to 10!
+        let rt_budget = bdtcg.DtcgRuntime.from_json_with_options(
+            "tokens.json",
+            r#"{"a":{"$type":"cubicBezier","$value":[0,0,1,1]},"b":{"$type":"cubicBezier","$value":"{a}"},"c":{"$type":"number","$value":1,"$extensions":{"dxn.dtcg.expressions":{"script":"1"}}}}"#,
+            bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_value_nodes(10)),
+        )?
+        let got_configured_limit = try { let _ = rt_budget.resolve([])?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "value nodes", limit: 10 } => true,
+            unexpected => fail unexpected,
+        }
+        assert got_configured_limit
+    }
+}
+
+test "defensive NaN checks reject synthetic non-finite color components and alpha" {
+    let nan_num: std.json.Value = .Number { value: std.json.Number { text: "NaN" } }
+    let bad_comp = bdtcg.JsonObject.new()
+    bad_comp.insert("colorSpace", bdtcg.json_str("srgb"))
+    bad_comp.insert("components", bdtcg.json_list_from_vec([nan_num.clone(), bdtcg.json_f64(0.0), bdtcg.json_f64(0.0)]))
+    let comp_rejected = try {
+        bdtcg.validate_value("color", bad_comp.into_value())?
+        false
+    } catch {
+        bdtcg.ValueValidationError.InvalidValue { .. } => true,
+        unexpected => fail unexpected,
+    }
+    assert comp_rejected
+
+    let bad_alpha = bdtcg.JsonObject.new()
+    bad_alpha.insert("colorSpace", bdtcg.json_str("srgb"))
+    bad_alpha.insert("components", bdtcg.json_list_from_vec([bdtcg.json_f64(0.0), bdtcg.json_f64(0.0), bdtcg.json_f64(0.0)]))
+    bad_alpha.insert("alpha", move nan_num)
+    let alpha_rejected = try {
+        bdtcg.validate_value("color", bad_alpha.into_value())?
+        false
+    } catch {
+        bdtcg.ValueValidationError.InvalidValue { .. } => true,
+        unexpected => fail unexpected,
+    }
+    assert alpha_rejected
+}
+
+test "LocalReferencePolicy visits duplicate keys in first-occurrence order using last value" {
+    let res = bdtcg.ResourceId.parse("root.resolver.json")?
+    // Build a raw unnormalized JSON object with duplicate key "a":
+    // first "a" is valid, "b" is invalid ("/from-b.json"), second "a" is invalid ("/from-a-last.json").
+    // With preserve_order semantics, "a" is visited first (at its first slot) using its last value!
+    let kbuf: buf<str> = std.buf.new<str>()
+    let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.buf.push<str>(mut kbuf, "a")
+    std.buf.push<std.json.Value>(mut vbuf, jparse(r#"{"sources":[{"$ref":"ok.json"}]}"#)?)
+    std.buf.push<str>(mut kbuf, "b")
+    std.buf.push<std.json.Value>(mut vbuf, jparse(r#"{"sources":[{"$ref":"/from-b.json"}]}"#)?)
+    std.buf.push<str>(mut kbuf, "a")
+    std.buf.push<std.json.Value>(mut vbuf, jparse(r#"{"sources":[{"$ref":"/from-a-last.json"}]}"#)?)
+    let raw_sets: std.json.Value = .Object { keys: kbuf, values: vbuf }
+    let root = bdtcg.JsonObject.with_capacity(1)
+    root.insert("sets", move raw_sets)
+    let first_err_is_a = try {
+        bdtcg.LocalReferencePolicy.check_resolver(res, root.into_value())?
+        false
+    } catch {
+        bdtcg.DtcgError.InvalidReference { reference, .. } => reference == "/from-a-last.json",
+        unexpected => fail unexpected,
+    }
+    assert first_err_is_a
+}

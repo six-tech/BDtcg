@@ -18,20 +18,29 @@ priv const MAX_EXACT_F64_INT: f64 = 9_007_199_254_740_992.0
 /// Order-preserving JSON object wrapper matching `serde_json::Map` with
 /// `preserve_order` (last-key-wins on `insert`, keeping the first key slot,
 /// and order-preserving `shift_remove`).
-@derive(std.Eq)
 pub struct JsonObject {
     pub keys: Vec<str>
     pub values: Vec<std.json.Value>
+    priv index: Map<str, u64>
+    priv indexed: bool
+}
+
+impl std.Eq for JsonObject {
+    fn eq(a: JsonObject, b: JsonObject) -> bool {
+        a.keys == b.keys && a.values == b.values
+    }
 }
 
 pub fn JsonObject.new() -> JsonObject {
-    JsonObject { keys: [], values: [] }
+    JsonObject { keys: [], values: [], index: Map.new(), indexed: false }
 }
 
 pub fn JsonObject.with_capacity(cap: u64) -> JsonObject {
     JsonObject {
         keys: Vec.with_capacity<str>(cap),
         values: Vec.with_capacity<std.json.Value>(cap),
+        index: Map.new(),
+        indexed: false,
     }
 }
 
@@ -44,6 +53,9 @@ pub fn JsonObject.is_empty(me: JsonObject) -> bool {
 }
 
 pub fn JsonObject.find_index(me: JsonObject, key: str) -> Option<u64> {
+    if me.indexed {
+        return me.index.lookup(key)
+    }
     for i in 0u64..me.keys.len() {
         if me.keys[i] == key {
             return .Some(i)
@@ -70,13 +82,32 @@ pub fn JsonObject.get_cloned(me: JsonObject, key: str) -> Option<std.json.Value>
     }
 }
 
+priv fn JsonObject.ensure_indexed(mut me: JsonObject) {
+    if me.indexed {
+        return
+    }
+    let idx_map: Map<str, u64> = Map.new()
+    for i in 0u64..me.keys.len() {
+        idx_map.insert(me.keys[i].clone(), i)
+    }
+    me.index = move idx_map
+    me.indexed = true
+}
+
 /// Inserts `(key, value)` preserving first-key position if `key` already exists.
 pub fn JsonObject.insert(mut me: JsonObject, move key: str, move value: std.json.Value) {
+    if !me.indexed && me.keys.len() >= 16 {
+        me.ensure_indexed()
+    }
     match me.find_index(key) {
         .Some(i) => {
             me.values.set(i, move value) catch { std.NotFound { .. } => assert false }
         }
         .None => {
+            let idx = me.keys.len()
+            if me.indexed {
+                me.index.insert(key.clone(), idx)
+            }
             me.keys.push(move key)
             me.values.push(move value)
         }
@@ -91,7 +122,15 @@ pub fn JsonObject.shift_remove(mut me: JsonObject, key: str) -> Option<std.json.
             if removed_key.is_none() {
                 return .None
             }
-            try { Option.Some(me.values.remove(i)?) } catch { std.NotFound { .. } => .None }
+            let removed_val = try { Option.Some(me.values.remove(i)?) } catch { std.NotFound { .. } => .None }
+            if me.indexed {
+                let idx_map: Map<str, u64> = Map.new()
+                for j in 0u64..me.keys.len() {
+                    idx_map.insert(me.keys[j].clone(), j)
+                }
+                me.index = move idx_map
+            }
+            removed_val
         }
         .None => .None,
     }
@@ -99,7 +138,7 @@ pub fn JsonObject.shift_remove(mut me: JsonObject, key: str) -> Option<std.json.
 
 pub fn JsonObject.into_value(move me: JsonObject) -> std.json.Value {
     match move me {
-        JsonObject { keys, values } => {
+        JsonObject { keys, values, .. } => {
             let kbuf: buf<str> = std.buf.new<str>()
             let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
             let ktmp = keys
@@ -179,6 +218,7 @@ priv fn collapse_object_buffers(keys: buf<str>, values: buf<std.json.Value>) -> 
                 }
             }
         }
+        return JsonObject { keys: out_keys, values: out_vals, index: Map.new(), indexed: false }
     } else {
         let positions: Map<str, u64> = Map.new()
         for i in 0u64..n {
@@ -195,8 +235,8 @@ priv fn collapse_object_buffers(keys: buf<str>, values: buf<std.json.Value>) -> 
                 }
             }
         }
+        return JsonObject { keys: out_keys, values: out_vals, index: move positions, indexed: true }
     }
-    JsonObject { keys: out_keys, values: out_vals }
 }
 
 priv fn collapse_object_buffers_move(move keys: buf<str>, move values: buf<std.json.Value>) -> (buf<str>, buf<std.json.Value>) {
@@ -256,7 +296,7 @@ priv fn collapse_object_buffers_move(move keys: buf<str>, move values: buf<std.j
             }
         }
     }
-    let obj = JsonObject { keys: out_keys, values: out_vals }
+    let obj = JsonObject { keys: out_keys, values: out_vals, index: Map.new(), indexed: false }
     match obj.into_value() {
         .Object { keys: ok, values: ov } => (ok, ov),
         _ => (std.buf.new<str>(), std.buf.new<std.json.Value>()),
@@ -515,37 +555,109 @@ pub fn json_node_count(v: std.json.Value) -> u64 {
     }
 }
 
-/// Classifies a JSON number token as integer vs float matching `serde_json::Number`.
+@derive(Copy)
+priv enum JsonNumberKind {
+    PosInt { value: u64 }
+    NegInt { value: i64 }
+    Float { value: f64 }
+    Raw
+}
+
+/// Classifies a JSON number token as integer vs float matching `serde_json::Number`:
+/// `-0`, decimals (`.`), and scientific notation (`e`/`E`) are always floats.
 priv fn number_is_float_text(text: str) -> bool {
-    text.contains(".") || text.contains("e") || text.contains("E")
+    text == "-0" || text.contains(".") || text.contains("e") || text.contains("E")
+}
+
+/// Classifies a JSON number token identically to `serde_json::Number`:
+/// `PosInt(u64)`, `NegInt(i64)` (excluding `-0`), or `Float(f64)` (including
+/// `-0`, decimals, exponents, and out-of-range integers).
+priv fn classify_json_number(text: str) -> JsonNumberKind {
+    if text == "-0" {
+        return .Float { value: -0.0 }
+    }
+    if number_is_float_text(text) {
+        let fv = std.num.parse_f64(text) catch {
+            std.Malformed { .. } => return .Raw,
+        }
+        return .Float { value: fv }
+    }
+    if text.starts_with("-") {
+        let iv = try {
+            Option.Some(std.num.parse_i64(text)?)
+        } catch {
+            std.Malformed { .. } => return .Raw,
+            std.Overflow { .. } => .None,
+        }
+        match iv {
+            .Some(v) => return .NegInt { value: v },
+            .None => {
+                let fv = std.num.parse_f64(text) catch {
+                    std.Malformed { .. } => return .Raw,
+                }
+                return .Float { value: fv }
+            }
+        }
+    }
+    let unsigned_text = if text.starts_with("+") { text[1..] } else { text }
+    let uv = try {
+        Option.Some(std.num.parse_u64(unsigned_text)?)
+    } catch {
+        std.Malformed { .. } => return .Raw,
+        std.Overflow { .. } => .None,
+    }
+    match uv {
+        .Some(v) => .PosInt { value: v },
+        .None => {
+            let fv = std.num.parse_f64(unsigned_text) catch {
+                std.Malformed { .. } => return .Raw,
+            }
+            .Float { value: fv }
+        }
+    }
+}
+
+/// Writes a JSON number in canonical `serde_json::Number::to_string()` form.
+priv fn write_canonical_number(text: str, mut out: std.bytes.Bytes) {
+    match classify_json_number(text) {
+        .PosInt { value } => out.push_u64(value),
+        .NegInt { value } => out.push_i64(value),
+        .Float { value } => {
+            if std.f64.is_finite(value) {
+                let scratch: [u8; 24] = [0u8; 24]
+                let at: u64 = 0
+                std.json.put_f64(mut scratch, mut at, value)
+                out.push_bytes(scratch[0..at])
+            } else {
+                out.push_str(text)
+            }
+        }
+        .Raw => out.push_str(text),
+    }
 }
 
 /// Compares two JSON numbers matching `serde_json::Number::eq`:
-/// integers compare strictly as integers (`i64` or `u64` text); floats compare
-/// numerically (`-0.0 == 0.0`); an integer never equals a float.
+/// integers compare strictly as integers (`i64` or `u64`); floats compare
+/// numerically (`-0 == -0.0 == 0.0`); an integer never equals a float (`0 != -0`).
 priv fn json_numbers_eq(a: std.json.Number, b: std.json.Number) -> bool {
-    let af = number_is_float_text(a.text)
-    let bf = number_is_float_text(b.text)
-    if af != bf {
-        return false
+    match classify_json_number(a.text) {
+        .PosInt { value: av } => match classify_json_number(b.text) {
+            .PosInt { value: bv } => av == bv,
+            _ => false,
+        },
+        .NegInt { value: av } => match classify_json_number(b.text) {
+            .NegInt { value: bv } => av == bv,
+            _ => false,
+        },
+        .Float { value: av } => match classify_json_number(b.text) {
+            .Float { value: bv } => av == bv,
+            _ => false,
+        },
+        .Raw => match classify_json_number(b.text) {
+            .Raw => a.text == b.text,
+            _ => false,
+        },
     }
-    if !af {
-        if a.text == b.text {
-            return true
-        }
-        // Normalize `-0` vs `0` if encountered in raw unnormalized JSON.
-        if (a.text == "-0" || a.text == "0") && (b.text == "-0" || b.text == "0") {
-            return true
-        }
-        return false
-    }
-    let av = std.num.parse_f64(a.text) catch {
-        std.Malformed { .. } => return a.text == b.text,
-    }
-    let bv = std.num.parse_f64(b.text) catch {
-        std.Malformed { .. } => return a.text == b.text,
-    }
-    av == bv
 }
 
 /// Compares two JSON values matching `serde_json::Value::eq`:
@@ -654,7 +766,7 @@ pub fn write_canonical_json(v: std.json.Value, mut out: std.bytes.Bytes) {
     match v {
         .Null => out.push_str("null"),
         .Bool { value } => out.push_str(if value { "true" } else { "false" }),
-        .Number { value } => out.push_str(value.text),
+        .Number { value } => write_canonical_number(value.text, mut out),
         .Str { value } => std.json.push_str(mut out, value),
         .List { items } => {
             let n = std.buf.len<std.json.Value>(items)
