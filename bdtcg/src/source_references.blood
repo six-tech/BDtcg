@@ -1,0 +1,470 @@
+namespace bdtcg
+
+// Walks authored resolver-source sites (including dormant sets, contexts, and
+// shallow overrides) without resolving token values or copying token documents
+// that contain no source sites.
+
+@derive(Copy, std.Eq, std.Show)
+priv enum RefWalkPos {
+    Resolver
+    Definition
+    Source
+}
+
+priv fn RefWalkPos.tag(me: RefWalkPos) -> u8 {
+    match me {
+        .Resolver => 'R',
+        .Definition => 'D',
+        .Source => 'S',
+    }
+}
+
+priv struct RefScope {
+    pub occurrence: SourceOccurrence
+    pub key: str
+}
+
+priv fn RefScope.new(occurrence: SourceOccurrence) -> RefScope {
+    let key = describe_occ(occurrence.origin, occurrence.member_origins)
+    RefScope { occurrence: occurrence.clone(), key }
+}
+
+priv struct RefWalkItem {
+    pub scope_id: u64
+    pub occurrence: SourceOccurrence
+    pub position: RefWalkPos
+    pub depth: u64
+}
+
+priv struct RefWalker {
+    pub catalog: DocumentCatalog
+    pub limits: RuntimeLimits
+    pub documents: Map<ResourceId, std.json.Value>
+    pub missing: Map<ResourceId, DocumentRequest>
+    pub scopes: Vec<RefScope>
+    pub visited: Set<str>
+    pub walked: Set<str>
+    pub repeated_steps: u64
+    pub repeated_sources: u64
+    pub sites: Set<str>
+    pub references: Vec<SourceReference>
+}
+
+/// Inspects all authored resolver-source `$ref` sites reachable from `root`.
+pub fn inspect_source_references(
+    catalog: DocumentCatalog,
+    root: ResourceId,
+    limits: RuntimeLimits,
+) -> Resolution<Vec<SourceReference>> fails { DtcgError } {
+    let w = RefWalker {
+        catalog: catalog.clone(),
+        limits,
+        documents: Map.new(),
+        missing: Map.new(),
+        scopes: [],
+        visited: Set.new(),
+        walked: Set.new(),
+        repeated_steps: 0,
+        repeated_sources: 0,
+        sites: Set.new(),
+        references: [],
+    }
+    if w.load(root, root, root.as_str())? {
+        let (pointer, value) = w.locate_cloned(root, .None)?
+        let document = SourceOccurrence {
+            resource: root.clone(),
+            value: move value,
+            origin: SourceOrigin {
+                resource: .Some(root.clone()),
+                pointer: move pointer,
+            },
+            member_origins: Map.new(),
+        }
+        let scope_id = w.push_scope(document)
+        let pending: Vec<RefWalkItem> = [RefWalkItem {
+            scope_id,
+            occurrence: move document,
+            position: .Resolver,
+            depth: 0,
+        }]
+        loop {
+            let item = pending.pop() catch { std.NotFound { .. } => break }
+            let children = w.visit(move item)?
+            let cn = children.len()
+            for _ in 0u64..cn {
+                let child = children.pop() catch { std.NotFound { .. } => break }
+                pending.push(move child)
+            }
+        }
+    }
+    if w.missing.is_empty() {
+        .Ready(move w.references)
+    } else {
+        let reqs: Vec<DocumentRequest> = Vec.with_capacity<DocumentRequest>(w.missing.len())
+        w.missing.for_each { _, req => reqs.push(req.clone()) }
+        .Missing(sort_requests(move reqs))
+    }
+}
+
+priv fn RefWalker.push_scope(mut me: RefWalker, occurrence: SourceOccurrence) -> u64 {
+    let id = me.scopes.len()
+    me.scopes.push(RefScope.new(occurrence))
+    id
+}
+
+priv fn RefWalker.visit(mut me: RefWalker, move item: RefWalkItem) -> Vec<RefWalkItem> fails { DtcgError } {
+    if item.depth > me.limits.max_reference_depth {
+        fail .LimitExceeded {
+            kind: "reference depth",
+            limit: me.limits.max_reference_depth,
+        }
+    }
+    let scope_key = me.scopes[item.scope_id].key
+    let id_key = identity_key(item.occurrence.origin, item.occurrence.member_origins, scope_key, item.position)
+    if !me.visited.insert(move id_key) {
+        return []
+    }
+    let walked_out = std.bytes.Bytes.new()
+    item.occurrence.origin.write_key(mut walked_out)
+    walked_out.push_byte(item.position.tag())
+    let walked_key = std.text.from_utf8_lossy(walked_out.view_of())
+    let repeated = !me.walked.insert(move walked_key)
+    if repeated {
+        let is_step = match item.position {
+            .Resolver => is_resolver(item.occurrence.value),
+            .Source => json_object_has_key(item.occurrence.value, r"$ref"),
+            .Definition => false,
+        }
+        let is_source = match item.position {
+            .Source => !json_object_has_key(item.occurrence.value, r"$ref") && !is_resolver(item.occurrence.value),
+            _ => false,
+        }
+        if is_step {
+            me.repeated_steps += 1
+            if me.repeated_steps > me.limits.max_documents {
+                fail .LimitExceeded {
+                    kind: "documents",
+                    limit: me.limits.max_documents,
+                }
+            }
+        } else if is_source {
+            me.repeated_sources += 1
+            if me.repeated_sources > me.limits.max_documents {
+                fail .LimitExceeded {
+                    kind: "documents",
+                    limit: me.limits.max_documents,
+                }
+            }
+        }
+    }
+    me.expand(move item)?
+}
+
+priv fn RefWalker.expand(mut me: RefWalker, move item: RefWalkItem) -> Vec<RefWalkItem> fails { DtcgError } {
+    let children: Vec<RefWalkItem> = []
+    match item.position {
+        .Resolver => {
+            if !is_resolver(item.occurrence.value) {
+                return children
+            }
+            validate_resolver(item.occurrence.resource, item.occurrence.value)?
+            let inner_id = me.push_scope(item.occurrence)
+            let occ = me.scopes[inner_id].occurrence.clone()
+            let members: [str; 2] = ["sets", "modifiers"]
+            for member in members {
+                match occ.value.get_view(member) {
+                    .Some(defs) if defs.is_object() => {
+                        let defs_source = occ.child(member)?
+                        let names = json_object_keys(defs_source.value)
+                        for name in names {
+                            children.push(RefWalkItem {
+                                scope_id: inner_id,
+                                occurrence: defs_source.child(name)?,
+                                position: .Definition,
+                                depth: item.depth,
+                            })
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match occ.value.get_view("resolutionOrder") {
+                .Some(order_val) => match order_val {
+                    .List { items } => {
+                        let order_source = occ.child("resolutionOrder")?
+                        for index in 0u64..std.buf.len<std.json.Value>(items) {
+                            children.push(RefWalkItem {
+                                scope_id: inner_id,
+                                occurrence: order_source.child("$index")?,
+                                position: .Definition,
+                                depth: item.depth,
+                            })
+                        }
+                    }
+                    _ => {}
+                },
+                .None => {}
+            }
+        }
+        .Definition => {
+            match item.occurrence.value.get_view("sources") {
+                .Some(src_val) => match src_val {
+                    .List { items } => {
+                        let src_source = item.occurrence.child("sources")?
+                        for index in 0u64..std.buf.len<std.json.Value>(items) {
+                            children.push(RefWalkItem {
+                                scope_id: item.scope_id,
+                                occurrence: src_source.child("$index")?,
+                                position: .Source,
+                                depth: item.depth,
+                            })
+                        }
+                    }
+                    _ => {}
+                },
+                .None => {}
+            }
+            match item.occurrence.value.get_view("contexts") {
+                .Some(ctx_val) if ctx_val.is_object() => {
+                    let ctx_source = item.occurrence.child("contexts")?
+                    let ctx_names = json_object_keys(ctx_source.value)
+                    for name in ctx_names {
+                        match ctx_source.value.get_view(name) {
+                            .Some(arr_val) => match arr_val {
+                                .List { items } => {
+                                    let ctx_occ = ctx_source.child(name)?
+                                    for index in 0u64..std.buf.len<std.json.Value>(items) {
+                                        children.push(RefWalkItem {
+                                            scope_id: item.scope_id,
+                                            occurrence: ctx_occ.child("$index")?,
+                                            position: .Source,
+                                            depth: item.depth,
+                                        })
+                                    }
+                                }
+                                _ => {}
+                            },
+                            .None => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .Source => {
+            let ref_str: str = match json_get_str(item.occurrence.value, r"$ref") {
+                .Some(s) => s,
+                .None => {
+                    if is_resolver(item.occurrence.value) {
+                        children.push(RefWalkItem {
+                            scope_id: item.scope_id,
+                            occurrence: move item.occurrence,
+                            position: .Resolver,
+                            depth: item.depth,
+                        })
+                    }
+                    return children
+                }
+            }
+            let owner = item.occurrence.member_origin(r"$ref")
+            let from = match owner.resource {
+                .Some(r) => r,
+                .None => me.scopes[item.scope_id].occurrence.resource.clone(),
+            }
+            let target = from.resolve(ref_str)?
+            let site_origin = owner.child(r"$ref")
+            let site_key = site_origin.key_str()
+            if me.sites.insert(move site_key) {
+                me.references.push(SourceReference {
+                    origin: site_origin,
+                    reference: target.clone(),
+                })
+            }
+            let overrides: Map<str, SourceOrigin> = Map.new()
+            let occ_keys = json_object_keys(item.occurrence.value)
+            for k in occ_keys {
+                if k != r"$ref" {
+                    overrides.insert(k.clone(), item.occurrence.member_origin(k))
+                }
+            }
+            if ref_str.starts_with("#") {
+                let fragment = target.fragment() ?? ""
+                let parts = fragment_parts(fragment)?
+                let pos: RefWalkPos = if !parts.is_empty() && parts[0] == "sets" {
+                    .Definition
+                } else {
+                    .Source
+                }
+                if pos == .Source {
+                    let skip = match walk_json_pointer(me.scopes[item.scope_id].occurrence.value, parts) {
+                        .Some(val) => leads_nowhere(val, overrides),
+                        .None => false,
+                    }
+                    if skip {
+                        return children
+                    }
+                }
+                let selected_origin = me.scopes[item.scope_id].occurrence.selected_origin(parts)
+                let scope_key = me.scopes[item.scope_id].key
+                if me.visited.contains(identity_key(selected_origin, overrides, scope_key, pos)) {
+                    return children
+                }
+                let selected = me.scopes[item.scope_id].occurrence.select("#$fragment")?
+                let overlaid = selected.overlay(item.occurrence)?
+                children.push(RefWalkItem {
+                    scope_id: item.scope_id,
+                    occurrence: move overlaid,
+                    position: pos,
+                    depth: item.depth + 1,
+                })
+            } else if me.load(target.resource_id(), from, ref_str)? {
+                let (pointer, skip, target_is_res) = me.inspect_loaded(target.resource_id(), target.fragment(), overrides)?
+                if skip {
+                    return children
+                }
+                let target_origin = SourceOrigin {
+                    resource: .Some(target.resource_id().clone()),
+                    pointer: move pointer,
+                }
+                let becomes_resolver = target_is_res || overrides.contains("resolutionOrder")
+                let next_scope_key = if becomes_resolver {
+                    describe_occ(target_origin, overrides)
+                } else {
+                    me.scopes[item.scope_id].key.clone()
+                }
+                if me.visited.contains(identity_key(target_origin, overrides, next_scope_key, .Source)) {
+                    return children
+                }
+                let target_val = me.clone_located(target.resource_id(), target.fragment())?
+                let loaded = SourceOccurrence {
+                    resource: target.resource_id().clone(),
+                    value: move target_val,
+                    origin: move target_origin,
+                    member_origins: Map.new(),
+                }
+                let overlaid = loaded.overlay(item.occurrence)?
+                let next_scope_id = if becomes_resolver {
+                    me.push_scope(overlaid)
+                } else {
+                    item.scope_id
+                }
+                children.push(RefWalkItem {
+                    scope_id: next_scope_id,
+                    occurrence: move overlaid,
+                    position: .Source,
+                    depth: item.depth + 1,
+                })
+            } else {
+                // Reference object's own override members may still name sources.
+                children.push(RefWalkItem {
+                    scope_id: item.scope_id,
+                    occurrence: move item.occurrence,
+                    position: .Definition,
+                    depth: item.depth,
+                })
+            }
+        }
+    }
+    children
+}
+
+priv fn RefWalker.load(mut me: RefWalker, resource: ResourceId, from: ResourceId, reference: str) -> bool fails { DtcgError } {
+    if me.documents.contains(resource) {
+        return true
+    }
+    let json = match me.catalog.json(resource)? {
+        .Some(text) => text,
+        .None => {
+            if !me.missing.contains(resource) {
+                me.missing.insert(resource.clone(), DocumentRequest {
+                    resource_id: resource.clone(),
+                    referenced_from: from.clone(),
+                    original_reference: reference.clone(),
+                    kind: .Json,
+                })
+            }
+            return false
+        }
+    }
+    me.documents.insert(resource.clone(), parse_document(resource, json)?)
+    if me.documents.len() > me.limits.max_documents {
+        fail .LimitExceeded {
+            kind: "documents",
+            limit: me.limits.max_documents,
+        }
+    }
+    true
+}
+
+priv fn RefWalker.inspect_loaded(
+    me: RefWalker,
+    resource: ResourceId,
+    fragment: Option<str>,
+    overrides: Map<str, SourceOrigin>,
+) -> (str, bool, bool) fails { DtcgError } {
+    let .Some(doc) = me.documents.get_view(resource) else {
+        fail .UnknownDocument { resource: resource.clone() }
+    }
+    match fragment {
+        .Some(frag) => {
+            let parts = fragment_parts(frag)?
+            let .Some(val) = walk_json_pointer(doc, parts) else {
+                fail .InvalidPointer { pointer: frag.clone() }
+            }
+            (plain_pointer(parts), leads_nowhere(val, overrides), is_resolver(val))
+        }
+        .None => ("", leads_nowhere(doc, overrides), is_resolver(doc)),
+    }
+}
+
+priv fn RefWalker.clone_located(me: RefWalker, resource: ResourceId, fragment: Option<str>) -> std.json.Value fails { DtcgError } {
+    let .Some(doc) = me.documents.get_view(resource) else {
+        fail .UnknownDocument { resource: resource.clone() }
+    }
+    match fragment {
+        .Some(frag) => {
+            let parts = fragment_parts(frag)?
+            match walk_json_pointer(doc, parts) {
+                .Some(val) => val.to_owned(),
+                .None => fail .InvalidPointer { pointer: frag.clone() },
+            }
+        }
+        .None => doc.to_owned(),
+    }
+}
+
+priv fn RefWalker.locate_cloned(me: RefWalker, resource: ResourceId, fragment: Option<str>) -> (str, std.json.Value) fails { DtcgError } {
+    let ptr = match fragment {
+        .Some(frag) => plain_pointer(fragment_parts(frag)?),
+        .None => "",
+    }
+    (ptr, me.clone_located(resource, fragment)?)
+}
+
+/// Whether a reference target with `overrides` holds no source site (such as a
+/// token document). Avoiding copying it keeps repeated references linear.
+priv fn leads_nowhere(target: std.json.Value, overrides: Map<str, SourceOrigin>) -> bool {
+    target.is_object()
+        && !json_object_has_key(target, r"$ref")
+        && !is_resolver(target)
+        && !overrides.contains("resolutionOrder")
+}
+
+priv fn describe_occ(origin: SourceOrigin, member_origins: Map<str, SourceOrigin>) -> str {
+    let out = std.bytes.Bytes.new()
+    write_occurrence_key(origin, member_origins, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn identity_key(
+    origin: SourceOrigin,
+    member_origins: Map<str, SourceOrigin>,
+    scope_key: str,
+    position: RefWalkPos,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    write_occurrence_key(origin, member_origins, mut out)
+    push_len_prefixed(mut out, scope_key)
+    out.push_byte(position.tag())
+    std.text.from_utf8_lossy(out.view_of())
+}

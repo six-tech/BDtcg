@@ -1,0 +1,208 @@
+namespace bdtcg
+
+// Resolver inputs (Resolver §5): modifier axes, input matching, normalization,
+// and lazy odometer enumeration of a modifier selection space.
+
+/// One resolver input: a modifier with its contexts in authored order and its
+/// optional default.
+@derive(std.Eq, std.Show)
+pub struct ModifierAxis {
+    pub name: str
+    pub contexts: Vec<str>
+    pub default: Option<str>
+}
+
+/// The modifier axes of the root document. A document without
+/// `resolutionOrder` is a token document and has no axes.
+pub fn modifier_axes(resource: ResourceId, document: std.json.Value) -> Vec<ModifierAxis> fails { DtcgError } {
+    if !is_resolver(document) {
+        return []
+    }
+    validate_resolver(resource, document)?
+    let occurrence = SourceOccurrence {
+        resource: resource.clone(),
+        value: document.clone(),
+        origin: SourceOrigin {
+            resource: .Some(resource.clone()),
+            pointer: "",
+        },
+        member_origins: Map.new(),
+    }
+    let steps = effective_steps(occurrence)?
+    let declared = declared_modifiers(occurrence, steps)?
+    let out: Vec<ModifierAxis> = Vec.with_capacity<ModifierAxis>(declared.len())
+    for m in declared {
+        out.push(ModifierAxis {
+            name: move m.name,
+            contexts: move m.contexts,
+            default: move m.default,
+        })
+    }
+    out
+}
+
+/// The outcome of matching an input name against declared names.
+pub enum NameMatch {
+    Found { name: str }
+    Ambiguous { candidates: Vec<str> }
+    None
+}
+
+/// Matches an input name to a declared name: an exact match wins; otherwise
+/// lowercase forms are compared, and more than one candidate is ambiguous.
+pub fn match_name(input: str, declared: [str]) -> NameMatch {
+    for name in declared {
+        if name == input {
+            return .Found { name: name.clone() }
+        }
+    }
+    let folded = std.text.lower(input)
+    let candidates: Vec<str> = []
+    for name in declared {
+        if std.text.lower(name) == folded {
+            candidates.push(name.clone())
+        }
+    }
+    if candidates.is_empty() {
+        .None
+    } else if candidates.len() == 1 {
+        .Found { name: candidates[0].clone() }
+    } else {
+        .Ambiguous { candidates }
+    }
+}
+
+/// Reads resolver inputs from a JSON object such as `{"theme": "dark"}` into
+/// owned `(modifier, context)` pairs.
+pub fn selection_from_json(inputs: std.json.Value) -> Vec<(str, str)> fails { DtcgError } {
+    let obj = match JsonObject.from_value(inputs) {
+        .Some(o) => o,
+        .None => fail .InvalidInput { message: "resolver inputs must be a JSON object" },
+    }
+    let out: Vec<(str, str)> = Vec.with_capacity<(str, str)>(obj.len())
+    for i in 0u64..obj.keys.len() {
+        let modifier = obj.keys[i]
+        let context = match obj.values[i].as_str() {
+            .Some(s) => s,
+            .None => fail .InvalidInput { message: "input `$modifier` must be a string" },
+        }
+        out.push((modifier.clone(), move context))
+    }
+    out
+}
+
+/// Returns the `(modifier, context)` pairs ready to pass to `resolve`.
+pub fn selection_refs(selection: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.with_capacity<(str, str)>(selection.len())
+    for pair in selection {
+        out.push((pair.0.clone(), pair.1.clone()))
+    }
+    out
+}
+
+/// Every selection of a list of modifier axes: each combination of one context
+/// per axis, enumerated lazily like an odometer (last axis turns fastest).
+@derive(std.Eq, std.Show)
+pub struct SelectionSpace {
+    priv axes: Vec<ModifierAxis>
+}
+
+pub fn SelectionSpace.new(move axes: Vec<ModifierAxis>) -> SelectionSpace {
+    SelectionSpace { axes }
+}
+
+/// The axes in enumeration order: the first varies slowest.
+pub fn SelectionSpace.axes_view(me: SelectionSpace) -> [ModifierAxis] {
+    me.axes.view_of()
+}
+
+/// Number of selections, or `.None` when the product overflows `u64`.
+pub fn SelectionSpace.combinations(me: SelectionSpace) -> Option<u64> {
+    let product: u64 = 1
+    for axis in me.axes {
+        let .Some(next) = checked_mul_u64(product, axis.contexts.len()) else {
+            return .None
+        }
+        product = next
+    }
+    .Some(product)
+}
+
+/// Starts lazy odometer iteration over this selection space.
+pub fn SelectionSpace.iter(me: SelectionSpace) -> Selections {
+    let has_empty = for axis in me.axes {
+        if axis.contexts.is_empty() {
+            break true
+        }
+    } else {
+        false
+    }
+    let next: Option<Vec<u64>> = if has_empty {
+        .None
+    } else {
+        let indexes: Vec<u64> = Vec.with_capacity<u64>(me.axes.len())
+        for _ in 0u64..me.axes.len() {
+            indexes.push(0)
+        }
+        .Some(move indexes)
+    }
+    Selections {
+        axes: me.axes.clone(),
+        next,
+    }
+}
+
+/// Collects every selection in enumeration order.
+pub fn SelectionSpace.collect(me: SelectionSpace) -> Vec<Vec<(str, str)>> {
+    let it = me.iter()
+    let out: Vec<Vec<(str, str)>> = []
+    loop {
+        match it.next() {
+            .Some(sel) => out.push(move sel),
+            .None => break,
+        }
+    }
+    out
+}
+
+/// Lazy odometer iterator over `SelectionSpace`.
+@derive(std.Eq)
+pub struct Selections {
+    priv axes: Vec<ModifierAxis>
+    priv next: Option<Vec<u64>>
+}
+
+/// Returns the next selection in enumeration order, or `.None` when exhausted.
+pub fn Selections.next(mut me: Selections) -> Option<Vec<(str, str)>> {
+    let indexes = match me.next {
+        .Some(idxs) => idxs.clone(),
+        .None => return .None,
+    }
+    let n = me.axes.len()
+    let selection: Vec<(str, str)> = Vec.with_capacity<(str, str)>(n)
+    for i in 0u64..n {
+        let axis = me.axes[i]
+        let ctx_idx = indexes[i]
+        selection.push((axis.name.clone(), axis.contexts[ctx_idx].clone()))
+    }
+    // Advance like an odometer: the last axis turns fastest.
+    let done = loop (pos: u64 = n) {
+        if pos == 0 {
+            break true
+        }
+        let p = pos - 1
+        let next_idx = indexes[p] + 1
+        if next_idx < me.axes[p].contexts.len() {
+            indexes.set(p, next_idx) catch { std.NotFound { .. } => assert false }
+            break false
+        }
+        indexes.set(p, 0) catch { std.NotFound { .. } => assert false }
+        continue(p)
+    }
+    if done {
+        me.next = .None
+    } else {
+        me.next = .Some(move indexes)
+    }
+    .Some(move selection)
+}

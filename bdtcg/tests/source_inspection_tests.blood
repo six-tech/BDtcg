@@ -1,0 +1,239 @@
+namespace bdtcg.tests
+
+priv fn si_runtime(data: std.json.Value) -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    bdtcg.DtcgRuntime.from_json("workspace/root.json", bdtcg.json_encode_value(data))?
+}
+
+priv fn si_resolver(sources: [std.json.Value]) -> std.json.Value {
+    let list: Vec<std.json.Value> = []
+    for s in sources { list.push(s.clone()) }
+    let base = bdtcg.JsonObject.with_capacity(1)
+    base.insert("sources", bdtcg.json_list_from_vec(move list))
+    let sets = bdtcg.JsonObject.with_capacity(1)
+    sets.insert("base", base.into_value())
+    let step = bdtcg.JsonObject.with_capacity(1)
+    step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+    let doc = bdtcg.JsonObject.new()
+    doc.insert("version", bdtcg.json_str("2025.10"))
+    doc.insert("sets", sets.into_value())
+    doc.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+    doc.into_value()
+}
+
+priv fn si_number(v: i64) -> std.json.Value {
+    let tok = bdtcg.JsonObject.with_capacity(2)
+    tok.insert(r"$type", bdtcg.json_str("number"))
+    tok.insert(r"$value", bdtcg.json_i64(v))
+    let o = bdtcg.JsonObject.with_capacity(1)
+    o.insert("number", tok.into_value())
+    o.into_value()
+}
+
+test "inspection preserves local set occurrences empty groups and override owners" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let data = si_resolver([jparse(r##"{"$ref":"#/sets/template"}"##)?])
+        let d_obj = bdtcg.JsonObject.from_value(data) ?? bdtcg.JsonObject.new()
+        let sets = bdtcg.JsonObject.from_value(d_obj.get_cloned("sets") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+        sets.insert("template", jparse(r##"{"sources":[{"$ref":"#/$defs/palette","number":{"$type":"number","$value":2}},{"$ref":"#/$defs/palette"}]}"##)?)
+        d_obj.insert("sets", sets.into_value())
+        d_obj.insert(r"$defs", jparse(r#"{"palette":{"number":{"$type":"number","$value":1},"empty":{}}}"#)?)
+        let rt = si_runtime(d_obj.into_value())?
+        let .Some(sources) = rt.inspect_source(jparse(r##"{"$ref":"#/sets/template"}"##)?, [])?.ready() else { assert false }
+        assert sources.len() == 2
+        match sources[0].origin().resource() {
+            .Some(r) => assert r.as_str() == "workspace/root.json",
+            .None => assert false,
+        }
+        assert sources[0].origin().pointer() == r"/$defs/palette"
+        let .Some(num_orig) = sources[0].member_origins().get_view("number") else { assert false }
+        assert num_orig.pointer() == "/sets/template/sources/0"
+        assert bdtcg.json_eq(sources[0].value_view().get_view("empty") ?? bdtcg.json_null(), jparse("{}")?)
+        let .Some(p0) = rt.preview_occurrence(sources[0], [])?.ready() else { assert false }
+        let .Some(n2) = p0.get_view("number") else { assert false }
+        assert bdtcg.json_eq(n2.value, bdtcg.json_i64(2))
+        let .Some(base_toks) = rt.resolve([])?.ready() else { assert false }
+        let .Some(n1) = base_toks.get_view("number") else { assert false }
+        assert bdtcg.json_eq(n1.value, bdtcg.json_i64(1))
+
+        let supplied = jparse(r##"{"$ref":"#/sets/template","sources":[{"number":{"$type":"number","$value":9}}]}"##)?
+        let .Some(ov) = rt.inspect_source(supplied, [])?.ready() else { assert false }
+        assert ov[0].origin().resource().is_none()
+        assert ov[0].origin().pointer() == "/sources/0"
+    }
+}
+
+test "repeated resolver documents participate at every authored position" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let nr = jparse(r#"{"$ref":"nested.json"}"#)?
+        let rt = si_runtime(si_resolver([nr.clone(), si_number(8), nr.clone()]))?
+        rt.provide_json("workspace/nested.json", bdtcg.json_encode_value(si_resolver([si_number(3)])))?
+        let .Some(toks) = rt.resolve([])?.ready() else { assert false }
+        let .Some(n) = toks.get_view("number") else { assert false }
+        assert bdtcg.json_eq(n.value, bdtcg.json_i64(3))
+        let .Some(srcs) = rt.inspect_source(si_resolver([nr.clone(), si_number(8), nr]), [])?.ready() else { assert false }
+        assert srcs.len() == 3
+        assert srcs[0].origin() == srcs[2].origin()
+        let v1 = srcs[1].value_view().get_view("number") ?? bdtcg.json_null()
+        assert bdtcg.json_eq(v1.get_view(r"$value") ?? bdtcg.json_null(), bdtcg.json_i64(8))
+    }
+}
+
+test "nested inline resolvers and escaped locations are not document cycles" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let inner = jparse(r##"{"version":"2025.10","sets":{"a/b~c":{"sources":[{"number":{"$type":"number","$value":7}}]}},"resolutionOrder":[{"$ref":"#/sets/a~1b~0c"}]}"##)?
+        let rt = si_runtime(si_resolver([inner.clone()]))?
+        let .Some(toks) = rt.resolve([])?.ready() else { assert false }
+        let .Some(n) = toks.get_view("number") else { assert false }
+        assert bdtcg.json_eq(n.value, bdtcg.json_i64(7))
+        let .Some(srcs) = rt.inspect_source(inner, [])?.ready() else { assert false }
+        assert srcs[0].origin().pointer() == "/sets/a~1b~0c/sources/0"
+        assert srcs[0].origin().resource().is_none()
+
+        rt.provide_json("workspace/cycle.json", bdtcg.json_encode_value(si_resolver([jparse(r#"{"$ref":"cycle.json"}"#)?])))?
+        let hit = try { let _ = rt.inspect_source(jparse(r#"{"$ref":"cycle.json"}"#)?, [])?; false } catch {
+            bdtcg.DtcgError.DocumentCycle { .. } => true,
+            unexpected => fail unexpected,
+        }
+        assert hit
+    }
+}
+
+test "source discovery acquires dormant contexts without resolving values" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = si_runtime(si_resolver([si_number(1)]))?
+        let src = jparse(r##"{"version":"2025.10","modifiers":{"mode":{"default":"light","contexts":{"light":[{"number":{"$type":"number","$value":2}}],"dark":[{"$ref":"modes/dark.json"}]}}},"resolutionOrder":[{"$ref":"#/modifiers/mode"}]}"##)?
+        let .Some(reqs) = rt.validate_source(src)?.missing_cloned() else { assert false }
+        assert reqs.len() == 1
+        assert reqs[0].resource_id.as_str() == "workspace/modes/dark.json"
+        assert reqs[0].referenced_from.as_str() == "workspace/root.json"
+        rt.provide_requested_json(reqs[0], r#"{"number":{"$type":"number","$value":"{missing}"}}"#)?
+        assert rt.validate_source(src)?.is_ready()
+        let .Some(prev) = rt.preview_source(src, [])?.ready() else { assert false }
+        let .Some(n) = prev.get_view("number") else { assert false }
+        assert bdtcg.json_eq(n.value, bdtcg.json_i64(2))
+        let dark_ref = jparse(r#"{"$ref":"modes/dark.json"}"#)?
+        assert rt.inspect_source(dark_ref, [])?.is_ready()
+        let bad = try { let _ = rt.preview_source(dark_ref, [])?; false } catch { err => !err.to_str().is_empty() }
+        assert bad
+    }
+}
+
+test "external occurrence preview keeps fragment metadata and catalog unchanged" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = si_runtime(si_resolver([jparse(r#"{"$ref":"first.json#/palette"}"#)?, jparse(r#"{"$ref":"second.json#/palette"}"#)?]))?
+        rt.provide_json("workspace/first.json", r##"{"palette":{"$extensions":{"example":{"number":1}},"alias":{"$type":"number","$value":{"$ref":"#/$extensions/example/number"}}}}"##)?
+        rt.provide_json("workspace/second.json", r##"{"palette":{"$extensions":{"example":{"number":2}},"alias":{"$type":"number","$value":{"$ref":"#/$extensions/example/number"}}}}"##)?
+        let rev = rt.catalog_revision()
+        let .Some(before) = rt.resolve([])?.ready() else { assert false }
+        let fp = before.fingerprint()
+        let .Some(srcs) = rt.inspect_source(jparse(r#"{"$ref":"first.json#/palette"}"#)?, [])?.ready() else { assert false }
+        assert srcs[0].origin().pointer() == "/palette"
+        let .Some(prev) = rt.preview_occurrence(srcs[0], [])?.ready() else { assert false }
+        let .Some(al) = prev.get_view("alias") else { assert false }
+        assert bdtcg.json_eq(al.value, bdtcg.json_i64(1))
+        assert rt.catalog_revision() == rev
+        let .Some(after) = rt.resolve([])?.ready() else { assert false }
+        assert after.fingerprint() == fp
+    }
+}
+
+test "source and preview limits are shared with resolution" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.with_limits(
+            bdtcg.RuntimeLimits.default().with_max_documents(2).with_max_reference_depth(2).with_max_alias_depth(2),
+        )
+        rt.provide_json("root.json", bdtcg.json_encode_value(si_resolver([si_number(1), si_number(2)])))?
+        rt.set_root("root.json")?
+        assert rt.resolve([])?.is_ready()
+        let h1 = try { let _ = rt.preview_source(si_number(3), [])?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "documents", .. } => true,
+            unexpected => fail unexpected,
+        }
+        let h2 = try { let _ = rt.inspect_source(si_resolver([si_number(1), si_number(2), si_number(3)]), [])?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "documents", .. } => true,
+            unexpected => fail unexpected,
+        }
+        assert h1 && h2
+
+        let deep = si_number(1)
+        for _ in 0u64..4 { deep = si_resolver([deep]) }
+        let nested = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default().with_max_documents(64).with_max_reference_depth(2))
+        nested.provide_json("root.json", bdtcg.json_encode_value(si_resolver([si_number(1)])))?
+        nested.set_root("root.json")?
+        let h3 = try { let _ = nested.inspect_source(deep, [])?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "reference depth", .. } => true,
+            unexpected => fail unexpected,
+        }
+        assert h3
+
+        let ar = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default().with_max_alias_depth(2))
+        ar.provide_json("root.json", bdtcg.json_encode_value(si_resolver([jparse(r#"{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":"{a}"},"c":{"$type":"number","$value":"{b}"}}"#)?])))?
+        ar.set_root("root.json")?
+        assert ar.resolve([])?.is_ready()
+        let rev = jparse(r#"{"c":{"$type":"number","$value":"{b}"},"b":{"$type":"number","$value":"{a}"},"a":{"$type":"number","$value":1}}"#)?
+        assert ar.preview_source(rev, [])?.is_ready()
+
+        let sh = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default().with_max_alias_depth(1))
+        sh.provide_json("root.json", bdtcg.json_encode_value(si_resolver([jparse("{}")?])))?
+        sh.set_root("root.json")?
+        let h4 = try { let _ = sh.preview_source(rev, [])?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "alias depth", .. } => true,
+            unexpected => fail unexpected,
+        }
+        assert h4
+    }
+}
+
+test "reference sites include dormant and overridden sources only" {
+    let data = si_resolver([jparse(r#"{"$ref":"nested/wrapper.json#/embedded"}"#)?])
+    let d_obj = bdtcg.JsonObject.from_value(data) ?? bdtcg.JsonObject.new()
+    let sets = bdtcg.JsonObject.from_value(d_obj.get_cloned("sets") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+    sets.insert("dormant", jparse(r#"{"sources":[{"$ref":"unused.json"}]}"#)?)
+    let base = bdtcg.JsonObject.from_value(sets.get_cloned("base") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+    base.insert(r"$extensions", jparse(r#"{"example":{"$ref":"do-not-load.json"}}"#)?)
+    sets.insert("base", base.into_value())
+    d_obj.insert("sets", sets.into_value())
+    let rt = si_runtime(d_obj.into_value())?
+    let wrap = bdtcg.JsonObject.new()
+    wrap.insert("embedded", si_resolver([jparse(r#"{"$ref":"leaf.json"}"#)?]))
+    wrap.insert("unknown", jparse(r#"{"$ref":"do-not-load.json"}"#)?)
+    rt.provide_json("workspace/nested/wrapper.json", bdtcg.json_encode_value(wrap.into_value()))?
+    let .Some(reqs) = rt.source_references()?.missing_cloned() else { assert false }
+    let ids: Vec<str> = []
+    for r in reqs { ids.push(r.resource_id.as_str()) }
+    assert ids == ["workspace/nested/leaf.json", "workspace/unused.json"]
+    for r in reqs {
+        rt.provide_requested_json(r, r##"{"n":{"$type":"number","$value":{"$ref":"#/other/$value"}}}"##)?
+    }
+    let .Some(sites) = rt.source_references()?.ready() else { assert false }
+    assert sites.len() == 3
+    let found = false
+    for s in sites {
+        if s.reference().original() == "leaf.json" {
+            found = true
+            match s.origin().resource() {
+                .Some(r) => assert r.as_str() == "workspace/nested/wrapper.json",
+                .None => assert false,
+            }
+            assert s.origin().pointer() == r"/embedded/sets/base/sources/0/$ref"
+            assert s.reference().resource_id().as_str() == "workspace/nested/leaf.json"
+        }
+    }
+    assert found
+}
+
+test "definition accessors validate standard shapes without default policy" {
+    let id = bdtcg.ResourceId.parse("definition.json")?
+    assert (bdtcg.set_sources(id, jparse(r#"{"sources":[]}"#)?)?).is_empty()
+    let j1 = jparse(r#"{"sources":{}}"#)?
+    let f1 = try { let _ = bdtcg.set_sources(id, j1)?; false } catch { err => !err.to_str().is_empty() }
+    assert f1
+    let _ = bdtcg.modifier_contexts(id, jparse(r#"{"contexts":{"dark":[],"light":[]}}"#)?)?
+    let j2 = jparse(r#"{"contexts":{"dark":[]}}"#)?
+    let j3 = jparse(r#"{"contexts":{"dark":[],"light":[]},"default":"missing"}"#)?
+    let j4 = jparse(r#"{"contexts":{}}"#)?
+    let f2 = try { let _ = bdtcg.modifier_contexts(id, j2)?; false } catch { err => !err.to_str().is_empty() }
+    let f3 = try { let _ = bdtcg.modifier_contexts(id, j3)?; false } catch { err => !err.to_str().is_empty() }
+    let f4 = try { let _ = bdtcg.modifier_contexts(id, j4)?; false } catch { err => !err.to_str().is_empty() }
+    assert f2 && f3 && f4
+}

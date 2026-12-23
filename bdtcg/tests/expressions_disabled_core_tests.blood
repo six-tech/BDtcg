@@ -1,0 +1,61 @@
+namespace bdtcg.tests
+
+// All 4 core tests from upstream `expressions_disabled.rs`.
+
+priv fn ed_document(with_ext: bool) -> std.json.Value fails { std.json.Bad } {
+    if with_ext {
+        jparse(r#"{"$extensions":{"dxn.dtcg.expressions":{"modules":7}},"base":{"$type":"number","$value":4},"large":{"$type":"number","$value":16,"$extensions":{"dxn.dtcg.expressions":{"inputs":{"base":"{base}"},"js":"base * 5"}}},"accent":{"$type":"color","$value":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"$extensions":{"dxn.dtcg.expressions":{"js":42,"unknown":true,"inputs":[]},"vendor.other":{"kept":true}}}}"#)?
+    } else {
+        jparse(r#"{"base":{"$type":"number","$value":4},"large":{"$type":"number","$value":16},"accent":{"$type":"color","$value":{"colorSpace":"srgb","components":[0.2,0.4,0.9]}}}"#)?
+    }
+}
+
+priv fn ed_resolve(doc: std.json.Value) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", bdtcg.json_encode_value(doc), bdtcg.RuntimeOptions.default())?
+    let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+    tokens
+}
+
+test "the extension key is in the library namespace" {
+    assert bdtcg.EXPRESSION_EXTENSION == "dxn.dtcg.expressions"
+}
+
+test "expression tokens resolve their snapshot and keep the extension" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = ed_document(true)?
+        let tokens = ed_resolve(doc)?
+        let .Some(large) = tokens.get_view("large") else { assert false }
+        assert bdtcg.json_eq(large.value, bdtcg.json_i64(16))
+        assert bdtcg.json_eq(large.authored_value, bdtcg.json_i64(16))
+        assert large.snapshot.is_none()
+        let .Some(large_def) = doc.get_view("large") else { assert false }
+        assert bdtcg.json_eq(large.extensions, large_def.get_view(r"$extensions") ?? bdtcg.json_null())
+        let .Some(accent) = tokens.get_view("accent") else { assert false }
+        let .Some(accent_def) = doc.get_view("accent") else { assert false }
+        assert bdtcg.json_eq(accent.extensions, accent_def.get_view(r"$extensions") ?? bdtcg.json_null())
+        for t in tokens.items_view() {
+            assert t.snapshot.is_none()
+        }
+    }
+}
+
+test "malformed expressions and module declarations are not errors when disabled" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = ed_resolve(ed_document(true)?)?
+        assert tokens.len() == 3
+        let .Some(root) = tokens.group_view("") else { assert false }
+        assert bdtcg.json_eq(root.extensions, jparse(r#"{"dxn.dtcg.expressions":{"modules":7}}"#)?)
+    }
+}
+
+test "fingerprints equal those of documents without the extension" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let with_ext = ed_resolve(ed_document(true)?)?
+        let without_ext = ed_resolve(ed_document(false)?)?
+        assert with_ext.fingerprint() == without_ext.fingerprint()
+        for t in without_ext.items_view() {
+            let .Some(wt) = with_ext.get_view(t.path) else { assert false }
+            assert bdtcg.json_eq(wt.value, t.value)
+        }
+    }
+}

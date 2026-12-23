@@ -1,0 +1,141 @@
+namespace bdtcg.tests
+
+// Tests for `ResolvedTokens.to_document()` including full 93/93 positive
+// DTCG 2025.10 format fixture round-trips.
+
+priv fn single_resolve(doc: std.json.Value) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc))?
+    let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+    tokens
+}
+
+priv fn layered_resolve(sources: [std.json.Value]) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let refs: Vec<std.json.Value> = []
+    for i in 0u64..sources.len() {
+        let obj = bdtcg.JsonObject.with_capacity(1)
+        obj.insert(r"$ref", bdtcg.json_str("s$i.json"))
+        refs.push(obj.into_value())
+    }
+    let step = bdtcg.JsonObject.new()
+    step.insert("type", bdtcg.json_str("set"))
+    step.insert("name", bdtcg.json_str("all"))
+    step.insert("sources", bdtcg.json_list_from_vec(move refs))
+    let order: Vec<std.json.Value> = [step.into_value()]
+    let root = bdtcg.JsonObject.new()
+    root.insert("version", bdtcg.json_str("2025.10"))
+    root.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+    let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(root.into_value()))?
+    for i in 0u64..sources.len() {
+        rt.provide_json("s$i.json", bdtcg.json_encode_value(sources[i]))?
+    }
+    let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+    tokens
+}
+
+priv fn export_assert_round_trip(tokens: bdtcg.ResolvedTokens) needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let exported = tokens.to_document()
+    let again = single_resolve(exported)?
+    assert again.len() == tokens.len()
+    for tok in tokens.items_view() {
+        let .Some(other) = again.get_view(tok.path) else { assert false }
+        assert other.token_type == tok.token_type
+        assert bdtcg.json_eq(other.value, tok.value)
+        assert other.description == tok.description
+        assert other.deprecated == tok.deprecated
+        assert bdtcg.json_eq(other.extensions, tok.extensions)
+    }
+}
+
+test "the document nests tokens with explicit types and their metadata" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = layered_resolve([
+            jparse(r#"{"$extensions":{"vendor":{"a":1}},"colors":{"$type":"color","$description":"palette","$deprecated":"use brand","$extensions":{"group":true},"$root":{"$value":{"colorSpace":"srgb","components":[0,0,0]}},"red":{"$value":{"colorSpace":"srgb","components":[1,0,0]},"$description":"red","$extensions":{"k":1}},"kept":{"$value":"{colors.red}","$deprecated":false}}}"#)?,
+            jparse(r#"{"$extensions":{"vendor":{"b":2}},"size":{"$type":"number","$value":4}}"#)?,
+        ])?
+        let doc = tokens.to_document()
+        let expected = jparse(r#"{"$extensions":{"vendor":{"a":1,"b":2}},"colors":{"$description":"palette","$deprecated":"use brand","$extensions":{"group":true},"$root":{"$type":"color","$value":{"colorSpace":"srgb","components":[0,0,0]}},"red":{"$type":"color","$value":{"colorSpace":"srgb","components":[1,0,0]},"$description":"red","$extensions":{"k":1}},"kept":{"$type":"color","$value":{"colorSpace":"srgb","components":[1,0,0]},"$deprecated":false}},"size":{"$type":"number","$value":4}}"#)?
+        assert bdtcg.json_eq(doc, expected)
+        assert doc.get_view(r"$schema").is_none()
+    }
+}
+
+test "merged and metadata scenarios round trip" {
+    provide { bdtcg.ExprHook.Disabled } {
+        export_assert_round_trip(layered_resolve([
+            jparse(r#"{"g":{"$type":"number","$description":"first","$deprecated":"old","$extensions":{"vendor":{"a":1,"b":1}},"t":{"$value":1,"$description":"kept?","$extensions":{"x":1}}}}"#)?,
+            jparse(r#"{"g":{"$description":"second","$extensions":{"vendor":{"b":2}},"t":{"$value":2},"u":{"$value":3}}}"#)?,
+        ])?)?
+        export_assert_round_trip(layered_resolve([
+            jparse(r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?,
+            jparse(r#"{"size":{"lg":{"$value":12}}}"#)?,
+        ])?)?
+        export_assert_round_trip(layered_resolve([
+            jparse(r#"{"base":{"$type":"number","x":{"$value":1},"inner":{"$type":"number","v":{"$value":2}}},"late":{"$extends":"{middle.inner}"}}"#)?,
+            jparse(r##"{"middle":{"$extends":"#/base","y":{"$value":3}},"theme":{"$extends":"{base}","x":{"$value":10}}}"##)?,
+        ])?)?
+        export_assert_round_trip(layered_resolve([
+            jparse(r#"{"$extensions":{"palette":{"red":1,"blue":2}}}"#)?,
+            jparse(r##"{"$extensions":{"palette":{"blue":20}},"red":{"$type":"number","$value":{"$ref":"#/$extensions/palette/red"}},"blue":{"$type":"number","$ref":"#/$extensions/palette/blue"},"base":{"$type":"number","$value":7}}"##)?,
+            jparse(r##"{"copy":{"$type":"number","$value":{"$ref":"#/base/$value"}}}"##)?,
+        ])?)?
+        export_assert_round_trip(layered_resolve([
+            jparse(r#"{"base":{"$type":"number","p":{"$value":1},"q":{"$value":2}}}"#)?,
+            jparse(r#"{"theme":{"own":{"$type":"number","$value":3},"$extends":"{base}"},"after":{"$type":"number","$value":4}}"#)?,
+        ])?)?
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?
+        let .Some(prev) = rt.preview_source(jparse(r#"{"size":{"lg":{"$value":12}}}"#)?, [])?.ready() else { assert false }
+        export_assert_round_trip(prev)?
+        export_assert_round_trip(layered_resolve([
+            jparse(r#"{"base":{"$type":"number","t":{"$value":1}},"a":{"$extends":"{base}","x":{"$extends":"{base}"}}}"#)?,
+        ])?)?
+        export_assert_round_trip(single_resolve(jparse(r#"{"g":{"$type":"number","$description":"group text","$extensions":{"group":true},"plain":{"$value":1},"described":{"$value":2,"$description":"token text","$extensions":{"k":1}},"flagged":{"$value":3,"$deprecated":true},"reasoned":{"$value":4,"$deprecated":"Use {g.plain}"},"kept":{"$value":5,"$deprecated":false}}}"#)?)?)?
+        export_assert_round_trip(single_resolve(jparse(r#"{"legacy":{"$type":"number","$deprecated":"Use the new scale","a":{"$value":1},"b":{"$value":2,"$deprecated":false},"c":{"$value":3,"$deprecated":true},"inner":{"$deprecated":false,"d":{"$value":4},"deeper":{"$deprecated":true,"e":{"$value":5}}}}}"#)?)?)?
+        export_assert_round_trip(layered_resolve([
+            jparse(r#"{"old":{"$type":"number","a":{"$value":1}}}"#)?,
+            jparse(r#"{"old":{"$deprecated":true,"b":{"$value":2}}}"#)?,
+            jparse(r#"{"base":{"$type":"number","$deprecated":"base is retired","$description":"base","x":{"$value":1}},"derived":{"$extends":"{base}","y":{"$value":2}},"revived":{"$extends":"{base}","$deprecated":false,"z":{"$value":3}}}"#)?,
+        ])?)?
+        export_assert_round_trip(single_resolve(jparse(r#"{"$description":"root","$extensions":{"vendor":{"x":1}},"z":{"$type":"number","t":{"$value":1}},"a":{"$type":"color","$description":"colors","nested":{"t":{"$value":{"colorSpace":"srgb","components":[0,0,0]}}},"empty":{}},"unused":{"$description":"no tokens"}}"#)?)?)?
+    }
+}
+
+test "an interleaved resolution order comes back grouped" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = layered_resolve([
+            jparse(r#"{"a":{"$type":"number","x":{"$value":1},"y":{"$value":2}},"b":{"$type":"number","z":{"$value":3}}}"#)?,
+            jparse(r#"{"a":{"x":{"$value":10}}}"#)?,
+        ])?
+        let order: Vec<str> = []
+        for t in tokens.items_view() {
+            order.push(t.path.clone())
+        }
+        assert order == ["a.y", "b.z", "a.x"]
+        let again = single_resolve(tokens.to_document())?
+        let again_order: Vec<str> = []
+        for t in again.items_view() {
+            again_order.push(t.path.clone())
+        }
+        assert again_order == ["a.y", "a.x", "b.z"]
+    }
+}
+
+test "every positive corpus fixture round trips (93/93)" {
+    provide { std.sys.SystemFs, bdtcg.ExprHook.Disabled } {
+        let root = std.path.join(find_dtcg_suite_root()?, "format")
+        let manifest = jparse(read_to_string(std.path.join(root, "manifest.json"))?)?
+        let .Some(tests_v) = manifest.get_view("tests") else { assert false }
+        let .List { items: tests } = tests_v else { assert false }
+        let count: u64 = 0
+        for i in 0u64..std.buf.len<std.json.Value>(tests) {
+            let t = std.buf.get<std.json.Value>(tests, i)
+            if (bdtcg.json_get_str(t, "type") ?? "") != "PositiveEvaluationTest" {
+                continue
+            }
+            let input = bdtcg.json_get_str(t, "input") ?? ""
+            let doc = jparse(read_to_string(std.path.join(root, input))?)?
+            export_assert_round_trip(single_resolve(doc)?)?
+            count += 1
+        }
+        assert count == 93
+    }
+}

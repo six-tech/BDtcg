@@ -1,0 +1,265 @@
+namespace bdtcg.tests
+
+// 6 runtime tests from `dxn_dtcg_derive/tests/{derive_hardening,derive_shapes,derive_projection}.rs`
+// plus handoff item #8 from `dxn_dtcg/tests/derive_projection.rs`.
+
+priv fn dr_runtime() -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    bdtcg.DtcgRuntime.from_json(
+        "tokens.json",
+        r#"{"font":{"$type":"fontFamily","$value":"Inter"},"ratio":{"$type":"number","$value":1.5},"type":{"$type":"fontFamily","$value":"body"},"leaf":{"value":{"$type":"fontFamily","$value":"teal"}},"wrapper":{"inner":{"value":{"$type":"fontFamily","$value":"nested"}}}}"#,
+    )?
+}
+
+priv fn dr_shout(tok: bdtcg.ResolvedToken) -> str {
+    let s = tok.value.as_str() ?? ""
+    std.text.upper(s)
+}
+
+@derive(std.Eq)
+priv struct DrOptional {
+    pub font: Option<str>
+    pub absent: Option<str>
+    pub ratio: Option<f64>
+    pub shouted: Option<str>
+    pub nothing: Option<str>
+}
+
+impl bdtcg.DtcgTokens for DrOptional {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrOptional fails { bdtcg.DtcgError } {
+        let font: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "font")) {
+            .Some(t) => .Some(registry.convert<str>(t)?),
+            .None => .None,
+        }
+        let absent: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "missing")) {
+            .Some(t) => .Some(registry.convert<str>(t)?),
+            .None => .None,
+        }
+        let ratio: Option<f64> = match tokens.get_view(bdtcg.join_token_path(root, "ratio")) {
+            .Some(t) => .Some(registry.convert<f64>(t)?),
+            .None => .None,
+        }
+        let shouted: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "font")) {
+            .Some(t) => .Some(dr_shout(t)),
+            .None => .None,
+        }
+        let nothing: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "nowhere")) {
+            .Some(t) => .Some(dr_shout(t)),
+            .None => .None,
+        }
+        DrOptional { font, absent, ratio, shouted, nothing }
+    }
+}
+
+priv struct DrWrongOptional {
+    pub ratio: Option<str>
+}
+
+impl bdtcg.DtcgTokens for DrWrongOptional {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrWrongOptional fails { bdtcg.DtcgError } {
+        let ratio: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "ratio")) {
+            .Some(t) => .Some(registry.convert<str>(t)?),
+            .None => .None,
+        }
+        DrWrongOptional { ratio }
+    }
+}
+
+priv struct DrRequired {
+    pub value: str
+}
+
+impl bdtcg.DtcgTokens for DrRequired {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrRequired fails { bdtcg.DtcgError } {
+        let path = bdtcg.join_token_path(root, "missing")
+        let .Some(t) = tokens.get_view(path) else {
+            fail .Projection { path, message: "required token is missing" }
+        }
+        DrRequired { value: registry.convert<str>(t)? }
+    }
+}
+
+@derive(std.Eq)
+priv struct DrShadowed {
+    pub font: str
+    pub kind_type: str
+    pub absent: Option<str>
+    pub rest: Vec<str>
+}
+
+impl bdtcg.DtcgTokens for DrShadowed {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrShadowed fails { bdtcg.DtcgError } {
+        let fp = bdtcg.join_token_path(root, "font")
+        let .Some(ft) = tokens.get_view(fp) else { fail .Projection { path: fp, message: "required token is missing" } }
+        let tp = bdtcg.join_token_path(root, "type")
+        let .Some(tt) = tokens.get_view(tp) else { fail .Projection { path: tp, message: "required token is missing" } }
+        let absent: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "missing")) {
+            .Some(t) => .Some(registry.convert<str>(t)?),
+            .None => .None,
+        }
+        DrShadowed {
+            font: registry.convert<str>(ft)?,
+            kind_type: registry.convert<str>(tt)?,
+            absent,
+            rest: [],
+        }
+    }
+}
+
+@derive(std.Eq)
+priv struct DrLeaf {
+    pub value: str
+}
+
+impl bdtcg.DtcgTokens for DrLeaf {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrLeaf fails { bdtcg.DtcgError } {
+        let p = bdtcg.join_token_path(root, "value")
+        let .Some(t) = tokens.get_view(p) else { fail .Projection { path: p, message: "required token is missing" } }
+        DrLeaf { value: registry.convert<str>(t)? }
+    }
+}
+
+@derive(std.Eq)
+priv struct DrWrapper {
+    pub inner: DrLeaf
+}
+
+impl bdtcg.DtcgTokens for DrWrapper {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrWrapper fails { bdtcg.DtcgError } {
+        DrWrapper { inner: bdtcg.DtcgTokens.project_at<DrLeaf>(tokens, registry, bdtcg.join_token_path(root, "inner"))? }
+    }
+}
+
+@derive(std.Eq)
+priv struct DrHolder {
+    pub leaf: DrLeaf
+    pub font: Option<str>
+    pub rest: Vec<u8>
+}
+
+impl bdtcg.DtcgTokens for DrHolder {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrHolder fails { bdtcg.DtcgError } {
+        let leaf = bdtcg.DtcgTokens.project_at<DrLeaf>(tokens, registry, bdtcg.join_token_path(root, "leaf"))?
+        let font: Option<str> = match tokens.get_view(bdtcg.join_token_path(root, "font")) {
+            .Some(t) => .Some(registry.convert<str>(t)?),
+            .None => .None,
+        }
+        DrHolder { leaf, font, rest: [] }
+    }
+}
+
+@derive(std.Eq)
+priv struct DrPalette {
+    pub primary: str
+}
+
+impl bdtcg.DtcgTokens for DrPalette {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrPalette fails { bdtcg.DtcgError } {
+        let p = bdtcg.join_token_path(root, "color.primary")
+        let .Some(t) = tokens.get_view(p) else { fail .Projection { path: p, message: "required token is missing" } }
+        DrPalette { primary: registry.convert<str>(t)? }
+    }
+}
+
+@derive(std.Eq)
+priv struct DrButton {
+    pub fill: str
+}
+
+impl bdtcg.DtcgTokens for DrButton {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrButton fails { bdtcg.DtcgError } {
+        let p = bdtcg.join_token_path(root, "button.fill")
+        let .Some(t) = tokens.get_view(p) else { fail .Projection { path: p, message: "required token is missing" } }
+        DrButton { fill: registry.convert<str>(t)? }
+    }
+}
+
+impl bdtcg.DtcgComponentTokens for DrButton {
+    fn component_id() -> str { "button" }
+}
+
+@derive(std.Eq)
+priv struct DrPaletteView {
+    pub main: str
+    pub extra: Map<str, str>
+}
+
+impl bdtcg.DtcgTokens for DrPaletteView {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> DrPaletteView fails { bdtcg.DtcgError } {
+        let base = bdtcg.join_token_path(root, "palette")
+        let p = bdtcg.join_token_path(base, "primary")
+        let .Some(t) = tokens.get_view(p) else { fail .Projection { path: p, message: "required token is missing" } }
+        DrPaletteView { main: registry.convert<str>(t)?, extra: Map.new() }
+    }
+}
+
+test "option fields are none when missing and converted when present" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let .Some(opt) = dr_runtime()?.project<DrOptional>([])?.ready() else { assert false }
+        assert opt == DrOptional {
+            font: .Some("Inter"),
+            absent: .None,
+            ratio: .Some(1.5),
+            shouted: .Some("INTER"),
+            nothing: .None,
+        }
+    }
+}
+
+test "present but unconvertible and missing required tokens fail" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = dr_runtime()?
+        let h1 = try { let _ = rt.project<DrWrongOptional>([])?; false } catch {
+            bdtcg.DtcgError.Projection { path, .. } => path == "ratio",
+            unexpected => fail unexpected,
+        }
+        let h2 = try { let _ = rt.project<DrRequired>([])?; false } catch {
+            bdtcg.DtcgError.Projection { path, message } => path == "missing" && message == "required token is missing",
+            unexpected => fail unexpected,
+        }
+        assert h1 && h2
+    }
+}
+
+test "generated code is hygienic and unraws field names" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let .Some(s) = dr_runtime()?.project<DrShadowed>([])?.ready() else { assert false }
+        assert s == DrShadowed { font: "Inter", kind_type: "body", absent: .None, rest: [] }
+    }
+}
+
+test "generic leaf and nested fields get their own bounds" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = dr_runtime()?
+        let .Some(holder) = rt.project<DrHolder>([])?.ready() else { assert false }
+        assert holder.leaf == DrLeaf { value: "teal" }
+        assert holder.font == .Some("Inter")
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let wrapper = bdtcg.DtcgTokens.project_at<DrWrapper>(tokens, bdtcg.TypeRegistry.default(), "wrapper")?
+        assert wrapper.inner == DrLeaf { value: "nested" }
+    }
+}
+
+test "derives named projection shapes with stable component metadata" {
+    assert bdtcg.DtcgComponentTokens.component_id<DrButton>() == "button"
+}
+
+test "derives a narrow projection and runtime project palette and button views" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"color":{"primary":{"$type":"fontFamily","$value":"teal"}},"internal":{"spacing":{"$type":"number","$value":8}}}"#,
+        )?
+        let .Some(pal) = rt.project<DrPalette>([])?.ready() else { assert false }
+        assert pal == DrPalette { primary: "teal" }
+
+        let rt2 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"palette":{"primary":{"$type":"fontFamily","$value":"teal"},"spacing":{"$type":"number","$value":8}},"button":{"fill":{"$type":"fontFamily","$value":"blue"}}}"#,
+        )?
+        let .Some(pv) = rt2.project<DrPaletteView>([])?.ready() else { assert false }
+        assert pv == DrPaletteView { main: "teal", extra: Map.new() }
+        assert bdtcg.DtcgComponentTokens.component_id<DrButton>() == "button"
+        let .Some(bv) = rt2.project<DrButton>([])?.ready() else { assert false }
+        assert bv.fill == "blue"
+    }
+}

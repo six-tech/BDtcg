@@ -1,0 +1,108 @@
+namespace bdtcg.tests
+
+priv fn fs_assert_token_err(doc: str, exp_path: str, exp_msg: str) needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+    let ok = try {
+        let _ = rt.resolve([])?
+        false
+    } catch {
+        bdtcg.DtcgError.Token { resource, path, message } => {
+            resource.as_str() == "tokens.json" && path == exp_path && message == exp_msg
+        }
+        unexpected => fail unexpected,
+    }
+    assert ok
+}
+
+test "tokens must not have children or a root" {
+    provide { bdtcg.ExprHook.Disabled } {
+        fs_assert_token_err(r#"{"g":{"$type":"number","$value":1,"child":{"$type":"number","$value":2}}}"#, "g", "token `g` must not have children")?
+        fs_assert_token_err(r#"{"g":{"inner":{"$type":"number","$value":1,"$root":{"$type":"number","$value":2}}}}"#, "g.inner", "token `g.inner` must not have children")?
+        fs_assert_token_err(r##"{"$extensions":{"x":1},"g":{"$type":"number","$ref":"#/$extensions/x","child":{"$type":"number","$value":2}}}"##, "g", "token `g` must not have children")?
+    }
+}
+
+test "a token must not have both value and ref" {
+    provide { bdtcg.ExprHook.Disabled } {
+        fs_assert_token_err(r##"{"base":{"$type":"number","$value":1},"both":{"$type":"number","$value":2,"$ref":"#/base/$value"}}"##, "both", "a token must not have both `$$value` and `$$ref`")?
+    }
+}
+
+test "root members must be tokens" {
+    provide { bdtcg.ExprHook.Disabled } {
+        fs_assert_token_err(r#"{"g":{"$type":"number","$root":{"x":{"$type":"number","$value":1}}}}"#, r"g.$root", "`$$root` must be a token")?
+        fs_assert_token_err(r#"{"g":{"$root":{}}}"#, r"g.$root", "`$$root` must be a token")?
+        fs_assert_token_err(r#"{"g":{"$root":1}}"#, r"g.$root", "`$$root` must be a token")?
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"g":{"$type":"number","$root":{"$value":1},"x":{"$value":2}}}"#)?.resolve([])?.ready() else { assert false }
+        let paths: Vec<str> = []
+        for t in tokens.items_view() { paths.push(t.path.clone()) }
+        assert paths == [r"g.$root", "g.x"]
+    }
+}
+
+test "a source root is never a token" {
+    provide { bdtcg.ExprHook.Disabled } {
+        fs_assert_token_err(r##"{"$type":"number","$ref":"#/$extensions/x","$extensions":{"x":1}}"##, "", "a source root must not be a token")?
+        fs_assert_token_err(r#"{"$type":"number","$value":1}"#, "", "a source root must not be a token")?
+    }
+}
+
+test "names must not be empty" {
+    provide { bdtcg.ExprHook.Disabled } {
+        fs_assert_token_err(r#"{"":{"$type":"number","$value":1}}"#, "", "token and group names must not be empty")?
+        fs_assert_token_err(r#"{"g":{"":{"$type":"number","$value":1}}}"#, "g.", "token and group names must not be empty")?
+        fs_assert_token_err(r#"{"g":{"":{"inner":{"$type":"number","$value":1}}}}"#, "g.", "token and group names must not be empty")?
+    }
+}
+
+test "metadata members must have their types on tokens groups and roots" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str, str); 7] = [
+            (r"$description", "1", "`$$description` must be a string"),
+            (r"$description", r#"{"text":"x"}"#, "`$$description` must be a string"),
+            (r"$deprecated", "1", "`$$deprecated` must be a boolean or a string"),
+            (r"$deprecated", r#"{"reason":"x"}"#, "`$$deprecated` must be a boolean or a string"),
+            (r"$deprecated", "null", "`$$deprecated` must be a boolean or a string"),
+            (r"$extensions", r#""x""#, "`$$extensions` must be an object"),
+            (r"$extensions", "[1]", "`$$extensions` must be an object"),
+        ]
+        for c in cases {
+            let inv = jparse(c.1)?
+            let tok = jparse(r#"{"$type":"number","$value":1}"#)?
+            bdtcg.json_set(mut tok, c.0.clone(), inv.clone())
+            let g1 = bdtcg.JsonObject.with_capacity(1)
+            g1.insert("t", move tok)
+            let d1 = bdtcg.JsonObject.with_capacity(1)
+            d1.insert("g", g1.into_value())
+            fs_assert_token_err(bdtcg.json_encode_value(d1.into_value()), "g.t", c.2)?
+
+            let g2 = jparse(r#"{"t":{"$type":"number","$value":1}}"#)?
+            bdtcg.json_set(mut g2, c.0.clone(), inv.clone())
+            let d2 = bdtcg.JsonObject.with_capacity(1)
+            d2.insert("g", move g2)
+            fs_assert_token_err(bdtcg.json_encode_value(d2.into_value()), "g", c.2)?
+
+            let d3 = jparse(r#"{"t":{"$type":"number","$value":1}}"#)?
+            bdtcg.json_set(mut d3, c.0.clone(), inv)
+            fs_assert_token_err(bdtcg.json_encode_value(d3), "", c.2)?
+        }
+    }
+}
+
+test "well typed metadata is accepted everywhere" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"$description":"root","$extensions":{"vendor":{"x":1}},"g":{"$description":"group","$deprecated":"use h","$extensions":{},"a":{"$type":"number","$value":1,"$description":"a","$deprecated":true,"$extensions":{"k":[1]}},"b":{"$type":"number","$value":2,"$deprecated":false}}}"#,
+        )?.resolve([])?.ready() else { assert false }
+        assert tokens.len() == 2
+    }
+}
+
+test "extends belongs to groups and targets groups" {
+    provide { bdtcg.ExprHook.Disabled } {
+        fs_assert_token_err(r#"{"t":{"$type":"number","$value":1,"$extends":"{missing}"}}"#, "t", "`$$extends` is only allowed on groups")?
+        fs_assert_token_err(r##"{"$extensions":{"x":1},"target":{"$type":"number","$value":1},"g":{"$extends":"{target}"}}"##, "g", "`$$extends` target `{target}` must be a group")?
+        fs_assert_token_err(r##"{"$extensions":{"x":1},"target":{"$type":"number","$ref":"#/$extensions/x"},"g":{"$extends":"{target}"}}"##, "g", "`$$extends` target `{target}` must be a group")?
+    }
+}

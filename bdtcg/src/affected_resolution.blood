@@ -1,0 +1,42 @@
+namespace bdtcg
+
+// The part of a resolution an edit can change: the re-resolved tokens, the
+// removed paths, the full new token order, and the updated groups.
+@derive(std.Eq)
+pub struct AffectedResolution {
+    pub tokens: Vec<ResolvedToken>
+    pub removed: Vec<str>
+    pub order: Vec<str>
+    pub groups: Map<str, ResolvedGroup>
+    pub nodes_visited: u64
+}
+
+pub fn AffectedResolution.default() -> AffectedResolution {
+    AffectedResolution {
+        tokens: [],
+        removed: [],
+        order: [],
+        groups: Map.new(),
+        nodes_visited: 0,
+    }
+}
+
+/// The re-resolved tokens, in the new resolution order.
+pub fn AffectedResolution.items_view(me: AffectedResolution) -> [ResolvedToken] {
+    me.tokens.view_of()
+}
+
+/// The token paths the edit removed.
+pub fn AffectedResolution.removed_view(me: AffectedResolution) -> [str] {
+    me.removed.view_of()
+}
+
+/// Every token path after the edit, in resolution order.
+pub fn AffectedResolution.order_view(me: AffectedResolution) -> [str] {
+    me.order.view_of()
+}
+
+/// Number of tokens re-resolved in this affected pass.
+pub fn AffectedResolution.nodes_visited(me: AffectedResolution) -> u64 {
+    me.nodes_visited
+}

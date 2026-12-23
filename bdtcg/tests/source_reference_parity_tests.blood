@@ -1,0 +1,122 @@
+namespace bdtcg.tests
+
+priv fn srp_local_ref(name: str) -> std.json.Value {
+    let o = bdtcg.JsonObject.with_capacity(1)
+    o.insert(r"$ref", bdtcg.json_str("#/$$defs/$name"))
+    o.into_value()
+}
+
+priv fn srp_sets(brand: u64) -> std.json.Value {
+    let m = brand % 4
+    let sa = bdtcg.JsonObject.with_capacity(1)
+    sa.insert("sources", bdtcg.json_list_from_vec([srp_local_ref("t0"), srp_local_ref("t$m")]))
+    let inline = bdtcg.JsonObject.with_capacity(1)
+    let tok = bdtcg.JsonObject.with_capacity(2)
+    tok.insert(r"$type", bdtcg.json_str("number"))
+    tok.insert(r"$value", bdtcg.json_u64(brand))
+    inline.insert("inline", tok.into_value())
+    let sb = bdtcg.JsonObject.with_capacity(1)
+    sb.insert("sources", bdtcg.json_list_from_vec([srp_local_ref("t1"), inline.into_value()]))
+    let sc = bdtcg.JsonObject.with_capacity(1)
+    sc.insert("sources", bdtcg.json_list_from_vec([srp_local_ref("t3"), srp_local_ref("t0")]))
+    let sets = bdtcg.JsonObject.with_capacity(3)
+    sets.insert("a", sa.into_value())
+    sets.insert("b", sb.into_value())
+    sets.insert("c", sc.into_value())
+    sets.into_value()
+}
+
+priv fn srp_brands_with(limits: bdtcg.RuntimeLimits, m: u64, override_sets: bool) -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    let contexts = bdtcg.JsonObject.with_capacity(m)
+    for brand in 0u64..m {
+        let r = bdtcg.JsonObject.with_capacity(2)
+        r.insert(r"$ref", bdtcg.json_str("brand.json"))
+        if override_sets {
+            r.insert("sets", srp_sets(brand))
+        } else {
+            r.insert("description", bdtcg.json_str("brand $brand"))
+        }
+        contexts.insert("b$brand", bdtcg.json_list_from_vec([r.into_value()]))
+    }
+    let defs = bdtcg.JsonObject.with_capacity(4)
+    for j in 0u64..4 {
+        let tok = bdtcg.JsonObject.with_capacity(2)
+        tok.insert(r"$type", bdtcg.json_str("number"))
+        tok.insert(r"$value", bdtcg.json_u64(j))
+        let wrap = bdtcg.JsonObject.with_capacity(1)
+        wrap.insert("n$j", tok.into_value())
+        defs.insert("t$j", wrap.into_value())
+    }
+    let brand_mod = bdtcg.JsonObject.with_capacity(2)
+    brand_mod.insert("contexts", contexts.into_value())
+    brand_mod.insert("default", bdtcg.json_str("b0"))
+    let root_mods = bdtcg.JsonObject.with_capacity(1)
+    root_mods.insert("brand", brand_mod.into_value())
+    let step = bdtcg.JsonObject.with_capacity(1)
+    step.insert(r"$ref", bdtcg.json_str("#/modifiers/brand"))
+    let root_doc = bdtcg.JsonObject.new()
+    root_doc.insert("version", bdtcg.json_str("2025.10"))
+    root_doc.insert("modifiers", root_mods.into_value())
+    root_doc.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+
+    let mode_ctx = bdtcg.JsonObject.with_capacity(2)
+    mode_ctx.insert("light", bdtcg.json_list_from_vec([srp_local_ref("t1")]))
+    mode_ctx.insert("dark", bdtcg.json_list_from_vec([srp_local_ref("t2")]))
+    let mode_mod = bdtcg.JsonObject.with_capacity(2)
+    mode_mod.insert("contexts", mode_ctx.into_value())
+    mode_mod.insert("default", bdtcg.json_str("light"))
+    let brand_mods = bdtcg.JsonObject.with_capacity(1)
+    brand_mods.insert("mode", mode_mod.into_value())
+    let sa = bdtcg.JsonObject.with_capacity(1); sa.insert(r"$ref", bdtcg.json_str("#/sets/a"))
+    let sb = bdtcg.JsonObject.with_capacity(1); sb.insert(r"$ref", bdtcg.json_str("#/sets/b"))
+    let sc = bdtcg.JsonObject.with_capacity(1); sc.insert(r"$ref", bdtcg.json_str("#/sets/c"))
+    let sm = bdtcg.JsonObject.with_capacity(1); sm.insert(r"$ref", bdtcg.json_str("#/modifiers/mode"))
+    let brand_doc = bdtcg.JsonObject.new()
+    brand_doc.insert("version", bdtcg.json_str("2025.10"))
+    brand_doc.insert(r"$defs", defs.into_value())
+    brand_doc.insert("sets", srp_sets(0))
+    brand_doc.insert("modifiers", brand_mods.into_value())
+    brand_doc.insert("resolutionOrder", bdtcg.json_list_from_vec([sa.into_value(), sb.into_value(), sc.into_value(), sm.into_value()]))
+
+    let rt = bdtcg.DtcgRuntime.with_limits(limits)
+    rt.provide_json("root.json", bdtcg.json_encode_value(root_doc.into_value()))?
+    rt.provide_json("brand.json", bdtcg.json_encode_value(brand_doc.into_value()))?
+    rt.set_root("root.json")?
+    rt
+}
+
+priv fn srp_is_complete_ok(rt: bdtcg.DtcgRuntime) -> bool fails { bdtcg.DtcgError } {
+    try {
+        rt.validate_complete()?.is_ready()
+    } catch {
+        bdtcg.DtcgError.LimitExceeded { kind: "documents", .. } => false,
+        err => fail err,
+    }
+}
+
+test "every document validate_complete accepts is listed" {
+    let modes: [bool; 2] = [false, true]
+    for ov in modes {
+        let accepted: u64 = 0
+        for m in 2u64..=80 {
+            let rt = srp_brands_with(bdtcg.RuntimeLimits.default(), m, ov)?
+            if !srp_is_complete_ok(rt)? {
+                continue
+            }
+            accepted = m
+            assert rt.source_references()?.is_ready()
+        }
+        assert accepted >= 10 && accepted < 80
+    }
+}
+
+test "repeated walks count steps and inline sources separately" {
+    let at_limit = srp_brands_with(bdtcg.RuntimeLimits.default().with_max_documents(16), 3, false)?
+    assert at_limit.source_references()?.is_ready()
+    let below = srp_brands_with(bdtcg.RuntimeLimits.default().with_max_documents(15), 3, false)?
+    let hit = try { let _ = below.source_references()?; false } catch {
+        bdtcg.DtcgError.LimitExceeded { kind: "documents", limit: 15 } => true,
+        unexpected => fail unexpected,
+    }
+    assert hit
+}

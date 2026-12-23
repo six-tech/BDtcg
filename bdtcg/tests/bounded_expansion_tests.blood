@@ -1,0 +1,146 @@
+namespace bdtcg.tests
+
+priv fn be_is_limit_err(err: bdtcg.DtcgError, expected: str) -> bool {
+    match err {
+        .LimitExceeded { kind, .. } => kind == expected,
+        _ => false,
+    }
+}
+
+priv fn be_doubling_extends(levels: u64) -> std.json.Value {
+    let doc = bdtcg.JsonObject.new()
+    doc.insert("g0", jparse(r#"{"$type":"number","a":{"$value":1},"b":{"$value":2},"c":{"$value":3},"d":{"$value":4}}"#) ?? bdtcg.json_null())
+    for level in 1u64..=levels {
+        let prev = level - 1
+        let base = "{g$prev}"
+        let x = bdtcg.JsonObject.with_capacity(1)
+        x.insert(r"$extends", bdtcg.json_str(base.clone()))
+        let y = bdtcg.JsonObject.with_capacity(1)
+        y.insert(r"$extends", bdtcg.json_str(move base))
+        let g = bdtcg.JsonObject.with_capacity(2)
+        g.insert("x", x.into_value())
+        g.insert("y", y.into_value())
+        doc.insert("g$level", g.into_value())
+    }
+    doc.into_value()
+}
+
+test "doubling extends fan out hits the token limit" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = be_doubling_extends(30)
+        let encoded = bdtcg.json_encode_value(doc)
+        assert encoded.len() < 2_000
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", encoded)?
+        let hit1 = try { let _ = rt.resolve([])?; false } catch { e => be_is_limit_err(e, "tokens") }
+        assert hit1
+        let prev = bdtcg.DtcgRuntime.from_json("tokens.json", "{}")?
+        let hit2 = try { let _ = prev.preview_source(doc, [])?; false } catch { e => be_is_limit_err(e, "tokens") }
+        assert hit2
+    }
+}
+
+test "max tokens counts every flattened token" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r#"{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":2},"c":{"$extends":"{d}"},"d":{"e":{"$type":"number","$value":3}}}"#
+        let ok_rt = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default().with_max_tokens(4))
+        ok_rt.provide_json("tokens.json", raw)?
+        ok_rt.set_root("tokens.json")?
+        let .Some(tokens) = ok_rt.resolve([])?.ready() else { assert false }
+        assert tokens.len() == 4
+
+        let low_rt = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default().with_max_tokens(3))
+        low_rt.provide_json("tokens.json", raw)?
+        low_rt.set_root("tokens.json")?
+        let hit = try { let _ = low_rt.resolve([])?; false } catch { e => be_is_limit_err(e, "tokens") }
+        assert hit
+        assert bdtcg.RuntimeLimits.default().max_tokens == 100_000
+    }
+}
+
+test "a linear chain of four hundred extends groups resolves" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = bdtcg.JsonObject.new()
+        doc.insert("g0", jparse(r#"{"$type":"number","t0":{"$value":0}}"#)? )
+        for index in 1u64..400 {
+            let prev = index - 1
+            let tok = bdtcg.JsonObject.with_capacity(1)
+            tok.insert(r"$value", bdtcg.json_u64(index))
+            let g = bdtcg.JsonObject.with_capacity(2)
+            g.insert(r"$extends", bdtcg.json_str("{g$prev}"))
+            g.insert("t$index", tok.into_value())
+            doc.insert("g$index", g.into_value())
+        }
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc.into_value()))?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        assert tokens.len() == 400 * 401 / 2
+        let .Some(deepest) = tokens.get_view("g399.t0") else { assert false }
+        assert bdtcg.json_eq(deepest.value, bdtcg.json_i64(0))
+        assert deepest.token_type == .Some("number")
+        let .Some(last) = tokens.get_view("g399.t399") else { assert false }
+        assert last.token_type == .Some("number")
+    }
+}
+
+test "nested extends copies are bounded in depth" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = bdtcg.JsonObject.new()
+        doc.insert("g0", jparse(r#"{"t":{"$type":"number","$value":1}}"#)?)
+        for index in 1u64..200 {
+            let prev = index - 1
+            let a = bdtcg.JsonObject.with_capacity(1)
+            a.insert(r"$extends", bdtcg.json_str("{g$prev}"))
+            let g = bdtcg.JsonObject.with_capacity(1)
+            g.insert("a", a.into_value())
+            doc.insert("g$index", g.into_value())
+        }
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc.into_value()))?
+        let hit = try { let _ = rt.resolve([])?; false } catch { e => be_is_limit_err(e, "path depth") }
+        assert hit
+    }
+}
+
+test "empty set fan out counts against the document limit" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let sets = bdtcg.JsonObject.new()
+        for level in 0u64..12 {
+            let next_level = level + 1
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/sets/s$next_level"))
+            let rv = r.into_value()
+            let sources: Vec<std.json.Value> = [rv.clone(), rv.clone(), rv.clone(), rv]
+            let s = bdtcg.JsonObject.with_capacity(1)
+            s.insert("sources", bdtcg.json_list_from_vec(move sources))
+            sets.insert("s$level", s.into_value())
+        }
+        let empty = bdtcg.JsonObject.with_capacity(1)
+        empty.insert("sources", bdtcg.json_list_from_vec([]))
+        sets.insert("s12", empty.into_value())
+        let step = bdtcg.JsonObject.with_capacity(1)
+        step.insert(r"$ref", bdtcg.json_str("#/sets/s0"))
+        let doc = bdtcg.JsonObject.new()
+        doc.insert("version", bdtcg.json_str("2025.10"))
+        doc.insert("sets", sets.into_value())
+        doc.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+        let encoded = bdtcg.json_encode_value(doc.into_value())
+        assert encoded.len() < 1_500
+
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", encoded)?
+        let s0_ref = jparse(r##"{"$ref":"#/sets/s0"}"##)?
+        let h1 = try { let _ = rt.resolve([])?; false } catch { e => be_is_limit_err(e, "documents") }
+        let h2 = try { let _ = rt.validate_complete()?; false } catch { e => be_is_limit_err(e, "documents") }
+        let h3 = try { let _ = rt.inspect_source(s0_ref, [])?; false } catch { e => be_is_limit_err(e, "documents") }
+        assert h1 && h2 && h3
+    }
+}
+
+test "expansion steps below the document limit still resolve" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r##"{"version":"2025.10","sets":{"empty":{"sources":[]},"base":{"sources":[{"$ref":"#/sets/empty"},{"a":{"$type":"number","$value":1}}]}},"resolutionOrder":[{"$ref":"#/sets/base"},{"$ref":"#/sets/empty"}]}"##,
+        )?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        assert tokens.len() == 1
+        assert rt.validate_complete()?.is_ready()
+    }
+}

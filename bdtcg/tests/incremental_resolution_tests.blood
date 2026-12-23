@@ -1,0 +1,108 @@
+namespace bdtcg.tests
+
+priv fn ir_large_resolver_doc(source_value: i64) -> str {
+    let source = bdtcg.JsonObject.with_capacity(10_000)
+    for index in 0u64..10_000 {
+        let name = if index < 10 {
+            "token0000$index"
+        } else if index < 100 {
+            "token000$index"
+        } else if index < 1000 {
+            "token00$index"
+        } else if index < 10000 {
+            "token0$index"
+        } else {
+            "token$index"
+        }
+        let val: std.json.Value = if index == 0 {
+            bdtcg.json_i64(source_value)
+        } else if index == 1 {
+            bdtcg.json_str("{token00000}")
+        } else if index == 2 {
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/token00001/$$value"))
+            r.into_value()
+        } else {
+            bdtcg.json_u64(index)
+        }
+        let tok = bdtcg.JsonObject.with_capacity(2)
+        tok.insert(r"$type", bdtcg.json_str("number"))
+        tok.insert(r"$value", move val)
+        source.insert(move name, tok.into_value())
+    }
+    let large = bdtcg.JsonObject.with_capacity(1)
+    large.insert("sources", bdtcg.json_list_from_vec([source.into_value()]))
+    let sets = bdtcg.JsonObject.with_capacity(1)
+    sets.insert("large", large.into_value())
+    let step = bdtcg.JsonObject.with_capacity(1)
+    step.insert(r"$ref", bdtcg.json_str("#/sets/large"))
+    let doc = bdtcg.JsonObject.new()
+    doc.insert("version", bdtcg.json_str("2025.10"))
+    doc.insert("sets", sets.into_value())
+    doc.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+    bdtcg.json_encode_value(doc.into_value())
+}
+
+priv fn ir_extended_resolver_doc(v: i64) -> str {
+    "{\"version\":\"2025.10\",\"sets\":{\"extended\":{\"sources\":[{\"base\":{\"value\":{\"$$type\":\"number\",\"$$value\":$v}},\"derived\":{\"$$extends\":\"#/base\"}}]}},\"resolutionOrder\":[{\"$$ref\":\"#/sets/extended\"}]}"
+}
+
+test "affected resolution visits only changed tokens and dependents" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("large.resolver.json", ir_large_resolver_doc(0))?
+        let .Some(previous) = rt.resolve([])?.ready() else { assert false }
+        assert previous.len() == 10_000
+
+        let .Some(affected) = rt.replace_json_and_resolve_affected("large.resolver.json", ir_large_resolver_doc(42), [], ["token00000"])?.ready() else { assert false }
+        let paths: Vec<str> = []
+        for t in affected.items_view() { paths.push(t.path.clone()) }
+        assert paths == ["token00000", "token00001", "token00002"]
+        assert affected.nodes_visited() == 3
+        let .Some(last) = previous.get_view("token09999") else { assert false }
+        assert bdtcg.json_eq(last.value, bdtcg.json_i64(9_999))
+
+        let .Some(current) = rt.resolve([])?.ready() else { assert false }
+        for tok in affected.items_view() {
+            let .Some(c) = current.get_view(tok.path) else { assert false }
+            assert bdtcg.json_eq(c.value, tok.value)
+        }
+        let .Some(t0) = current.get_view("token00000") else { assert false }
+        let .Some(t1) = current.get_view("token00001") else { assert false }
+        let .Some(t2) = current.get_view("token00002") else { assert false }
+        assert bdtcg.json_eq(t0.value, bdtcg.json_i64(42))
+        assert bdtcg.json_eq(t1.value, bdtcg.json_i64(42))
+        assert bdtcg.json_eq(t2.value, bdtcg.json_i64(42))
+    }
+}
+
+test "failed affected resolution restores the previous document" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("large.resolver.json", ir_large_resolver_doc(7))?
+        let .Some(before) = rt.resolve([])?.ready() else { assert false }
+        let fp = before.fingerprint()
+        let broken = ir_large_resolver_doc(9).replace(r#""token00000":{"$type":"number","$value":9}"#, r#""token00000":{"$type":"number","$value":"invalid"}"#)
+        let failed = try {
+            let _ = rt.replace_json_and_resolve_affected("large.resolver.json", broken, [], ["token00000"])?
+            false
+        } catch {
+            err => !err.to_str().is_empty(),
+        }
+        assert failed
+        let .Some(after) = rt.resolve([])?.ready() else { assert false }
+        assert after.fingerprint() == fp
+    }
+}
+
+test "group extensions fall back to complete projection without stale tokens" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("extended.resolver.json", ir_extended_resolver_doc(1))?
+        let .Some(affected) = rt.replace_json_and_resolve_affected("extended.resolver.json", ir_extended_resolver_doc(9), [], ["base.value"])?.ready() else { assert false }
+        assert affected.nodes_visited() == 2
+        let paths: Vec<str> = []
+        for t in affected.items_view() {
+            paths.push(t.path.clone())
+            assert bdtcg.json_eq(t.value, bdtcg.json_i64(9))
+        }
+        assert paths == ["base.value", "derived.value"]
+    }
+}

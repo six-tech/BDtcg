@@ -1,0 +1,248 @@
+namespace bdtcg.tests
+
+test "groups root extensions and effective types follow dtcg 2025 10" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r#"{"base":{"$type":"color","$root":{"$value":{"colorSpace":"srgb","components":[1,0,0]}},"accent":{"$value":{"colorSpace":"srgb","components":[0,1,0]}}},"theme":{"$extends":"{base}","accent":{"$value":{"colorSpace":"srgb","components":[0,0,1]}}}}"#
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(root) = tokens.get_view(r"base.$root") else { assert false }
+        assert root.token_type == .Some("color")
+        assert bdtcg.json_eq(root.value.get_view("components") ?? bdtcg.json_null(), jparse("[1,0,0]")?)
+        let .Some(tr) = tokens.get_view(r"theme.$root") else { assert false }
+        assert bdtcg.json_eq(tr.value.get_view("components") ?? bdtcg.json_null(), jparse("[1,0,0]")?)
+        let .Some(ta) = tokens.get_view("theme.accent") else { assert false }
+        assert bdtcg.json_eq(ta.value.get_view("components") ?? bdtcg.json_null(), jparse("[0,0,1]")?)
+        assert ta.token_type == .Some("color")
+    }
+}
+
+test "external fragment sources preserve canonical provenance" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let root = r##"{"version":"2025.10","resolutionOrder":[{"$ref":"#/sets/base"}],"sets":{"base":{"sources":[{"$ref":"library.json#/palette"}]}}}"##
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", root)?
+        rt.provide_json("library.json", r#"{"palette":{"primary":{"$type":"number","$value":1}}}"#)?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(tok) = tokens.get_view("primary") else { assert false }
+        assert bdtcg.json_eq(tok.value, bdtcg.json_i64(1))
+        assert tok.source.as_str() == "library.json"
+    }
+}
+
+test "validates all final types after resolution" {
+    let color = jparse(r##"{"colorSpace":"srgb","components":[0.1,0.2,0.3],"alpha":0.5,"hex":"#1A334D"}"##)?
+    let dim = jparse(r#"{"value":-2.5,"unit":"px"}"#)?
+    let dur = jparse(r#"{"value":-100,"unit":"ms"}"#)?
+    bdtcg.validate_value("color", color)?
+    bdtcg.validate_value("dimension", dim)?
+    bdtcg.validate_value("fontFamily", jparse(r#"["Inter","sans-serif"]"#)?)?
+    bdtcg.validate_value("fontWeight", jparse(r#""semi-bold""#)?)?
+    bdtcg.validate_value("duration", dur)?
+    bdtcg.validate_value("cubicBezier", jparse("[0.2,-4,0.8,5]")?)?
+    bdtcg.validate_value("number", jparse("-1.5")?)?
+    bdtcg.validate_value("strokeStyle", jparse(r#"{"dashArray":[{"value":-2.5,"unit":"px"}],"lineCap":"round"}"#)?)?
+    bdtcg.validate_value("border", jparse(r##"{"color":{"colorSpace":"srgb","components":[0.1,0.2,0.3],"alpha":0.5,"hex":"#1A334D"},"width":{"value":-2.5,"unit":"px"},"style":"solid"}"##)?)?
+    bdtcg.validate_value("transition", jparse(r#"{"duration":{"value":-100,"unit":"ms"},"delay":{"value":0,"unit":"s"},"timingFunction":[0,0,1,1]}"#)?)?
+    bdtcg.validate_value("shadow", jparse(r##"{"color":{"colorSpace":"srgb","components":[0.1,0.2,0.3],"alpha":0.5,"hex":"#1A334D"},"offsetX":{"value":-2.5,"unit":"px"},"offsetY":{"value":-2.5,"unit":"px"},"blur":{"value":-2.5,"unit":"px"},"spread":{"value":-2.5,"unit":"px"},"inset":true}"##)?)?
+    bdtcg.validate_value("gradient", jparse(r##"[{"color":{"colorSpace":"srgb","components":[0.1,0.2,0.3],"alpha":0.5,"hex":"#1A334D"},"position":-99},{"color":{"colorSpace":"srgb","components":[0.1,0.2,0.3],"alpha":0.5,"hex":"#1A334D"},"position":42}]"##)?)?
+    bdtcg.validate_value("typography", jparse(r#"{"fontFamily":"Inter","fontSize":{"value":-2.5,"unit":"px"},"fontWeight":400,"letterSpacing":{"value":-2.5,"unit":"px"},"lineHeight":1.5}"#)?)?
+
+    let invalids: [(str, str); 15] = [
+        ("color", r##""#fff""##),
+        ("dimension", r#"{"value":1,"unit":"em"}"#),
+        ("fontFamily", r#"["Inter",1]"#),
+        ("fontWeight", "0"),
+        ("duration", r#"{"value":1,"unit":"frames"}"#),
+        ("cubicBezier", "[2,0,1,1]"),
+        ("number", r#""1""#),
+        ("strokeStyle", r#""wavy""#),
+        ("border", r#"{"width":{"value":1,"unit":"px"}}"#),
+        ("transition", r#"{"duration":{"value":1,"unit":"ms"}}"#),
+        ("shadow", "[]"),
+        ("gradient", "[]"),
+        ("typography", r#"{"fontFamily":"Inter"}"#),
+        ("string", r#""legacy""#),
+        ("fontFamily", "[]"),
+    ]
+    for pair in invalids {
+        let val = jparse(pair.1)?
+        let rejected = try { bdtcg.validate_value(pair.0, val)?; false } catch { err => !err.to_str().is_empty() }
+        assert rejected
+    }
+}
+
+test "aliases to explicit root paths inherit target type" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"spacing":{"$type":"dimension","$root":{"$value":{"value":8,"unit":"px"}}},"alias":{"$value":"{spacing.$root}"}}"#,
+        )?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(root) = tokens.get_view(r"spacing.$root") else { assert false }
+        assert root.path == r"spacing.$root"
+        let .Some(alias) = tokens.get_view("alias") else { assert false }
+        assert alias.token_type == .Some("dimension")
+        assert bdtcg.json_eq(alias.value, jparse(r#"{"value":8,"unit":"px"}"#)?)
+
+        let bad = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"spacing":{"$type":"dimension","$root":{"$value":{"value":8,"unit":"px"}}},"alias":{"$value":"{spacing}"}}"#,
+        )?
+        let failed = try { let _ = bad.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+        assert failed
+    }
+}
+
+test "rejects invalid names and fingerprints include resolved type" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let bad_names: [str; 4] = ["bad.name", "bad{name", "bad}name", r"$bad"]
+        for bn in bad_names {
+            let tok = jparse(r#"{"$type":"number","$value":1}"#)?
+            let doc = bdtcg.JsonObject.with_capacity(1)
+            doc.insert(bn.clone(), move tok)
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc.into_value()))?
+            let failed = try { let _ = rt.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+            assert failed
+        }
+        let .Some(n) = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"value":{"$type":"number","$value":400}}"#)?.resolve([])?.ready() else { assert false }
+        let .Some(w) = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"value":{"$type":"fontWeight","$value":400}}"#)?.resolve([])?.ready() else { assert false }
+        assert n.fingerprint() != w.fingerprint()
+    }
+}
+
+test "resolves same document json pointer values and properties" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r##"{"baseNumber":{"$type":"number","$value":0.25},"numberAlias":{"$value":{"$ref":"#/baseNumber/$value"}},"baseColor":{"$type":"color","$value":{"colorSpace":"srgb","components":[0.25,0.5,0.75]}},"colorAlias":{"$type":"color","$value":{"colorSpace":"srgb","components":[{"$ref":"#/baseColor/$value/components/0"},{"$ref":"#/baseColor/$value/components/1"},0]}}}"##,
+        )?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(na) = tokens.get_view("numberAlias") else { assert false }
+        assert na.token_type == .Some("number")
+        assert bdtcg.json_eq(na.value, bdtcg.json_f64(0.25))
+        let .Some(ca) = tokens.get_view("colorAlias") else { assert false }
+        assert bdtcg.json_eq(ca.value.get_view("components") ?? bdtcg.json_null(), jparse("[0.25,0.5,0]")?)
+
+        let bad_refs: [str; 3] = ["#/baseColor", "#/missing/$$value", "#/baseColor/$$value/missing"]
+        for br in bad_refs {
+            let obj = jparse(r#"{"baseColor":{"$type":"color","$value":{"colorSpace":"srgb","components":[0,0,0]}}}"#)?
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str(br.clone()))
+            let inv = bdtcg.JsonObject.with_capacity(2)
+            inv.insert(r"$type", bdtcg.json_str("color"))
+            inv.insert(r"$value", r.into_value())
+            bdtcg.json_set(mut obj, "invalid", inv.into_value())
+            let brt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(obj))?
+            let failed = try { let _ = brt.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+            assert failed
+        }
+    }
+}
+
+test "token level json pointer aliases resolve with exact failures and cycles" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"base":{"$type":"number","$value":4},"alias":{"$ref":"#/base/$value"}}"##)?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(alias) = tokens.get_view("alias") else { assert false }
+        assert bdtcg.json_eq(alias.value, bdtcg.json_i64(4))
+        assert alias.token_type == .Some("number")
+        assert bdtcg.json_eq(alias.authored_value, jparse(r##"{"$ref":"#/base/$value"}"##)?)
+
+        let sh = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"base":{"$type":"number","$value":4},"alias":{"$type":"number","$ref":"#/base"}}"##)?
+        let sh_fail = try { let _ = sh.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+        assert sh_fail
+
+        let targets: [str; 2] = ["#/missing", "#/group"]
+        for tgt in targets {
+            let obj = jparse(r#"{"group":{"child":{"$type":"number","$value":1}}}"#)?
+            let al = bdtcg.JsonObject.with_capacity(2)
+            al.insert(r"$type", bdtcg.json_str("number"))
+            al.insert(r"$ref", bdtcg.json_str(tgt.clone()))
+            bdtcg.json_set(mut obj, "alias", al.into_value())
+            let trt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(obj))?
+            let tfail = try { let _ = trt.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+            assert tfail
+        }
+
+        let cyc = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"a":{"$ref":"#/b/$value"},"b":{"$ref":"#/a/$value"}}"##)?
+        let ok = try { let _ = cyc.resolve([])?; false } catch {
+            bdtcg.DtcgError.Token { resource, path, message } => {
+                resource.as_str() == "tokens.json" && path == "a" && message == "alias cycle: a -> b -> a"
+            }
+            unexpected => fail unexpected,
+        }
+        assert ok
+    }
+}
+
+test "json pointers reach arbitrary locations and unescape segments" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r##"{"$extensions":{"org.example":{"a/b~c":7}},"answer":{"$type":"number","$ref":"#/$extensions/org.example/a~1b~0c"}}"##,
+        )?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(ans) = tokens.get_view("answer") else { assert false }
+        assert bdtcg.json_eq(ans.value, bdtcg.json_i64(7))
+        assert bdtcg.json_eq(ans.authored_value, jparse(r##"{"$type":"number","$ref":"#/$extensions/org.example/a~1b~0c"}"##)?)
+
+        let miss = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"answer":{"$type":"number","$ref":"#/$extensions/missing"}}"##)?
+        let ok1 = try { let _ = miss.resolve([])?; false } catch {
+            bdtcg.DtcgError.InvalidPointer { pointer } => pointer == r"#/$extensions/missing",
+            unexpected => fail unexpected,
+        }
+        assert ok1
+
+        let cyc = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"$extensions":{"a":{"$ref":"#/$extensions/b"},"b":{"$ref":"#/$extensions/a"}},"answer":{"$type":"number","$ref":"#/$extensions/a"}}"##)?
+        let ok2 = try { let _ = cyc.resolve([])?; false } catch {
+            bdtcg.DtcgError.InvalidPointer { pointer } => pointer.contains("circular JSON Pointer"),
+            unexpected => fail unexpected,
+        }
+        assert ok2
+    }
+}
+
+test "group extends accepts json pointers and reports exact errors" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"base":{"$type":"number","value":{"$value":1}},"derived":{"$extends":"#/base","extra":{"$value":2}}}"##)?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(dv) = tokens.get_view("derived.value") else { assert false }
+        let .Some(de) = tokens.get_view("derived.extra") else { assert false }
+        assert bdtcg.json_eq(dv.value, bdtcg.json_i64(1))
+        assert bdtcg.json_eq(de.value, bdtcg.json_i64(2))
+        assert de.token_type == .Some("number")
+
+        let miss = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"derived":{"$extends":"#/missing","value":{"$type":"number","$value":1}}}"##)?
+        let ok1 = try { let _ = miss.resolve([])?; false } catch {
+            bdtcg.DtcgError.UnresolvedReference { path, target, message, .. } => {
+                path == "derived" && target == "#/missing" && message == "extended group was not found"
+            }
+            unexpected => fail unexpected,
+        }
+        assert ok1
+
+        let cyc = bdtcg.DtcgRuntime.from_json("tokens.json", r##"{"a":{"$extends":"#/b"},"b":{"$extends":"#/a"}}"##)?
+        let ok2 = try { let _ = cyc.resolve([])?; false } catch {
+            bdtcg.DtcgError.Token { resource, path, message } => {
+                resource.as_str() == "tokens.json" && path == "b" && message == "group extension cycle: b -> a -> b"
+            }
+            unexpected => fail unexpected,
+        }
+        assert ok2
+    }
+}
+
+test "resolved iteration preserves final authored order and raw aliases" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let resolver = r##"{"version":"2025.10","sets":{"tokens":{"sources":[{"second":{"$type":"number","$value":2},"first":{"$type":"number","$value":1},"alias":{"$value":"{first}"}},{"second":{"$type":"number","$value":20}}]}},"resolutionOrder":[{"$ref":"#/sets/tokens"}]}"##
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", resolver)?.resolve([])?.ready() else { assert false }
+        let order: Vec<str> = []
+        for t in tokens.items_view() { order.push(t.path.clone()) }
+        assert order == ["first", "alias", "second"]
+        let .Some(al) = tokens.get_view("alias") else { assert false }
+        assert bdtcg.json_eq(al.authored_value, bdtcg.json_str("{first}"))
+        assert bdtcg.json_eq(al.value, bdtcg.json_i64(1))
+
+        let .Some(rev) = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"second":{"$type":"number","$value":20},"alias":{"$value":"{first}"},"first":{"$type":"number","$value":1}}"#)?.resolve([])?.ready() else { assert false }
+        assert tokens.fingerprint() != rev.fingerprint()
+    }
+}

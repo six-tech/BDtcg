@@ -1,0 +1,196 @@
+namespace bdtcg.tests
+
+priv fn mr_layered(sources: [std.json.Value]) -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    let refs: Vec<std.json.Value> = []
+    for i in 0u64..sources.len() {
+        let o = bdtcg.JsonObject.with_capacity(1)
+        o.insert(r"$ref", bdtcg.json_str("s$i.json"))
+        refs.push(o.into_value())
+    }
+    let step = bdtcg.JsonObject.new()
+    step.insert("type", bdtcg.json_str("set"))
+    step.insert("name", bdtcg.json_str("all"))
+    step.insert("sources", bdtcg.json_list_from_vec(move refs))
+    let root = bdtcg.JsonObject.new()
+    root.insert("version", bdtcg.json_str("2025.10"))
+    root.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+    let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(root.into_value()))?
+    for i in 0u64..sources.len() {
+        rt.provide_json("s$i.json", bdtcg.json_encode_value(sources[i]))?
+    }
+    rt
+}
+
+priv fn mr_resolve(sources: [std.json.Value]) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let .Some(t) = mr_layered(sources)?.resolve([])?.ready() else { assert false }
+    t
+}
+
+priv fn mr_paths(tokens: bdtcg.ResolvedTokens) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in tokens.items_view() { out.push(t.path.clone()) }
+    out
+}
+
+test "group properties merge per key and tokens replace whole" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = mr_resolve([
+            jparse(r#"{"g":{"$type":"number","$description":"first","$deprecated":"old","$extensions":{"vendor":{"a":1,"b":1}},"t":{"$value":1,"$description":"kept?","$extensions":{"x":1}}}}"#)?,
+            jparse(r#"{"g":{"$description":"second","$extensions":{"vendor":{"b":2}},"t":{"$value":2},"u":{"$value":3}}}"#)?,
+        ])?
+        let .Some(g) = tokens.group_view("g") else { assert false }
+        assert g.token_type == .Some("number")
+        assert g.description == .Some("second")
+        let .Some(dep) = g.deprecated else { assert false }
+        assert dep.is_deprecated()
+        assert bdtcg.json_eq(g.extensions, jparse(r#"{"vendor":{"a":1,"b":2}}"#)?)
+
+        let .Some(t) = tokens.get_view("g.t") else { assert false }
+        assert bdtcg.json_eq(t.value, bdtcg.json_i64(2))
+        assert t.description.is_none()
+        assert t.extensions.is_null()
+        assert t.source.as_str() == "s1.json"
+        let .Some(u) = tokens.get_view("g.u") else { assert false }
+        assert u.token_type == .Some("number")
+    }
+}
+
+test "later tokens inherit group types declared by earlier sources" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = mr_resolve([
+            jparse(r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?,
+            jparse(r#"{"size":{"lg":{"$value":12}}}"#)?,
+        ])?
+        let .Some(lg) = tokens.get_view("size.lg") else { assert false }
+        let .Some(sm) = tokens.get_view("size.sm") else { assert false }
+        assert bdtcg.json_eq(lg.value, bdtcg.json_i64(12))
+        assert lg.token_type == .Some("number")
+        assert lg.source.as_str() == "s1.json"
+        assert bdtcg.json_eq(sm.value, bdtcg.json_i64(4))
+    }
+}
+
+test "extends reaches groups in other sources and groups produced by extends" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = mr_resolve([
+            jparse(r#"{"base":{"$type":"number","x":{"$value":1},"inner":{"$type":"number","v":{"$value":2}}},"late":{"$extends":"{middle.inner}"}}"#)?,
+            jparse(r##"{"middle":{"$extends":"#/base","y":{"$value":3}},"theme":{"$extends":"{base}","x":{"$value":10}}}"##)?,
+        ])?
+        let .Some(tx) = tokens.get_view("theme.x") else { assert false }
+        let .Some(tv) = tokens.get_view("theme.inner.v") else { assert false }
+        let .Some(mx) = tokens.get_view("middle.x") else { assert false }
+        let .Some(lv) = tokens.get_view("late.v") else { assert false }
+        assert bdtcg.json_eq(tx.value, bdtcg.json_i64(10))
+        assert bdtcg.json_eq(tv.value, bdtcg.json_i64(2))
+        assert mx.token_type == .Some("number")
+        assert bdtcg.json_eq(lv.value, bdtcg.json_i64(2))
+        assert lv.token_type == .Some("number")
+
+        let ok = try {
+            let _ = mr_resolve([jparse(r#"{"a":{"$extends":"{b}"}}"#)?, jparse(r#"{"b":{"$extends":"{a}"}}"#)?])?
+            false
+        } catch {
+            bdtcg.DtcgError.Token { message, .. } => message.starts_with("group extension cycle"),
+            unexpected => fail unexpected,
+        }
+        assert ok
+    }
+}
+
+test "a path that is a token in one source and a group in another collides" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tok = jparse(r#"{"p":{"$type":"number","$value":1}}"#)?
+        let grp = jparse(r#"{"p":{"child":{"$type":"number","$value":2}}}"#)?
+        let o1 = try { let _ = mr_resolve([tok.clone(), grp.clone()])?; false } catch {
+            bdtcg.DtcgError.Token { path, message, .. } => path == "p" && message == "path is a token in s0.json and a group in s1.json",
+            unexpected => fail unexpected,
+        }
+        let o2 = try { let _ = mr_resolve([grp, tok])?; false } catch {
+            bdtcg.DtcgError.Token { path, message, .. } => path == "p" && message == "path is a token in s1.json and a group in s0.json",
+            unexpected => fail unexpected,
+        }
+        assert o1 && o2
+    }
+}
+
+test "json pointers read the merged structure" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = mr_resolve([
+            jparse(r#"{"$extensions":{"palette":{"red":1,"blue":2}}}"#)?,
+            jparse(r##"{"$extensions":{"palette":{"blue":20}},"red":{"$type":"number","$value":{"$ref":"#/$extensions/palette/red"}},"blue":{"$type":"number","$ref":"#/$extensions/palette/blue"},"base":{"$type":"number","$value":7}}"##)?,
+            jparse(r##"{"copy":{"$type":"number","$value":{"$ref":"#/base/$value"}}}"##)?,
+        ])?
+        let .Some(r) = tokens.get_view("red") else { assert false }
+        let .Some(b) = tokens.get_view("blue") else { assert false }
+        let .Some(c) = tokens.get_view("copy") else { assert false }
+        let .Some(root) = tokens.group_view("") else { assert false }
+        assert bdtcg.json_eq(r.value, bdtcg.json_i64(1))
+        assert bdtcg.json_eq(b.value, bdtcg.json_i64(20))
+        assert bdtcg.json_eq(c.value, bdtcg.json_i64(7))
+        assert bdtcg.json_eq(root.extensions, jparse(r#"{"palette":{"red":1,"blue":20}}"#)?)
+    }
+}
+
+test "order and sources keep their documented meaning" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let t1 = mr_resolve([
+            jparse(r#"{"a":{"$type":"number","x":{"$value":1},"y":{"$value":2}},"b":{"$type":"number","z":{"$value":3}}}"#)?,
+            jparse(r#"{"a":{"x":{"$value":10}}}"#)?,
+        ])?
+        assert mr_paths(t1) == ["a.y", "b.z", "a.x"]
+        let .Some(ax) = t1.get_view("a.x") else { assert false }
+        let .Some(ay) = t1.get_view("a.y") else { assert false }
+        assert ax.source.as_str() == "s1.json"
+        assert ay.source.as_str() == "s0.json"
+
+        let t2 = mr_resolve([
+            jparse(r#"{"base":{"$type":"number","p":{"$value":1},"q":{"$value":2}}}"#)?,
+            jparse(r#"{"theme":{"own":{"$type":"number","$value":3},"$extends":"{base}"},"after":{"$type":"number","$value":4}}"#)?,
+        ])?
+        assert mr_paths(t2) == ["base.p", "base.q", "theme.p", "theme.q", "theme.own", "after"]
+        let .Some(tp) = t2.get_view("theme.p") else { assert false }
+        assert tp.source.as_str() == "s1.json"
+    }
+}
+
+test "previews merge the previewed source last" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = mr_layered([jparse(r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}}}"#)?])?
+        let .Some(prev) = rt.preview_source(jparse(r#"{"size":{"lg":{"$value":12}}}"#)?, [])?.ready() else { assert false }
+        let .Some(lg) = prev.get_view("size.lg") else { assert false }
+        assert bdtcg.json_eq(lg.value, bdtcg.json_i64(12))
+        assert lg.token_type == .Some("number")
+        assert mr_paths(prev) == ["size.sm", "size.lg"]
+
+        let .Some(occs) = rt.inspect_source(jparse(r#"{"$ref":"s0.json"}"#)?, [])?.ready() else { assert false }
+        let .Some(occ_res) = rt.preview_occurrence(occs[0], [])?.ready() else { assert false }
+        let .Some(olg) = occ_res.get_view("size.lg") else { assert false }
+        assert bdtcg.json_eq(olg.value, bdtcg.json_i64(16))
+    }
+}
+
+priv fn mr_check_cycle(sources: [std.json.Value], exp_path: str) needs { bdtcg.ExprHook } {
+    let hit = try { let _ = mr_resolve(sources)?; false } catch {
+        bdtcg.DtcgError.Token { path, message, .. } => path == exp_path && message.starts_with("group extension cycle"),
+        unexpected => unexpected.to_str() == "<never>",
+    }
+    assert hit
+}
+
+test "nested groups may extend the same target but real cycles fail" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = mr_resolve([jparse(r#"{"base":{"$type":"number","t":{"$value":1}},"a":{"$extends":"{base}","x":{"$extends":"{base}"}}}"#)?])?
+        let ok_paths: [str; 3] = ["base.t", "a.t", "a.x.t"]
+        for p in ok_paths {
+            let .Some(t) = tokens.get_view(p) else { assert false }
+            assert bdtcg.json_eq(t.value, bdtcg.json_i64(1))
+        }
+        mr_check_cycle([jparse(r#"{"a":{"$extends":"{b}"}}"#)?, jparse(r#"{"b":{"$extends":"{a}"}}"#)?], "b")
+        mr_check_cycle([jparse(r#"{"a":{"$extends":"{b}"},"b":{"$extends":"{c}"},"c":{"$extends":"{a}"}}"#)?], "b")
+        mr_check_cycle([jparse(r#"{"a":{"$extends":"{a}"}}"#)?], "a")
+        mr_check_cycle([jparse(r#"{"g":{"t":{"$type":"number","$value":1},"child":{"$extends":"{g}"}}}"#)?], "g.child")
+        mr_check_cycle([jparse(r#"{"g":{"t":{"$type":"number","$value":1},"a":{"$extends":"{h}"}},"h":{"b":{"$extends":"{g}"}}}"#)?], "g.a.b")
+        mr_check_cycle([jparse(r#"{"a":{"$extends":"{b}"},"b":{"t":{"$type":"number","$value":1},"c":{"$extends":"{a}"}}}"#)?], "a.c")
+        mr_check_cycle([jparse(r#"{"b":{"t":{"$type":"number","$value":1},"c":{"$extends":"{a}"}},"a":{"$extends":"{b}"}}"#)?], "b.c.c")
+    }
+}

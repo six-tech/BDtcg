@@ -1,0 +1,140 @@
+namespace bdtcg
+
+// One ordered terminal source, before token shadowing and group inheritance.
+// Its authored tree includes empty groups and shallow reference overrides.
+@derive(std.Eq)
+pub struct SourceOccurrence {
+    pub resource: ResourceId
+    pub value: std.json.Value
+    pub origin: SourceOrigin
+    pub member_origins: Map<str, SourceOrigin>
+}
+
+/// The document that holds this source. An inline source supplied to
+/// `DtcgRuntime.inspect_source` reports the root resolver's id.
+pub fn SourceOccurrence.resource(me: SourceOccurrence) -> ResourceId {
+    me.resource.clone()
+}
+
+pub fn SourceOccurrence.value(me: SourceOccurrence) -> std.json.Value {
+    me.value.clone()
+}
+
+pub fn SourceOccurrence.value_view(me: SourceOccurrence) -> view std.json.Value {
+    me.value
+}
+
+pub fn SourceOccurrence.origin(me: SourceOccurrence) -> SourceOrigin {
+    me.origin.clone()
+}
+
+/// Owners of overridden top-level members. Each location points to the object
+/// containing that member; unlisted members belong to `origin()`.
+pub fn SourceOccurrence.member_origins(me: SourceOccurrence) -> Map<str, SourceOrigin> {
+    me.member_origins.clone()
+}
+
+pub fn SourceOccurrence.member_origin(me: SourceOccurrence, name: str) -> SourceOrigin {
+    match me.member_origins.get_view(name) {
+        .Some(origin) => origin.to_owned(),
+        .None => me.origin.clone(),
+    }
+}
+
+pub fn SourceOccurrence.child(me: SourceOccurrence, name: str) -> SourceOccurrence fails { DtcgError } {
+    let child_val: std.json.Value = match me.value {
+        .List { items } => {
+            let idx = std.num.parse_u64(name) catch {
+                std.Malformed { .. } => fail .InvalidPointer { pointer: me.origin.child(name).pointer },
+                std.Overflow { .. } => fail .InvalidPointer { pointer: me.origin.child(name).pointer },
+            }
+            if idx >= std.buf.len<std.json.Value>(items) {
+                fail .InvalidPointer { pointer: me.origin.child(name).pointer }
+            }
+            std.buf.get<std.json.Value>(items, idx).clone()
+        }
+        .Object { .. } => match me.value.get_view(name) {
+            .Some(v) => v.to_owned(),
+            .None => fail .InvalidPointer { pointer: me.origin.child(name).pointer },
+        },
+        _ => fail .InvalidPointer { pointer: me.origin.child(name).pointer },
+    }
+    SourceOccurrence {
+        resource: me.resource.clone(),
+        value: move child_val,
+        origin: me.member_origin(name).child(name),
+        member_origins: Map.new(),
+    }
+}
+
+pub fn SourceOccurrence.select(me: SourceOccurrence, reference: str) -> SourceOccurrence fails { DtcgError } {
+    let parts = pointer_parts(reference)?
+    let selected = match walk_json_pointer(me.value, parts) {
+        .Some(v) => v.to_owned(),
+        .None => fail .InvalidPointer { pointer: reference.clone() },
+    }
+    SourceOccurrence {
+        resource: me.resource.clone(),
+        value: move selected,
+        origin: me.selected_origin(parts),
+        member_origins: Map.new(),
+    }
+}
+
+/// Where the value `select` returns for `parts` is written.
+pub fn SourceOccurrence.selected_origin(me: SourceOccurrence, parts: [str]) -> SourceOrigin {
+    let origin = me.origin.clone()
+    for index in 0u64..parts.len() {
+        let name = parts[index]
+        if index == 0 {
+            origin = me.member_origin(name)
+        }
+        origin = origin.child(name)
+    }
+    origin
+}
+
+/// Applies non-`$ref` sibling members of `reference` onto this occurrence's object.
+pub fn SourceOccurrence.overlay(move me: SourceOccurrence, reference: SourceOccurrence) -> SourceOccurrence fails { DtcgError } {
+    let target_obj = match JsonObject.from_value(me.value) {
+        .Some(obj) => obj,
+        .None => fail invalid_document(me.resource, "reference target must be an object"),
+    }
+    let ref_obj = match JsonObject.from_value(reference.value) {
+        .Some(obj) => obj,
+        .None => fail invalid_document(reference.resource, "reference object must be an object"),
+    }
+    let origins = me.member_origins
+    for i in 0u64..ref_obj.keys.len() {
+        let key = ref_obj.keys[i]
+        if key != r"$ref" {
+            target_obj.insert(key.clone(), ref_obj.values[i].clone())
+            origins.insert(key.clone(), reference.member_origin(key))
+        }
+    }
+    SourceOccurrence {
+        resource: move me.resource,
+        value: target_obj.into_value(),
+        origin: move me.origin,
+        member_origins: move origins,
+    }
+}
+
+/// Encodes `origin` + sorted `member_origins` into an injective key.
+pub fn write_occurrence_key(origin: SourceOrigin, member_origins: Map<str, SourceOrigin>, mut out: std.bytes.Bytes) {
+    origin.write_key(mut out)
+    let keys: Vec<str> = Vec.with_capacity<str>(member_origins.len())
+    for k in member_origins.keys_view() {
+        keys.push(k.clone())
+    }
+    keys.sort_by { a, b => std.text.cmp(a, b) }
+    out.push_u64(keys.len())
+    out.push_byte(':')
+    for k in keys {
+        push_len_prefixed(mut out, k)
+        match member_origins.get_view(k) {
+            .Some(mo) => mo.write_key(mut out),
+            .None => {}
+        }
+    }
+}

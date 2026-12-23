@@ -1,0 +1,565 @@
+namespace bdtcg
+
+// Iterative discovery of terminal source occurrences from a root resolver or
+// inline source, enforcing `max_documents` and `max_reference_depth`, cycle
+// detection along occurrence ancestry, and case-insensitive modifier matching.
+
+/// Returns the configured root resource ID or fails when none is set.
+pub fn required_root(root: Option<ResourceId>) -> ResourceId fails { DtcgError } {
+    match root {
+        .Some(id) => id.clone(),
+        .None => fail invalid_document(
+            ResourceId.parse("catalog")?,
+            "root document is not set",
+        ),
+    }
+}
+
+/// Which inputs a discovery matched to a declared modifier, and every modifier
+/// name declared by the reached resolvers (first-declared order, root first).
+@derive(std.Eq)
+pub struct InputUse {
+    priv claimed: Set<u64>
+    priv declared: Vec<str>
+}
+
+pub fn InputUse.default() -> InputUse {
+    InputUse {
+        claimed: Set.new(),
+        declared: [],
+    }
+}
+
+/// Whether every one of `count` inputs matched a declared modifier.
+pub fn InputUse.claims_all(me: InputUse, count: u64) -> bool {
+    me.claimed.len() == count
+}
+
+/// Terminal sources of one discovery, how inputs were used, and the chosen
+/// context for every reached modifier in declaration order (declared spelling).
+pub struct Discovered {
+    pub sources: Vec<SourceOccurrence>
+    pub inputs: InputUse
+    pub choices: Vec<(str, str)>
+}
+
+/// Fails for an input that no reached resolver declares. A graph that declares
+/// no modifiers ignores inputs (Resolver §6.1).
+pub fn check_inputs(selection: [(str, str)], uses: [InputUse]) fails { DtcgError } {
+    let declared: Vec<str> = []
+    for used in uses {
+        for name in used.declared {
+            if !declared.contains(name) {
+                declared.push(name.clone())
+            }
+        }
+    }
+    if declared.is_empty() {
+        return
+    }
+    for index in 0u64..selection.len() {
+        let claimed = for used in uses {
+            if used.claimed.contains(index) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !claimed {
+            fail .UnknownModifier {
+                modifier: selection[index].0.clone(),
+                known: declared,
+            }
+        }
+    }
+}
+
+pub fn discover(
+    catalog: DocumentCatalog,
+    root: ResourceId,
+    limits: RuntimeLimits,
+    selection: [(str, str)],
+    include_inactive: bool,
+) -> Resolution<Vec<SourceOccurrence>> fails { DtcgError } {
+    let res = discover_with_inputs(catalog, root, limits, selection, include_inactive)?
+    checked_discovery(move res, selection, include_inactive)?
+}
+
+/// Like `discover`, leaving undeclared-input checking to the caller.
+pub fn discover_with_inputs(
+    catalog: DocumentCatalog,
+    root: ResourceId,
+    limits: RuntimeLimits,
+    selection: [(str, str)],
+    include_inactive: bool,
+) -> Resolution<Discovered> fails { DtcgError } {
+    let d = Discovery.new(catalog.clone(), limits, selection, include_inactive)
+    let root_occ = d.load(root, .None, root, root.as_str())?
+    let initial: Vec<(SourceOccurrence, u64)> = []
+    match root_occ {
+        .Some(occ) => initial.push((move occ, 0)),
+        .None => {}
+    }
+    d.expand(move initial)?
+}
+
+/// Discovers a supplied inline source in the root resolver's logical scope.
+pub fn discover_source(
+    catalog: DocumentCatalog,
+    root: ResourceId,
+    limits: RuntimeLimits,
+    source: std.json.Value,
+    selection: [(str, str)],
+    include_inactive: bool,
+) -> Resolution<Vec<SourceOccurrence>> fails { DtcgError } {
+    let res = discover_source_with_inputs(catalog, root, limits, source, selection, include_inactive)?
+    checked_discovery(move res, selection, include_inactive)?
+}
+
+/// Like `discover_source`, leaving undeclared-input checking to the caller.
+pub fn discover_source_with_inputs(
+    catalog: DocumentCatalog,
+    root: ResourceId,
+    limits: RuntimeLimits,
+    source: std.json.Value,
+    selection: [(str, str)],
+    include_inactive: bool,
+) -> Resolution<Discovered> fails { DtcgError } {
+    let d = Discovery.new(catalog.clone(), limits, selection, include_inactive)
+    let scope_opt = d.load(root, .None, root, root.as_str())?
+    let scope = match scope_opt {
+        .Some(s) => s,
+        .None => return d.expand([])?,
+    }
+    if is_resolver(scope.value) {
+        validate_resolver(scope.resource, scope.value)?
+        let steps = effective_steps(scope)?
+        if !include_inactive {
+            let _ = d.choose_contexts(scope, steps)?
+        }
+    }
+    let supplied = SourceOccurrence {
+        resource: root.clone(),
+        value: source.clone(),
+        origin: SourceOrigin {
+            resource: .None,
+            pointer: "",
+        },
+        member_origins: Map.new(),
+    }
+    let sources: Vec<(SourceOccurrence, u64)> = []
+    d.append_source(scope, move supplied, mut sources, 0)?
+    d.expand(move sources)?
+}
+
+priv fn checked_discovery(
+    move discovered: Resolution<Discovered>,
+    selection: [(str, str)],
+    include_inactive: bool,
+) -> Resolution<Vec<SourceOccurrence>> fails { DtcgError } {
+    match move discovered {
+        .Ready(d) => {
+            if !include_inactive {
+                let uses: [InputUse; 1] = [d.inputs]
+                check_inputs(selection, uses)?
+            }
+            .Ready(move d.sources)
+        }
+        .Missing(requests) => .Missing(move requests),
+    }
+}
+
+priv struct QueueItem {
+    pub source: SourceOccurrence
+    pub depth: u64
+    pub ancestors: Vec<SourceOrigin>
+}
+
+priv enum AppendFrame {
+    Visit { source: SourceOccurrence, depth: u64 }
+    PopRef
+}
+
+priv struct Discovery {
+    pub catalog: DocumentCatalog
+    pub limits: RuntimeLimits
+    pub selection: Vec<(str, str)>
+    pub inputs: InputUse
+    pub choices: Vec<(str, str)>
+    pub include_inactive: bool
+    pub missing: Map<ResourceId, DocumentRequest>
+    pub expansions: u64
+}
+
+priv fn Discovery.new(
+    move catalog: DocumentCatalog,
+    limits: RuntimeLimits,
+    selection: [(str, str)],
+    include_inactive: bool,
+) -> Discovery {
+    Discovery {
+        catalog,
+        limits,
+        selection: selection_refs(selection),
+        inputs: InputUse.default(),
+        choices: [],
+        include_inactive,
+        missing: Map.new(),
+        expansions: 0,
+    }
+}
+
+priv fn Discovery.load(
+    mut me: Discovery,
+    resource: ResourceId,
+    fragment: Option<str>,
+    from: ResourceId,
+    reference: str,
+) -> Option<SourceOccurrence> fails { DtcgError } {
+    let json = match me.catalog.json(resource)? {
+        .Some(text) => text,
+        .None => {
+            if !me.missing.contains(resource) {
+                me.missing.insert(resource.clone(), DocumentRequest {
+                    resource_id: resource.clone(),
+                    referenced_from: from.clone(),
+                    original_reference: reference.clone(),
+                    kind: .Json,
+                })
+            }
+            me.check_count(me.missing.len())?
+            return .None
+        }
+    }
+    let value = parse_document(resource, json)?
+    let pointer = ""
+    match fragment {
+        .Some(frag) => {
+            let parts = fragment_parts(frag)?
+            value = match walk_json_pointer(value, parts) {
+                .Some(v) => v.to_owned(),
+                .None => fail .InvalidPointer { pointer: frag.clone() },
+            }
+            pointer = plain_pointer(parts)
+        }
+        .None => {}
+    }
+    .Some(SourceOccurrence {
+        resource: resource.clone(),
+        value: move value,
+        origin: SourceOrigin {
+            resource: .Some(resource.clone()),
+            pointer: move pointer,
+        },
+        member_origins: Map.new(),
+    })
+}
+
+priv fn Discovery.expand(
+    move me: Discovery,
+    move sources: Vec<(SourceOccurrence, u64)>,
+) -> Resolution<Discovered> fails { DtcgError } {
+    me.check_count(sources.len())?
+    let queue: Vec<QueueItem> = Vec.with_capacity<QueueItem>(sources.len())
+    let tmp = sources
+    let n = tmp.len()
+    for _ in 0u64..n {
+        let pair = tmp.pop() catch { std.NotFound { .. } => break }
+        queue.push(QueueItem {
+            source: move pair.0,
+            depth: pair.1,
+            ancestors: [],
+        })
+    }
+    let terminal: Vec<SourceOccurrence> = []
+    loop {
+        let item = queue.pop() catch { std.NotFound { .. } => break }
+        me.check_depth(item.depth)?
+        if !is_resolver(item.source.value) {
+            terminal.push(move item.source)
+            continue
+        }
+        if item.ancestors.contains(item.source.origin) {
+            fail .DocumentCycle { path: item.source.resource.as_str() }
+        }
+        me.count_expansion()?
+        let children = me.resolver_sources(item.source, item.depth + 1)?
+        let next_ancestors = item.ancestors
+        next_ancestors.push(item.source.origin)
+        let cn = children.len()
+        for _ in 0u64..cn {
+            let child = children.pop() catch { std.NotFound { .. } => break }
+            queue.push(QueueItem {
+                source: move child.0,
+                depth: child.1,
+                ancestors: next_ancestors.clone(),
+            })
+        }
+        me.check_count(sat_add_u64(queue.len(), terminal.len()))?
+    }
+    if me.missing.is_empty() {
+        .Ready(Discovered {
+            sources: move terminal,
+            inputs: move me.inputs,
+            choices: move me.choices,
+        })
+    } else {
+        let reqs: Vec<DocumentRequest> = Vec.with_capacity<DocumentRequest>(me.missing.len())
+        me.missing.for_each { _, req => reqs.push(req.clone()) }
+        .Missing(sort_requests(move reqs))
+    }
+}
+
+priv fn Discovery.resolver_sources(
+    mut me: Discovery,
+    source: SourceOccurrence,
+    depth: u64,
+) -> Vec<(SourceOccurrence, u64)> fails { DtcgError } {
+    validate_resolver(source.resource, source.value)?
+    let steps = effective_steps(source)?
+    let contexts: Map<str, str> = if me.include_inactive {
+        Map.new()
+    } else {
+        me.choose_contexts(source, steps)?
+    }
+    let result: Vec<(SourceOccurrence, u64)> = []
+    for step in steps {
+        let docs = match step.kind {
+            .Set => set_documents(step.definition)?,
+            .Modifier => {
+                if me.include_inactive {
+                    all_context_documents(step.definition)?
+                } else {
+                    let ctx_name = match contexts.get_view(step.name) {
+                        .Some(c) => c.to_owned(),
+                        .None => assert false,
+                    }
+                    context_documents(step.definition, ctx_name)?
+                }
+            }
+        }
+        for doc in docs {
+            me.append_source(source, doc.clone(), mut result, depth)?
+        }
+    }
+    result
+}
+
+priv fn Discovery.choose_contexts(
+    mut me: Discovery,
+    resolver: SourceOccurrence,
+    steps: [Step],
+) -> Map<str, str> fails { DtcgError } {
+    let modifiers = declared_modifiers(resolver, steps)?
+    let names: Vec<str> = Vec.with_capacity<str>(modifiers.len())
+    for m in modifiers {
+        names.push(m.name.clone())
+    }
+    let selected: Map<str, str> = Map.new()
+    for index in 0u64..me.selection.len() {
+        let input_name = me.selection[index].0
+        let input_ctx = me.selection[index].1
+        match match_name(input_name, names) {
+            .Found { name } => {
+                if selected.contains(name) {
+                    let allowed: Vec<str> = for m in modifiers {
+                        if m.name == name {
+                            break m.contexts.clone()
+                        }
+                    } else {
+                        []
+                    }
+                    fail .UnknownContext {
+                        modifier: name,
+                        context: input_ctx.clone(),
+                        allowed,
+                        message: "modifier is selected twice",
+                    }
+                }
+                selected.insert(name, input_ctx.clone())
+                let _ = me.inputs.claimed.insert(index)
+            }
+            .Ambiguous { candidates } => {
+                fail .UnknownModifier {
+                    modifier: input_name.clone(),
+                    known: candidates,
+                }
+            }
+            .None => {}
+        }
+    }
+    for name in names {
+        if !me.inputs.declared.contains(name) {
+            me.inputs.declared.push(name.clone())
+        }
+    }
+    let contexts: Map<str, str> = Map.new()
+    for modifier in modifiers {
+        let chosen: str = match selected.get_view(modifier.name) {
+            .Some(input_ctx) => {
+                match match_name(input_ctx, modifier.contexts) {
+                    .Found { name: matched_ctx } => matched_ctx,
+                    .Ambiguous { candidates } => {
+                        fail .UnknownContext {
+                            modifier: modifier.name.clone(),
+                            context: input_ctx.to_owned(),
+                            allowed: candidates,
+                            message: "context matches more than one declared context",
+                        }
+                    }
+                    .None => {
+                        fail .UnknownContext {
+                            modifier: modifier.name.clone(),
+                            context: input_ctx.to_owned(),
+                            allowed: modifier.contexts.clone(),
+                            message: "selected modifier context is unknown",
+                        }
+                    }
+                }
+            }
+            .None => match modifier.default {
+                .Some(def) => def.clone(),
+                .None => fail .UnknownContext {
+                    modifier: modifier.name.clone(),
+                    context: "",
+                    allowed: modifier.contexts.clone(),
+                    message: "modifier has no default and was not selected",
+                },
+            },
+        }
+        let already_recorded = for pair in me.choices {
+            if pair.0 == modifier.name {
+                break true
+            }
+        } else {
+            false
+        }
+        if !already_recorded {
+            me.choices.push((modifier.name.clone(), chosen.clone()))
+        }
+        contexts.insert(modifier.name.clone(), chosen)
+    }
+    contexts
+}
+
+/// Iteratively resolves a source occurrence (local `#/sets/...`, local `#/...`,
+/// or external document reference) onto `result`, preserving authored order.
+priv fn Discovery.append_source(
+    mut me: Discovery,
+    scope: SourceOccurrence,
+    move source: SourceOccurrence,
+    mut result: Vec<(SourceOccurrence, u64)>,
+    initial_depth: u64,
+) fails { DtcgError } {
+    let stack: Vec<AppendFrame> = [.Visit { source: move source, depth: initial_depth }]
+    let active_refs: Vec<str> = []
+    let scope_resource = scope.resource.clone()
+    loop {
+        let frame = stack.pop() catch { std.NotFound { .. } => break }
+        match move frame {
+            .PopRef => {
+                let _ = active_refs.pop() catch { std.NotFound { .. } => assert false }
+            }
+            .Visit { source: cur, depth } => {
+                me.check_depth(depth)?
+                if !cur.value.is_object() {
+                    fail invalid_document(scope.resource, "document source must be an object")
+                }
+                let ref_opt = cur.value.get_view(r"$ref")
+                let ref_str: str = match ref_opt {
+                    .None => {
+                        result.push((move cur, depth))
+                        me.check_count(result.len())?
+                        continue
+                    }
+                    .Some(rv) => match rv.as_str() {
+                        .Some(s) => s,
+                        .None => fail invalid_document(scope.resource, "reference object `$$ref` must be a string"),
+                    },
+                }
+                if ref_str.starts_with("#") && targets_forbidden_member(ref_str)? {
+                    fail invalid_document(scope.resource, "forbidden source reference `$ref_str`")
+                }
+                me.count_expansion()?
+                if ref_str.starts_with("#") {
+                    if active_refs.contains(ref_str) {
+                        fail invalid_document(scope.resource, "reference cycle at `$ref_str`")
+                    }
+                    active_refs.push(ref_str.clone())
+                    stack.push(.PopRef)
+                    let parts = pointer_parts(ref_str)?
+                    if parts.len() == 2 && parts[0] == "sets" {
+                        let set_name = parts[1]
+                        let has_set = match scope.value.get_view("sets") {
+                            .Some(sets) => sets.get_view(set_name).is_some(),
+                            .None => false,
+                        }
+                        if !has_set {
+                            fail invalid_document(scope.resource, "unknown set `$set_name`")
+                        }
+                        let set_occ = resolve_local_reference(scope, cur)?
+                        let docs = set_documents(set_occ)?
+                        let dn = docs.len()
+                        for _ in 0u64..dn {
+                            let d = docs.pop() catch { std.NotFound { .. } => break }
+                            stack.push(.Visit { source: move d, depth: depth + 1 })
+                        }
+                    } else {
+                        let resolved = resolve_local_reference(scope, cur)?
+                        stack.push(.Visit { source: move resolved, depth: depth + 1 })
+                    }
+                } else {
+                    let (target, loaded_opt) = match cur.member_origin(r"$ref").resource {
+                        .Some(r) => {
+                            let t = r.resolve(ref_str)?
+                            let lo = me.load(t.resource_id(), t.fragment(), r, ref_str)?
+                            (move t, move lo)
+                        }
+                        .None => {
+                            let t = scope_resource.resolve(ref_str)?
+                            let lo = me.load(t.resource_id(), t.fragment(), scope_resource, ref_str)?
+                            (move t, move lo)
+                        }
+                    }
+                    let _ = target
+                    match loaded_opt {
+                        .Some(loaded) => {
+                            let overlaid = loaded.overlay(cur)?
+                            result.push((move overlaid, depth))
+                            me.check_count(result.len())?
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn Discovery.check_depth(me: Discovery, depth: u64) fails { DtcgError } {
+    if depth > me.limits.max_reference_depth {
+        fail .LimitExceeded {
+            kind: "reference depth",
+            limit: me.limits.max_reference_depth,
+        }
+    }
+}
+
+priv fn Discovery.count_expansion(mut me: Discovery) fails { DtcgError } {
+    me.expansions += 1
+    me.check_count(me.expansions)?
+}
+
+priv fn Discovery.check_count(me: Discovery, count: u64) fails { DtcgError } {
+    if count > me.limits.max_documents {
+        fail .LimitExceeded {
+            kind: "documents",
+            limit: me.limits.max_documents,
+        }
+    }
+}
+
+priv fn targets_forbidden_member(reference: str) -> bool fails { DtcgError } {
+    let parts = pointer_parts(reference)?
+    parts.len() > 1 && (parts[0] == "resolutionOrder" || parts[0] == "modifiers")
+}

@@ -1,0 +1,444 @@
+namespace bdtcg
+
+// Resolution orchestration: full resolution, incremental affected resolution,
+// DTCG 2025.10 document export (`to_document`), canonical SHA-256
+// fingerprinting, and completeness validation.
+
+priv fn hex_nibble_lower(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+priv fn digest_hex(digest: [u8; 32]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    for b in digest {
+        out.push_byte(hex_nibble_lower(b >> 4))
+        out.push_byte(hex_nibble_lower(b & 0x0f))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Computes the canonical SHA-256 fingerprint over every token's path, type,
+/// sorted-key canonical JSON value, and source id in resolution order.
+pub fn compute_fingerprint(order: [str], tokens: Map<str, ResolvedToken>) -> str {
+    let hasher = std.crypto.Sha256.new()
+    let zero: [u8; 1] = [0]
+    let canonical = std.bytes.Bytes.new()
+    for path in order {
+        let .Some(token) = tokens.get_view(path) else {
+            continue
+        }
+        hasher.update(token.path)
+        hasher.update(zero)
+        match token.token_type {
+            .Some(tt) => hasher.update(tt),
+            .None => {}
+        }
+        hasher.update(zero)
+        canonical.clear()
+        write_canonical_json(token.value, mut canonical)
+        hasher.update(canonical.view_of())
+        hasher.update(zero)
+        hasher.update(token.source.as_str())
+        hasher.update(zero)
+    }
+    digest_hex(hasher.finish())
+}
+
+/// Builds `ResolvedTokens` from an ordered token map and group map, sorting
+/// groups by path and computing the canonical SHA-256 fingerprint.
+pub fn build_resolved_tokens(
+    order: [str],
+    tokens: Map<str, ResolvedToken>,
+    groups: Map<str, ResolvedGroup>,
+) -> ResolvedTokens {
+    let fp = compute_fingerprint(order, tokens)
+    let out = ResolvedTokens.new()
+    let group_paths: Vec<str> = Vec.with_capacity<str>(groups.len())
+    for gp in groups.keys_view() {
+        group_paths.push(gp.clone())
+    }
+    group_paths.sort_by { a, b => std.text.cmp(a, b) }
+    for gp in group_paths {
+        match groups.get_view(gp) {
+            .Some(g) => out.insert_group(g.to_owned()),
+            .None => {}
+        }
+    }
+    for path in order {
+        match tokens.get_view(path) {
+            .Some(t) => out.insert_token(t.to_owned()),
+            .None => {}
+        }
+    }
+    out.set_fingerprint(move fp)
+    out
+}
+
+/// Applies an `AffectedResolution` onto this `ResolvedTokens`, matching a full
+/// resolution of the edited documents.
+pub fn ResolvedTokens.apply_affected(mut me: ResolvedTokens, affected: AffectedResolution) {
+    let token_map: Map<str, ResolvedToken> = Map.new()
+    for existing in me.items_view() {
+        token_map.insert(existing.path.clone(), existing.clone())
+    }
+    for path in affected.removed_view() {
+        let _ = token_map.remove(path)
+    }
+    for updated in affected.items_view() {
+        token_map.insert(updated.path.clone(), updated.clone())
+    }
+    let next = build_resolved_tokens(affected.order_view(), token_map, affected.groups)
+    me = move next
+}
+
+/// Writes this resolution as a DTCG 2025.10 token document (Resolver §8).
+pub fn ResolvedTokens.to_document(me: ResolvedTokens) -> std.json.Value {
+    let group_map: Map<str, ResolvedGroup> = Map.new()
+    for g in me.groups_view() {
+        group_map.insert(g.path.clone(), g.clone())
+    }
+    let root = JsonObject.new()
+    let root_dep: Deprecation = .NotDeprecated
+    match group_map.get_view("") {
+        .Some(rg) => {
+            write_group_metadata(mut root, rg)
+            match rg.deprecated {
+                .Some(d) => root_dep = d.clone(),
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    for token in me.items_view() {
+        let segments = token.path.split(".")
+        if segments.is_empty() {
+            continue
+        }
+        let leaf_idx = segments.len() - 1
+        root = insert_token_nested(
+            move root,
+            segments,
+            0,
+            leaf_idx,
+            "",
+            token,
+            group_map,
+            root_dep,
+        )
+    }
+    root.into_value()
+}
+
+priv fn insert_token_nested(
+    move current: JsonObject,
+    segments: [str],
+    index: u64,
+    leaf_idx: u64,
+    parent_path: str,
+    token: ResolvedToken,
+    groups: Map<str, ResolvedGroup>,
+    inherited_dep: Deprecation,
+) -> JsonObject {
+    let out = current
+    let seg = segments[index]
+    if index == leaf_idx {
+        let written = JsonObject.new()
+        match token.token_type {
+            .Some(tt) => written.insert(r"$type", json_str(tt.clone())),
+            .None => {}
+        }
+        written.insert(r"$value", token.value.clone())
+        match token.description {
+            .Some(desc) => written.insert(r"$description", json_str(desc.clone())),
+            .None => {}
+        }
+        if token.deprecated != inherited_dep {
+            written.insert(r"$deprecated", token.deprecated.to_json())
+        }
+        if !token.extensions.is_null() {
+            written.insert(r"$extensions", token.extensions.clone())
+        }
+        out.insert(seg.clone(), written.into_value())
+        return out
+    }
+    let next_path = if parent_path.is_empty() { seg.clone() } else { "$parent_path.$seg" }
+    let next_dep = inherited_dep.clone()
+    match groups.get_view(next_path) {
+        .Some(grp) => match grp.deprecated {
+            .Some(d) => next_dep = d.clone(),
+            .None => {}
+        },
+        .None => {}
+    }
+    let child_obj: JsonObject = match out.get_cloned(seg) {
+        .Some(existing) => JsonObject.from_value(existing) ?? JsonObject.new(),
+        .None => {
+            let members = JsonObject.new()
+            match groups.get_view(next_path) {
+                .Some(grp) => write_group_metadata(mut members, grp),
+                .None => {}
+            }
+            members
+        }
+    }
+    let updated_child = insert_token_nested(
+        move child_obj,
+        segments,
+        index + 1,
+        leaf_idx,
+        next_path,
+        token,
+        groups,
+        next_dep,
+    )
+    out.insert(seg.clone(), updated_child.into_value())
+    out
+}
+
+priv fn write_group_metadata(mut members: JsonObject, group: ResolvedGroup) {
+    match group.description {
+        .Some(desc) => members.insert(r"$description", json_str(desc.clone())),
+        .None => {}
+    }
+    match group.deprecated {
+        .Some(dep) => members.insert(r"$deprecated", dep.to_json()),
+        .None => {}
+    }
+    if !group.extensions.is_null() {
+        members.insert(r"$extensions", group.extensions.clone())
+    }
+}
+
+priv fn convert_groups(raw_groups: Map<str, RawGroup>) -> Map<str, ResolvedGroup> {
+    let out: Map<str, ResolvedGroup> = Map.new()
+    raw_groups.for_each { path, grp =>
+        out.insert(path.clone(), ResolvedGroup {
+            path: path.clone(),
+            token_type: grp.token_type.clone(),
+            description: grp.description.clone(),
+            deprecated: grp.deprecated.clone(),
+            extensions: grp.extensions.clone(),
+        })
+    }
+    out
+}
+
+/// Discovers, flattens, and resolves the catalog for `selection`.
+pub fn resolve_catalog(
+    catalog: DocumentCatalog,
+    root: Option<ResourceId>,
+    options: RuntimeOptions,
+    selection: [(str, str)],
+) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
+    let root_id = required_root(root)?
+    let disc = discover(catalog, root_id, options.limits, selection, false)?
+    match move disc {
+        .Ready(sources) => resolve_sources(sources, options)?,
+        .Missing(requests) => .Missing(move requests),
+    }
+}
+
+/// Flattens and resolves already-discovered `sources`.
+pub fn resolve_sources(
+    sources: [SourceOccurrence],
+    options: RuntimeOptions,
+) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
+    let flat = flatten_sources(sources, options.limits)?
+    let tr = TokenResolver.new(move flat.raw, move flat.documents, options)
+    for path in flat.order {
+        tr.resolve_token(path)?
+    }
+    let resolved = tr.into_resolved()
+    .Ready(build_resolved_tokens(flat.order, resolved, convert_groups(flat.groups)))
+}
+
+/// Flattens the active sources for `selection` (for affected-resolution diffing).
+pub fn flatten_selection(
+    catalog: DocumentCatalog,
+    root: Option<ResourceId>,
+    options: RuntimeOptions,
+    selection: [(str, str)],
+) -> Resolution<Map<str, RawToken>> fails { DtcgError } {
+    let root_id = required_root(root)?
+    let disc = discover(catalog, root_id, options.limits, selection, false)?
+    match move disc {
+        .Ready(sources) => {
+            let flat = flatten_sources(sources, options.limits)?
+            .Ready(move flat.raw)
+        }
+        .Missing(requests) => .Missing(move requests),
+    }
+}
+
+/// Resolves only `changed_paths`, changed definitions, and their transitive
+/// dependents (plus all tokens when `previous` is unavailable or `$extends` is
+/// used).
+pub fn resolve_affected(
+    catalog: DocumentCatalog,
+    root: Option<ResourceId>,
+    options: RuntimeOptions,
+    selection: [(str, str)],
+    changed_paths: [str],
+    previous: Option<Map<str, RawToken>>,
+) -> Resolution<AffectedResolution> needs { ExprHook } fails { DtcgError } {
+    let root_id = required_root(root)?
+    let disc = discover(catalog, root_id, options.limits, selection, false)?
+    let sources = match move disc {
+        .Ready(s) => s,
+        .Missing(requests) => return .Missing(move requests),
+    }
+    let flat = flatten_sources(sources, options.limits)?
+    let affected: Set<str> = Set.new()
+    for changed in changed_paths {
+        let prefix = "$changed."
+        for path in flat.raw.keys_view() {
+            if changed.is_empty() || path == changed || path.starts_with(prefix) {
+                let _ = affected.insert(path.clone())
+            }
+        }
+    }
+    let removed: Vec<str> = []
+    match previous {
+        .Some(prev) => {
+            for p in prev.keys_view() {
+                if !flat.raw.contains(p) {
+                    removed.push(p.clone())
+                }
+            }
+            if flat.has_extends {
+                for p in flat.raw.keys_view() {
+                    let _ = affected.insert(p.clone())
+                }
+            } else {
+                flat.raw.for_each { path, tok =>
+                    let same = match prev.get_view(path) {
+                        .Some(before) => same_definition(before, tok),
+                        .None => false,
+                    }
+                    if !same {
+                        let _ = affected.insert(path.clone())
+                    }
+                }
+            }
+        }
+        .None => {
+            for p in flat.raw.keys_view() {
+                let _ = affected.insert(p.clone())
+            }
+        }
+    }
+    removed.sort_by { a, b => std.text.cmp(a, b) }
+
+    let reverse_deps: Map<str, Vec<str>> = Map.new()
+    let collector = DependencyCollector.new(flat.raw.clone(), flat.documents.clone(), options.limits)
+    let expr_on = ExprHook.is_enabled()
+    flat.raw.for_each { path, tok =>
+        let deps = Dependencies.default()
+        collector.collect(tok.value, tok.doc_id, mut deps)?
+        if expr_on {
+            match tok.extensions.get_view(EXPRESSION_EXTENSION) {
+                .Some(ext_obj) => match ext_obj.get_view("inputs") {
+                    .Some(inp_obj) => match inp_obj {
+                        .Object { keys, values } => {
+                            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+                            for i in 0u64..n {
+                                collector.collect(std.buf.get<std.json.Value>(values, i), tok.doc_id, mut deps)?
+                            }
+                        }
+                        _ => {}
+                    },
+                    .None => {}
+                },
+                .None => {}
+            }
+        }
+        if deps.reads_document {
+            let _ = affected.insert(path.clone())
+        }
+        for dep in deps.tokens.items_view() {
+            match reverse_deps.get_view(dep) {
+                .Some(list) => {
+                    let next = list.to_owned()
+                    if !next.contains(path) {
+                        next.push(path.clone())
+                    }
+                    reverse_deps.insert(dep.clone(), move next)
+                }
+                .None => {
+                    reverse_deps.insert(dep.clone(), [path.clone()])
+                }
+            }
+        }
+    }
+
+    let pending: Vec<str> = []
+    for p in affected.items_view() {
+        pending.push(p.clone())
+    }
+    for p in removed {
+        pending.push(p.clone())
+    }
+    loop {
+        let path = pending.pop() catch { std.NotFound { .. } => break }
+        match reverse_deps.get_view(path) {
+            .Some(dependents) => {
+                let dep_list = dependents.to_owned()
+                for dep in dep_list {
+                    if affected.insert(dep.clone()) {
+                        pending.push(dep.clone())
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+
+    let tr = TokenResolver.new(move flat.raw, move flat.documents, options)
+    for path in flat.order {
+        if affected.contains(path) {
+            tr.resolve_token(path)?
+        }
+    }
+    let resolved = tr.into_resolved()
+    let nodes_visited = resolved.len()
+    let out_tokens: Vec<ResolvedToken> = []
+    for path in flat.order {
+        if affected.contains(path) {
+            match resolved.get_view(path) {
+                .Some(t) => out_tokens.push(t.to_owned()),
+                .None => {}
+            }
+        }
+    }
+    .Ready(AffectedResolution {
+        tokens: move out_tokens,
+        removed: move removed,
+        order: move flat.order,
+        groups: convert_groups(flat.groups),
+        nodes_visited,
+    })
+}
+
+priv fn same_definition(before: RawToken, after: RawToken) -> bool {
+    before.own_type == after.own_type
+        && before.group_type == after.group_type
+        && json_eq(before.authored_value, after.authored_value)
+        && json_eq(before.value, after.value)
+        && json_eq(before.extensions, after.extensions)
+        && before.description == after.description
+        && before.deprecated == after.deprecated
+        && before.source == after.source
+}
+
+/// Discovers every active and inactive branch to verify completeness.
+pub fn validate_catalog_complete(
+    catalog: DocumentCatalog,
+    root: Option<ResourceId>,
+    options: RuntimeOptions,
+) -> Resolution<()> fails { DtcgError } {
+    let root_id = required_root(root)?
+    match discover(catalog, root_id, options.limits, [], true)? {
+        .Ready(_) => .Ready(()),
+        .Missing(requests) => .Missing(move requests),
+    }
+}

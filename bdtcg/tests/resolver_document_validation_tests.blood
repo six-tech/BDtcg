@@ -1,0 +1,188 @@
+namespace bdtcg.tests
+
+priv fn rdv_resolver() -> std.json.Value fails { std.json.Bad } {
+    jparse(r##"{"name":"brand","version":"2025.10","description":"a resolver","$schema":"https://www.designtokens.org/schemas/2025.10/resolver.json","$defs":{"anything":{"goes":true}},"$extensions":{"dev.tinto.themeContract":"tinto@1","vendor":{"flag":true}},"sets":{"base":{"description":"base","sources":[],"$extensions":{"x":1}}},"modifiers":{"theme":{"description":"theme","contexts":{"light":[],"dark":[]},"default":"light","$extensions":{}}},"resolutionOrder":[{"$ref":"#/sets/base"},{"$ref":"#/modifiers/theme"},{"type":"set","name":"inline","description":"d","sources":[],"$extensions":{}},{"type":"modifier","name":"density","description":"d","contexts":{"light":[],"dark":[]},"default":"dark","$extensions":{}}]}"##)?
+}
+
+priv fn rdv_invalid_message(doc: std.json.Value) -> str needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(doc))?
+    let m1 = try { let _ = rt.resolve([])?; assert false } catch {
+        bdtcg.DtcgError.InvalidDocument { message, .. } => message,
+        _ => assert false,
+    }
+    let m2 = try { let _ = rt.validate_complete()?; assert false } catch {
+        bdtcg.DtcgError.InvalidDocument { message, .. } => message,
+        _ => assert false,
+    }
+    let m3 = try { let _ = rt.modifiers()?; assert false } catch {
+        bdtcg.DtcgError.InvalidDocument { message, .. } => message,
+        _ => assert false,
+    }
+    assert m1 == m2 && m2 == m3
+    m1
+}
+
+test "every allowed resolver member is accepted" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(rdv_resolver()?))?
+        assert rt.resolve([])?.is_ready()
+        assert rt.validate_complete()?.is_ready()
+        let .Some(axes) = rt.modifiers()?.ready() else { assert false }
+        assert axes.len() == 2
+    }
+}
+
+test "unknown resolver members are rejected at every location" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str, str); 6] = [
+            ("", "extra", "the resolver root"),
+            ("", "x-vendor", "the resolver root"),
+            ("sets.base", "extra", "set `base`"),
+            ("modifiers.theme", "extra", "modifier `theme`"),
+            ("resolutionOrder.2", "extra", "inline set step `inline`"),
+            ("resolutionOrder.3", "extra", "inline modifier step `density`"),
+        ]
+        for c in cases {
+            let doc = rdv_resolver()?
+            let obj = bdtcg.JsonObject.from_value(doc) ?? bdtcg.JsonObject.new()
+            if c.0.is_empty() {
+                obj.insert(c.1.clone(), bdtcg.json_i64(1))
+            } else if c.0 == "sets.base" {
+                let sets = bdtcg.JsonObject.from_value(obj.get_cloned("sets") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+                let base = bdtcg.JsonObject.from_value(sets.get_cloned("base") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+                base.insert(c.1.clone(), bdtcg.json_i64(1))
+                sets.insert("base", base.into_value())
+                obj.insert("sets", sets.into_value())
+            } else if c.0 == "modifiers.theme" {
+                let mods = bdtcg.JsonObject.from_value(obj.get_cloned("modifiers") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+                let theme = bdtcg.JsonObject.from_value(mods.get_cloned("theme") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+                theme.insert(c.1.clone(), bdtcg.json_i64(1))
+                mods.insert("theme", theme.into_value())
+                obj.insert("modifiers", mods.into_value())
+            } else if c.0 == "resolutionOrder.2" || c.0 == "resolutionOrder.3" {
+                let idx: u64 = if c.0 == "resolutionOrder.2" { 2 } else { 3 }
+                let .Some(.List { items }) = obj.get_view("resolutionOrder") else { assert false }
+                let next: Vec<std.json.Value> = []
+                for i in 0u64..std.buf.len<std.json.Value>(items) {
+                    let elem = std.buf.get<std.json.Value>(items, i).clone()
+                    if i == idx {
+                        bdtcg.json_set(mut elem, c.1.clone(), bdtcg.json_i64(1))
+                    }
+                    next.push(move elem)
+                }
+                obj.insert("resolutionOrder", bdtcg.json_list_from_vec(move next))
+            }
+            assert rdv_invalid_message(obj.into_value())? == "unknown resolver member `${c.1}` in ${c.2}"
+        }
+    }
+}
+
+test "reference objects keep their override members" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = rdv_resolver()?
+        let obj = bdtcg.JsonObject.from_value(doc) ?? bdtcg.JsonObject.new()
+        let .Some(.List { items }) = obj.get_view("resolutionOrder") else { assert false }
+        let next: Vec<std.json.Value> = []
+        for i in 0u64..std.buf.len<std.json.Value>(items) {
+            if i == 1 {
+                next.push(jparse(r##"{"$ref":"#/modifiers/theme","default":"dark","anything":1}"##)?)
+            } else {
+                next.push(std.buf.get<std.json.Value>(items, i).clone())
+            }
+        }
+        obj.insert("resolutionOrder", bdtcg.json_list_from_vec(move next))
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(obj.into_value()))?
+        assert rt.resolve([])?.is_ready()
+    }
+}
+
+test "empty resolutionOrder and single context modifiers are rejected" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let empty = rdv_resolver()?
+        bdtcg.json_set(mut empty, "resolutionOrder", bdtcg.json_list_from_vec([]))
+        assert rdv_invalid_message(empty)? == "resolutionOrder must not be empty"
+
+        let root_single = rdv_resolver()?
+        let r_obj = bdtcg.JsonObject.from_value(root_single) ?? bdtcg.JsonObject.new()
+        let mods = bdtcg.JsonObject.from_value(r_obj.get_cloned("modifiers") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+        mods.insert("theme", jparse(r#"{"contexts":{"light":[]},"default":"light"}"#)?)
+        r_obj.insert("modifiers", mods.into_value())
+        assert rdv_invalid_message(r_obj.into_value())? == "modifier requires at least two contexts"
+
+        let inline_single = rdv_resolver()?
+        let i_obj = bdtcg.JsonObject.from_value(inline_single) ?? bdtcg.JsonObject.new()
+        let .Some(.List { items }) = i_obj.get_view("resolutionOrder") else { assert false }
+        let next: Vec<std.json.Value> = []
+        for i in 0u64..std.buf.len<std.json.Value>(items) {
+            let elem = std.buf.get<std.json.Value>(items, i).clone()
+            if i == 3 {
+                bdtcg.json_set(mut elem, "contexts", jparse(r#"{"dark":[]}"#)?)
+            }
+            next.push(move elem)
+        }
+        i_obj.insert("resolutionOrder", bdtcg.json_list_from_vec(move next))
+        assert rdv_invalid_message(i_obj.into_value())? == "modifier requires at least two contexts"
+
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(rdv_resolver()?))?
+        assert rt.resolve([("theme", "dark")])?.is_ready()
+    }
+}
+
+test "nested resolvers follow the same validation rules" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let nested = rdv_resolver()?
+        let n_obj = bdtcg.JsonObject.from_value(nested) ?? bdtcg.JsonObject.new()
+        let sets = bdtcg.JsonObject.from_value(n_obj.get_cloned("sets") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+        let base = bdtcg.JsonObject.from_value(sets.get_cloned("base") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+        base.insert("extra", bdtcg.json_i64(1))
+        sets.insert("base", base.into_value())
+        n_obj.insert("sets", sets.into_value())
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"all","sources":[{"$ref":"nested.json"}]}]}"#)?
+        rt.provide_json("nested.json", bdtcg.json_encode_value(n_obj.into_value()))?
+        let ok = try { let _ = rt.resolve([])?; false } catch {
+            bdtcg.DtcgError.InvalidDocument { message, .. } => message == "unknown resolver member `extra` in set `base`",
+            unexpected => fail unexpected,
+        }
+        assert ok
+    }
+}
+
+test "source references apply the same structure rules" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let with_ext = rdv_resolver()?
+        bdtcg.json_set(mut with_ext, r"$extensions", jparse(r#"{"example":{"$ref":"do-not-load.json"}}"#)?)
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(with_ext))?
+        let .Some(refs) = rt.source_references()?.ready() else { assert false }
+        for r in refs {
+            assert r.reference().resource_id().as_str() != "do-not-load.json"
+        }
+        let .Some(.Some(preserved)) = rt.root_extensions()?.ready() else { assert false }
+        assert bdtcg.json_eq(preserved.get_view("example") ?? bdtcg.json_null(), jparse(r#"{"$ref":"do-not-load.json"}"#)?)
+
+        let bad_ext = rdv_resolver()?
+        bdtcg.json_set(mut bad_ext, r"$extensions", bdtcg.json_i64(42))
+        assert rdv_invalid_message(bad_ext)? == r"resolver $extensions must be an object"
+
+        let unknown = rdv_resolver()?
+        bdtcg.json_set(mut unknown, "extra", bdtcg.json_i64(1))
+        let bad_rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(unknown))?
+        let ok = try { let _ = bad_rt.source_references()?; false } catch {
+            bdtcg.DtcgError.InvalidDocument { message, .. } => message == "unknown resolver member `extra` in the resolver root",
+            unexpected => fail unexpected,
+        }
+        assert ok
+
+        let valid = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(rdv_resolver()?))?
+        assert valid.source_references()?.is_ready()
+    }
+}
+
+test "resolver root extensions are preserved during resolution" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(rdv_resolver()?))?
+        let .Some(.Some(ext)) = rt.root_extensions()?.ready() else { assert false }
+        assert bdtcg.json_eq(ext.get_view("dev.tinto.themeContract") ?? bdtcg.json_null(), bdtcg.json_str("tinto@1"))
+        assert bdtcg.json_eq(ext.get_view("vendor") ?? bdtcg.json_null(), jparse(r#"{"flag":true}"#)?)
+        assert rt.resolve([])?.is_ready()
+    }
+}

@@ -1,0 +1,161 @@
+namespace bdtcg
+
+// Where a curly-brace alias may appear inside a token value (Format §7, §9).
+// An alias is always allowed as the whole `$value`. Inside a value it is
+// allowed only at composite members or composite array elements listed here.
+
+/// The composite structure a value position belongs to.
+@derive(Copy, std.Eq, std.Show)
+pub enum RefContext {
+    Border
+    Transition
+    Shadow
+    Gradient
+    Typography
+    StrokeStyle
+    DashArray
+    Blur
+    Leaf
+}
+
+pub fn RefContext.of_type(token_type: str) -> RefContext {
+    match TokenType.from_name(token_type) {
+        .Some(.Border) => .Border,
+        .Some(.Transition) => .Transition,
+        .Some(.Shadow) => .Shadow,
+        .Some(.Gradient) => .Gradient,
+        .Some(.Typography) => .Typography,
+        .Some(.StrokeStyle) => .StrokeStyle,
+        .Some(.Blur) => .Blur,
+        _ => .Leaf,
+    }
+}
+
+/// Allowed target token type(s) at a composite member or array element.
+@derive(Copy, std.Eq, std.Show)
+pub enum ExpectedMemberType {
+    Color
+    Dimension
+    Duration
+    Number
+    NumberOrDimension
+    StrokeStyle
+    CubicBezier
+    Shadow
+    Gradient
+    FontFamily
+    FontWeight
+}
+
+pub fn ExpectedMemberType.matches(me: ExpectedMemberType, found: str) -> bool {
+    match me {
+        .Color => found == "color",
+        .Dimension => found == "dimension",
+        .Duration => found == "duration",
+        .Number => found == "number",
+        .NumberOrDimension => found == "number" || found == "dimension",
+        .StrokeStyle => found == "strokeStyle",
+        .CubicBezier => found == "cubicBezier",
+        .Shadow => found == "shadow",
+        .Gradient => found == "gradient",
+        .FontFamily => found == "fontFamily",
+        .FontWeight => found == "fontWeight",
+    }
+}
+
+pub fn ExpectedMemberType.describe(me: ExpectedMemberType) -> str {
+    match me {
+        .Color => "color",
+        .Dimension => "dimension",
+        .Duration => "duration",
+        .Number => "number",
+        .NumberOrDimension => "number or dimension",
+        .StrokeStyle => "strokeStyle",
+        .CubicBezier => "cubicBezier",
+        .Shadow => "shadow",
+        .Gradient => "gradient",
+        .FontFamily => "fontFamily",
+        .FontWeight => "fontWeight",
+    }
+}
+
+/// A position inside the value being resolved.
+@derive(Copy, std.Eq, std.Show)
+pub enum RefPosition {
+    /// Inside a JSON Pointer target, or a value whose type is unknown.
+    Unchecked
+    /// A token's whole value.
+    Root { context: RefContext }
+    /// A composite member or element where an alias must match `expected`.
+    Member { expected: ExpectedMemberType, context: RefContext }
+    /// Any other position where curly-brace aliases are rejected.
+    Inside { context: RefContext }
+}
+
+/// Computes the position of an object member at `key`.
+pub fn RefPosition.child_member(me: RefPosition, key: str, line_height_dimension: bool) -> RefPosition {
+    let context = match me {
+        .Unchecked => return .Unchecked,
+        .Root { context } => context,
+        .Inside { context } => context,
+        .Member { context, .. } => context,
+    }
+    match context {
+        .Border => {
+            if key == "color" { .Member { expected: .Color, context: .Leaf } }
+            else if key == "width" { .Member { expected: .Dimension, context: .Leaf } }
+            else if key == "style" { .Member { expected: .StrokeStyle, context: .StrokeStyle } }
+            else { .Inside { context: .Leaf } }
+        }
+        .Transition => {
+            if key == "duration" || key == "delay" { .Member { expected: .Duration, context: .Leaf } }
+            else if key == "timingFunction" { .Member { expected: .CubicBezier, context: .Leaf } }
+            else { .Inside { context: .Leaf } }
+        }
+        .Shadow => {
+            if key == "color" { .Member { expected: .Color, context: .Leaf } }
+            else if key == "offsetX" || key == "offsetY" || key == "blur" || key == "spread" {
+                .Member { expected: .Dimension, context: .Leaf }
+            } else { .Inside { context: .Leaf } }
+        }
+        .Gradient => {
+            if key == "color" { .Member { expected: .Color, context: .Leaf } }
+            else if key == "position" { .Member { expected: .Number, context: .Leaf } }
+            else { .Inside { context: .Leaf } }
+        }
+        .Typography => {
+            if key == "fontFamily" { .Member { expected: .FontFamily, context: .Leaf } }
+            else if key == "fontSize" || key == "letterSpacing" { .Member { expected: .Dimension, context: .Leaf } }
+            else if key == "fontWeight" { .Member { expected: .FontWeight, context: .Leaf } }
+            else if key == "lineHeight" {
+                let exp: ExpectedMemberType = if line_height_dimension { .NumberOrDimension } else { .Number }
+                .Member { expected: exp, context: .Leaf }
+            } else { .Inside { context: .Leaf } }
+        }
+        .StrokeStyle => {
+            if key == "dashArray" { .Inside { context: .DashArray } }
+            else { .Inside { context: .Leaf } }
+        }
+        .Blur => {
+            if key == "radius" { .Member { expected: .Dimension, context: .Leaf } }
+            else { .Inside { context: .Leaf } }
+        }
+        _ => .Inside { context: .Leaf },
+    }
+}
+
+/// Computes the position of an array element.
+pub fn RefPosition.child_element(me: RefPosition) -> RefPosition {
+    let context = match me {
+        .Unchecked => return .Unchecked,
+        .Root { context } => context,
+        .Inside { context } => context,
+        .Member { context, .. } => context,
+    }
+    match context {
+        .Shadow => .Member { expected: .Shadow, context: .Shadow },
+        .Gradient => .Member { expected: .Gradient, context: .Gradient },
+        .DashArray => .Member { expected: .Dimension, context: .Leaf },
+        _ => .Inside { context: .Leaf },
+    }
+}

@@ -1,0 +1,48 @@
+namespace bdtcg.tests
+
+@derive(std.Eq)
+priv struct VsAppTheme {
+    pub button: str
+}
+
+impl bdtcg.DtcgTokens for VsAppTheme {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> VsAppTheme fails { bdtcg.DtcgError } {
+        let path = bdtcg.join_token_path(root, "color.button")
+        let .Some(tok) = tokens.get_view(path) else {
+            fail .Projection { path, message: "required token is missing" }
+        }
+        let button: str = registry.convert<str>(tok)?
+        VsAppTheme { button }
+    }
+}
+
+test "resolves after missing documents are provided and overlays whole tokens" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let catalog = bdtcg.DocumentCatalog.new()
+        assert catalog.is_empty()
+        assert catalog.len() == 0
+        let root = r##"{"version":"2025.10","sets":{"base":{"sources":[{"$ref":"base.json"}]}},"modifiers":{"theme":{"default":"light","contexts":{"light":[],"dark":[{"$ref":"dark.json"}]}}},"resolutionOrder":[{"$ref":"#/sets/base"},{"$ref":"#/modifiers/theme"}]}"##
+        let base = r#"{"spacing":{"sm":{"$type":"number","$value":4}},"color":{"button":{"$type":"fontFamily","$value":"blue"}},"component":{"fill":{"$value":"{color.button}"},"gap":{"$value":"{spacing.sm}"}}}"#
+        let dark = r#"{"color":{"button":{"$type":"fontFamily","$value":"black"}}}"#
+
+        let rt = bdtcg.DtcgRuntime.from_json("resolver.json", root)?
+        let .Some(r1) = rt.resolve([])?.missing_cloned() else { assert false }
+        assert r1[0].resource_id.as_str() == "base.json"
+        rt.provide_json("base.json", base)?
+        let .Some(light) = rt.resolve([])?.ready() else { assert false }
+        let .Some(lg) = light.get_view("component.gap") else { assert false }
+        let .Some(lf) = light.get_view("component.fill") else { assert false }
+        assert bdtcg.json_eq(lg.value, bdtcg.json_i64(4))
+        assert bdtcg.json_eq(lf.value, bdtcg.json_str("blue"))
+
+        let .Some(r2) = rt.resolve([("theme", "dark")])?.missing_cloned() else { assert false }
+        assert r2[0].resource_id.as_str() == "dark.json"
+        rt.provide_json("dark.json", dark)?
+        let .Some(dk) = rt.resolve([("theme", "dark")])?.ready() else { assert false }
+        let .Some(df) = dk.get_view("component.fill") else { assert false }
+        assert bdtcg.json_eq(df.value, bdtcg.json_str("black"))
+
+        let .Some(theme) = rt.project<VsAppTheme>([("theme", "dark")])?.ready() else { assert false }
+        assert theme == VsAppTheme { button: "black" }
+    }
+}

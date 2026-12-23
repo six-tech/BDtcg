@@ -1,0 +1,138 @@
+namespace bdtcg.tests
+
+priv fn rp_with_subject(token_type: str, value_raw: str) -> std.json.Value fails { std.json.Bad } {
+    let doc = jparse(r#"{"c":{"$type":"color","$value":{"colorSpace":"srgb","components":[0,0,0]}},"d":{"$type":"dimension","$value":{"value":2,"unit":"px"}},"t":{"$type":"duration","$value":{"value":100,"unit":"ms"}},"e":{"$type":"cubicBezier","$value":[0,0,1,1]},"n":{"$type":"number","$value":0.5},"ff":{"$type":"fontFamily","$value":"Inter"},"fw":{"$type":"fontWeight","$value":400},"ss":{"$type":"strokeStyle","$value":"dashed"},"sh":{"$type":"shadow","$value":{"color":{"colorSpace":"srgb","components":[0,0,0]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}}},"shs":{"$type":"shadow","$value":[{"color":{"colorSpace":"srgb","components":[0,0,0]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}}]},"gr":{"$type":"gradient","$value":[{"color":{"colorSpace":"srgb","components":[0,0,0]},"position":0}]}}"#)?
+    let subj = bdtcg.JsonObject.with_capacity(2)
+    subj.insert(r"$type", bdtcg.json_str(token_type.clone()))
+    subj.insert(r"$value", jparse(value_raw)?)
+    bdtcg.json_set(mut doc, "subject", subj.into_value())
+    doc
+}
+
+priv fn rp_resolve(doc: std.json.Value) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let .Some(t) = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc))?.resolve([])?.ready() else { assert false }
+    t
+}
+
+test "aliases are accepted at every composite member and element" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str); 8] = [
+            ("border", r#"{"color":"{c}","width":"{d}","style":"{ss}"}"#),
+            ("border", r#"{"color":"{c}","width":"{d}","style":{"dashArray":["{d}",{"value":1,"unit":"px"}],"lineCap":"round"}}"#),
+            ("transition", r#"{"duration":"{t}","delay":"{t}","timingFunction":"{e}"}"#),
+            ("shadow", r#"{"color":"{c}","offsetX":"{d}","offsetY":"{d}","blur":"{d}","spread":"{d}"}"#),
+            ("shadow", r#"[{"color":"{c}","offsetX":"{d}","offsetY":"{d}","blur":"{d}","spread":"{d}","inset":true},"{sh}"]"#),
+            ("gradient", r#"[{"color":"{c}","position":"{n}"},{"color":"{c}","position":1}]"#),
+            ("typography", r#"{"fontFamily":"{ff}","fontSize":"{d}","fontWeight":"{fw}","letterSpacing":"{d}","lineHeight":"{n}"}"#),
+            ("strokeStyle", r#"{"dashArray":["{d}","{d}"],"lineCap":"butt"}"#),
+        ]
+        for pair in cases {
+            let toks = rp_resolve(rp_with_subject(pair.0, pair.1)?)?
+            let .Some(s) = toks.get_view("subject") else { assert false }
+            assert s.token_type == .Some(pair.0.clone())
+        }
+    }
+}
+
+test "aliases inside non composite positions are rejected" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str); 14] = [
+            ("color", r#"{"colorSpace":"srgb","components":[0,0,0],"alpha":"{n}"}"#),
+            ("color", r#"{"colorSpace":"srgb","components":["{n}",0,0]}"#),
+            ("color", r#"{"colorSpace":"srgb","components":"{n}"}"#),
+            ("color", r#"{"colorSpace":"{ff}","components":[0,0,0]}"#),
+            ("color", r#"{"colorSpace":"srgb","components":[0,0,0],"hex":"{ff}"}"#),
+            ("dimension", r#"{"value":"{n}","unit":"px"}"#),
+            ("duration", r#"{"value":"{n}","unit":"ms"}"#),
+            ("cubicBezier", r#"["{n}",0,1,1]"#),
+            ("fontFamily", r#"["{ff}","serif"]"#),
+            ("strokeStyle", r#"{"dashArray":[{"value":1,"unit":"px"}],"lineCap":"{ff}"}"#),
+            ("strokeStyle", r#"{"dashArray":"{d}","lineCap":"round"}"#),
+            ("shadow", r#"{"color":"{c}","offsetX":"{d}","offsetY":"{d}","blur":"{d}","spread":"{d}","inset":"{n}"}"#),
+            ("border", r#"{"color":{"colorSpace":"srgb","components":["{n}",0,0]},"width":"{d}","style":"solid"}"#),
+            ("typography", r#"{"fontFamily":["{ff}"],"fontSize":"{d}","fontWeight":400,"letterSpacing":"{d}","lineHeight":1}"#),
+        ]
+        for pair in cases {
+            let tt = pair.0
+            let expected = "curly-brace references are not allowed inside $tt values"
+            let ok = try {
+                let _ = rp_resolve(rp_with_subject(tt, pair.1)?)?
+                false
+            } catch {
+                bdtcg.DtcgError.Token { path, message, .. } => path == "subject" && message == expected,
+                unexpected => fail unexpected,
+            }
+            assert ok
+        }
+    }
+}
+
+test "composite member aliases must target the member type" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str, str, str); 10] = [
+            ("border", r#"{"color":"{d}","width":"{d}","style":"solid"}"#, "color", "dimension"),
+            ("border", r#"{"color":"{c}","width":"{n}","style":"solid"}"#, "dimension", "number"),
+            ("border", r#"{"color":"{c}","width":"{d}","style":"{ff}"}"#, "strokeStyle", "fontFamily"),
+            ("transition", r#"{"duration":"{d}","delay":"{t}","timingFunction":"{e}"}"#, "duration", "dimension"),
+            ("transition", r#"{"duration":"{t}","delay":"{t}","timingFunction":"{n}"}"#, "cubicBezier", "number"),
+            ("gradient", r#"[{"color":"{c}","position":"{d}"}]"#, "number", "dimension"),
+            ("gradient", r#"["{c}"]"#, "gradient", "color"),
+            ("shadow", r#"["{c}"]"#, "shadow", "color"),
+            ("strokeStyle", r#"{"dashArray":["{n}"],"lineCap":"round"}"#, "dimension", "number"),
+            ("typography", r#"{"fontFamily":"{ff}","fontSize":"{d}","fontWeight":"{n}","letterSpacing":"{d}","lineHeight":1}"#, "fontWeight", "number"),
+        ]
+        for c in cases {
+            let exp_msg = "reference type mismatch: expected ${c.2}, found ${c.3}"
+            let ok = try {
+                let _ = rp_resolve(rp_with_subject(c.0, c.1)?)?
+                false
+            } catch {
+                bdtcg.DtcgError.TokenType { path, message, .. } => path == "subject" && message == exp_msg,
+                unexpected => fail unexpected,
+            }
+            assert ok
+        }
+    }
+}
+
+test "array valued targets are never flattened into arrays" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str); 2] = [("shadow", r#"["{shs}"]"#), ("gradient", r#"["{gr}"]"#)]
+        for pair in cases {
+            let ok = try {
+                let _ = rp_resolve(rp_with_subject(pair.0, pair.1)?)?
+                false
+            } catch {
+                bdtcg.DtcgError.TokenType { path, message, .. } => path == "subject" && message.contains("does not match"),
+                unexpected => fail unexpected,
+            }
+            assert ok
+        }
+    }
+}
+
+test "json pointer objects are allowed at any depth" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = rp_with_subject("color", r##"{"colorSpace":"srgb","components":[{"$ref":"#/n/$value"},0,{"$ref":"#/$extensions/third"}],"alpha":{"$ref":"#/n/$value"}}"##)?
+        bdtcg.json_set(mut doc, r"$extensions", jparse(r#"{"third":1}"#)?)
+        let toks = rp_resolve(doc)?
+        let .Some(s) = toks.get_view("subject") else { assert false }
+        assert bdtcg.json_eq(s.value, jparse(r#"{"colorSpace":"srgb","components":[0.5,0,1],"alpha":0.5}"#)?)
+    }
+}
+
+test "a whole value alias is always allowed" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str); 4] = [
+            ("color", r#""{c}""#),
+            ("cubicBezier", r#""{e}""#),
+            ("fontFamily", r#""{ff}""#),
+            ("shadow", r#""{shs}""#),
+        ]
+        for pair in cases {
+            let toks = rp_resolve(rp_with_subject(pair.0, pair.1)?)?
+            let .Some(s) = toks.get_view("subject") else { assert false }
+            assert s.token_type == .Some(pair.0.clone())
+        }
+    }
+}

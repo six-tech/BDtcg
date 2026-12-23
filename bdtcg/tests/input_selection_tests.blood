@@ -1,0 +1,238 @@
+namespace bdtcg.tests
+
+priv fn isel_number(name: str, v: i64) -> std.json.Value {
+    let tok = bdtcg.JsonObject.with_capacity(2)
+    tok.insert(r"$type", bdtcg.json_str("number"))
+    tok.insert(r"$value", bdtcg.json_i64(v))
+    let o = bdtcg.JsonObject.with_capacity(1)
+    o.insert(name.clone(), tok.into_value())
+    o.into_value()
+}
+
+priv fn isel_composed() -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json(
+        "root.json",
+        r##"{"version":"2025.10","modifiers":{"theme":{"contexts":{"light":[{"color":{"$type":"number","$value":1}}],"dark":[{"color":{"$type":"number","$value":2}}]},"default":"light"}},"resolutionOrder":[{"type":"set","name":"nested","sources":[{"$ref":"nested.json"}]},{"$ref":"#/modifiers/theme"}]}"##,
+    )?
+    rt.provide_json(
+        "nested.json",
+        r##"{"version":"2025.10","modifiers":{"density":{"contexts":{"regular":[{"gap":{"$type":"number","$value":8}}],"compact":[{"gap":{"$type":"number","$value":4}}]}}},"resolutionOrder":[{"$ref":"#/modifiers/density"}]}"##,
+    )?
+    rt
+}
+
+test "names match case insensitively and normalize to declared spelling" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        let .Some(exact) = rt.resolve([("theme", "dark"), ("density", "compact")])?.ready() else { assert false }
+        let .Some(folded) = rt.resolve([("Theme", "DARK"), ("DENSITY", "Compact")])?.ready() else { assert false }
+        assert exact.eq_semantic(folded)
+        let .Some(c) = folded.get_view("color") else { assert false }
+        let .Some(g) = folded.get_view("gap") else { assert false }
+        assert bdtcg.json_eq(c.value, bdtcg.json_i64(2))
+        assert bdtcg.json_eq(g.value, bdtcg.json_i64(4))
+        let .Some(norm) = rt.normalize_selection([("THEME", "Dark"), ("Density", "COMPACT")])?.ready() else { assert false }
+        assert norm == [("theme", "dark"), ("density", "compact")]
+    }
+}
+
+test "ambiguous case insensitive names are rejected unless exact" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r##"{"version":"2025.10","modifiers":{"mode":{"contexts":{"dark":[{"a":{"$type":"number","$value":1}}],"Dark":[{"a":{"$type":"number","$value":2}}]},"default":"dark"},"MODE":{"contexts":{"x":[],"y":[]},"default":"x"}},"resolutionOrder":[{"$ref":"#/modifiers/mode"},{"$ref":"#/modifiers/MODE"}]}"##,
+        )?
+        let r1 = try { let _ = rt.resolve([("Mode", "dark")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { modifier, known } => modifier == "Mode" && known.len() == 2,
+            unexpected => fail unexpected,
+        }
+        let r2 = try { let _ = rt.normalize_selection([("Mode", "dark")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { modifier, known } => modifier == "Mode" && known.len() == 2,
+            unexpected => fail unexpected,
+        }
+        let r3 = try { let _ = rt.resolve([("mode", "DARK")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { context, allowed, .. } => context == "DARK" && allowed.len() == 2,
+            unexpected => fail unexpected,
+        }
+        let r4 = try { let _ = rt.normalize_selection([("mode", "DARK")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { context, allowed, .. } => context == "DARK" && allowed.len() == 2,
+            unexpected => fail unexpected,
+        }
+        assert r1 && r2 && r3 && r4
+        let .Some(exact) = rt.resolve([("mode", "Dark"), ("MODE", "y")])?.ready() else { assert false }
+        let .Some(a) = exact.get_view("a") else { assert false }
+        assert bdtcg.json_eq(a.value, bdtcg.json_i64(2))
+    }
+}
+
+test "inputs are valid when any reached resolver declares them" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        assert rt.resolve([("theme", "dark"), ("density", "regular")])?.is_ready()
+        assert rt.resolve([("density", "compact")])?.is_ready()
+        let ok = try { let _ = rt.resolve([("contrast", "high"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { modifier, known } => modifier == "contrast" && known == ["theme", "density"],
+            unexpected => fail unexpected,
+        }
+        assert ok
+
+        let inc = isel_composed()?
+        inc.remove_document("nested.json")?
+        assert inc.resolve([("density", "compact")])?.is_missing()
+    }
+}
+
+test "each resolver applies its own inputs and defaults" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        let ok = try { let _ = rt.resolve([("theme", "dark")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, context, allowed, message } => {
+                modifier == "density" && context.is_empty() && allowed == ["regular", "compact"] && message == "modifier has no default and was not selected"
+            }
+            unexpected => fail unexpected,
+        }
+        assert ok
+        let .Some(tokens) = rt.resolve([("density", "compact")])?.ready() else { assert false }
+        let .Some(c) = tokens.get_view("color") else { assert false }
+        let .Some(g) = tokens.get_view("gap") else { assert false }
+        assert bdtcg.json_eq(c.value, bdtcg.json_i64(1))
+        assert bdtcg.json_eq(g.value, bdtcg.json_i64(4))
+    }
+}
+
+test "a previewed draft may use its own modifiers" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        let draft = jparse(r##"{"version":"2025.10","modifiers":{"contrast":{"contexts":{"normal":[{"ink":{"$type":"number","$value":1}}],"high":[{"ink":{"$type":"number","$value":9}}]},"default":"normal"}},"resolutionOrder":[{"$ref":"#/modifiers/contrast"}]}"##)?
+        let .Some(prev) = rt.preview_source(draft, [("contrast", "HIGH"), ("theme", "dark"), ("density", "regular")])?.ready() else { assert false }
+        let .Some(ink) = prev.get_view("ink") else { assert false }
+        let .Some(col) = prev.get_view("color") else { assert false }
+        assert bdtcg.json_eq(ink.value, bdtcg.json_i64(9))
+        assert bdtcg.json_eq(col.value, bdtcg.json_i64(2))
+        assert rt.inspect_source(draft, [("contrast", "high")])?.is_ready()
+        let bad = try { let _ = rt.preview_source(draft, [("unknown", "x"), ("density", "regular")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { .. } => true,
+            unexpected => fail unexpected,
+        }
+        assert bad
+    }
+}
+
+test "a graph without modifiers ignores inputs" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(isel_number("a", 1)))?
+        assert rt.resolve([("anything", "goes")])?.is_ready()
+        let res = bdtcg.DtcgRuntime.from_json("root.json", r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"s","sources":[{"a":{"$type":"number","$value":1}}]}]}"#)?
+        assert res.resolve([("anything", "goes")])?.is_ready()
+    }
+}
+
+test "json inputs become owned selections" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        let inputs = bdtcg.selection_from_json(jparse(r#"{"theme":"dark","density":"compact"}"#)?)?
+        assert inputs == [("theme", "dark"), ("density", "compact")]
+        let .Some(tokens) = rt.resolve(bdtcg.selection_refs(inputs))?.ready() else { assert false }
+        let .Some(g) = tokens.get_view("gap") else { assert false }
+        assert bdtcg.json_eq(g.value, bdtcg.json_i64(4))
+        let bads: [str; 4] = [r#"["theme","dark"]"#, r#""theme""#, r#"{"theme":1}"#, r#"{"theme":null}"#]
+        for raw in bads {
+            let ok = try { let _ = bdtcg.selection_from_json(jparse(raw)?)?; false } catch {
+                bdtcg.DtcgError.InvalidInput { .. } => true,
+                unexpected => fail unexpected,
+            }
+            assert ok
+        }
+    }
+}
+
+test "normalize selection validates like resolve across the graph" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        let .Some(norm) = rt.normalize_selection([("density", "compact")])?.ready() else { assert false }
+        assert norm == [("theme", "light"), ("density", "compact")]
+        let r1 = try { let _ = rt.normalize_selection([])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, message, .. } => modifier == "density" && message == "modifier has no default and was not selected",
+            unexpected => fail unexpected,
+        }
+        let r2 = try { let _ = rt.resolve([])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, message, .. } => modifier == "density" && message == "modifier has no default and was not selected",
+            unexpected => fail unexpected,
+        }
+        let r3 = try { let _ = rt.normalize_selection([("contrast", "high"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { modifier, .. } => modifier == "contrast",
+            unexpected => fail unexpected,
+        }
+        let r4 = try { let _ = rt.resolve([("contrast", "high"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { modifier, .. } => modifier == "contrast",
+            unexpected => fail unexpected,
+        }
+        assert r1 && r2 && r3 && r4
+        let inc = isel_composed()?
+        inc.remove_document("nested.json")?
+        assert inc.normalize_selection([("density", "compact")])?.is_missing()
+    }
+}
+
+test "inspect source accepts inputs of nested resolvers" {
+    let rt = isel_composed()?
+    let src = isel_number("extra", 1)
+    assert rt.inspect_source(src, [("theme", "dark"), ("density", "compact")])?.is_ready()
+    let bad = try { let _ = rt.inspect_source(src, [("contrast", "high"), ("density", "compact")])?; false } catch {
+        bdtcg.DtcgError.UnknownModifier { modifier, .. } => modifier == "contrast",
+        unexpected => fail unexpected,
+    }
+    assert bad
+    let inc = isel_composed()?
+    inc.remove_document("nested.json")?
+    assert inc.inspect_source(src, [("density", "compact")])?.is_missing()
+    assert inc.inspect_source(src, [("theme", "dark")])?.is_ready()
+}
+
+test "previewing an occurrence applies selection to root graph only" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        let draft = jparse(r##"{"version":"2025.10","modifiers":{"contrast":{"contexts":{"normal":[{"ink":{"$type":"number","$value":1}}],"high":[{"ink":{"$type":"number","$value":9}}]},"default":"normal"}},"resolutionOrder":[{"$ref":"#/modifiers/contrast"}]}"##)?
+        let .Some(occs) = rt.inspect_source(draft, [("contrast", "high")])?.ready() else { assert false }
+        assert occs.len() == 1
+        let bad = try { let _ = rt.preview_occurrence(occs[0], [("contrast", "high"), ("density", "regular")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { modifier, .. } => modifier == "contrast",
+            unexpected => fail unexpected,
+        }
+        assert bad
+        let .Some(prev) = rt.preview_occurrence(occs[0], [("density", "regular")])?.ready() else { assert false }
+        let .Some(ink) = prev.get_view("ink") else { assert false }
+        assert bdtcg.json_eq(ink.value, bdtcg.json_i64(9))
+    }
+}
+
+test "resolve and normalize report the same selection errors" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = isel_composed()?
+        let e1a = try { let _ = rt.resolve([("theme", "green"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, context, allowed, message } => modifier == "theme" && context == "green" && allowed == ["light", "dark"] && message == "selected modifier context is unknown",
+            unexpected => fail unexpected,
+        }
+        let e1b = try { let _ = rt.normalize_selection([("theme", "green"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, context, allowed, message } => modifier == "theme" && context == "green" && allowed == ["light", "dark"] && message == "selected modifier context is unknown",
+            unexpected => fail unexpected,
+        }
+        let e2a = try { let _ = rt.resolve([("theme", "dark"), ("theme", "light"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, message, .. } => modifier == "theme" && message == "modifier is selected twice",
+            unexpected => fail unexpected,
+        }
+        let e2b = try { let _ = rt.normalize_selection([("theme", "dark"), ("THEME", "light"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, message, .. } => modifier == "theme" && message == "modifier is selected twice",
+            unexpected => fail unexpected,
+        }
+        let e3 = try { let _ = rt.normalize_selection([("theme", "dark")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, allowed, .. } => modifier == "density" && allowed == ["regular", "compact"],
+            unexpected => fail unexpected,
+        }
+        let e4 = try { let _ = rt.resolve([("zoom", "in"), ("density", "compact")])?; false } catch {
+            bdtcg.DtcgError.UnknownModifier { modifier, known } => modifier == "zoom" && known == ["theme", "density"],
+            unexpected => fail unexpected,
+        }
+        assert e1a && e1b && e2a && e2b && e3 && e4
+    }
+}

@@ -1,0 +1,90 @@
+namespace bdtcg.tests
+
+priv const LC_ROOT: str = r##"{"version":"2025.10","resolutionOrder":[{"$ref":"#/sets/base"},{"$ref":"#/modifiers/theme"}],"sets":{"base":{"sources":[{"$ref":"tokens/base.json"}]}},"modifiers":{"theme":{"default":"light","contexts":{"light":[{"$ref":"tokens/light.json"}],"dark":[{"$ref":"tokens/dark.json"}]}}}}"##
+
+priv fn lc_req_ids<T>(res: bdtcg.Resolution<T>) -> Vec<str> {
+    match res {
+        .Missing(reqs) => {
+            let out: Vec<str> = []
+            for r in reqs { out.push(r.resource_id.as_str()) }
+            out
+        }
+        .Ready(_) => assert false,
+    }
+}
+
+test "lazy resolution returns stable active missing frontier then converges" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("workspace/root.json", LC_ROOT)?
+        let .Some(reqs) = rt.resolve([("theme", "dark")])?.missing_cloned() else { assert false }
+        let ids: Vec<str> = []
+        for r in reqs {
+            ids.push(r.resource_id.as_str())
+            assert r.original_reference.starts_with("tokens/")
+        }
+        assert ids == ["workspace/tokens/base.json", "workspace/tokens/dark.json"]
+
+        rt.provide_requested_json(reqs[0], r#"{"color":{"$type":"fontFamily","$value":"red"}}"#)?
+        assert rt.resolve([("theme", "dark")])?.is_missing()
+        rt.provide_requested_json(reqs[1], r#"{"color":{"$type":"fontFamily","$value":"blue"}}"#)?
+        assert rt.resolve([("theme", "dark")])?.is_ready()
+    }
+}
+
+test "lazy catalog batch mutation is atomic and advances one revision" {
+    let rt = bdtcg.DtcgRuntime.from_json("root.json", "{}")?
+    let rev0 = rt.catalog_revision()
+    let failed = try {
+        rt.provide_json_batch([("one.json", "{}"), ("two.json", "not json")])?
+        false
+    } catch {
+        err => !err.to_str().is_empty(),
+    }
+    assert failed
+    assert rt.catalog_revision() == rev0
+    assert !rt.contains_document("one.json")?
+
+    rt.provide_json_batch([("one.json", "{}"), ("two.json", "{}")])?
+    assert rt.catalog_revision() == rev0 + 1
+    rt.replace_json("one.json", "{}")?
+    assert rt.catalog_revision() == rev0 + 2
+    rt.remove_document("two.json")?
+    assert rt.catalog_revision() == rev0 + 3
+}
+
+test "lazy resolution excludes inactive contexts unless complete validation requested" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("workspace/root.json", LC_ROOT)?
+        assert lc_req_ids(rt.resolve([])?) == ["workspace/tokens/base.json", "workspace/tokens/light.json"]
+        assert lc_req_ids(rt.validate_complete()?) == [
+            "workspace/tokens/base.json",
+            "workspace/tokens/dark.json",
+            "workspace/tokens/light.json",
+        ]
+    }
+}
+
+test "lazy catalog multi level cycles and limits terminate deterministically" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let root = r##"{"version":"2025.10","resolutionOrder":[{"$ref":"#/sets/root"}],"sets":{"root":{"sources":[{"$ref":"nested.json"}]}}}"##
+        let nested = r##"{"version":"2025.10","resolutionOrder":[{"$ref":"#/sets/leaf"}],"sets":{"leaf":{"sources":[{"$ref":"leaf.json"}]}}}"##
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", root)?
+        let .Some(r1) = rt.resolve([])?.missing_cloned() else { assert false }
+        rt.provide_requested_json(r1[0], nested)?
+        let .Some(r2) = rt.resolve([])?.missing_cloned() else { assert false }
+        assert r2[0].resource_id.as_str() == "leaf.json"
+
+        let cyc = bdtcg.DtcgRuntime.from_json("root.json", root)?
+        cyc.provide_json("nested.json", root)?
+        let cyc_fail = try { let _ = cyc.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+        assert cyc_fail
+
+        let lim = bdtcg.DtcgRuntime.with_limits(
+            bdtcg.RuntimeLimits.default().with_max_documents(4).with_max_reference_depth(0).with_max_alias_depth(4),
+        )
+        lim.provide_json("root.json", root)?
+        lim.set_root("root.json")?
+        let lim_fail = try { let _ = lim.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+        assert lim_fail
+    }
+}

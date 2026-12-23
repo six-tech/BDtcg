@@ -1,0 +1,49 @@
+namespace bdtcg.tests
+
+// Corpus test verifying all 93/93 positive DTCG 2025.10 format fixtures convert
+// into matching `TypedValue` variants (handoff item #6 from core-foundation).
+
+test "every type of every positive corpus fixture converts (93/93)" {
+    provide { std.sys.SystemFs, bdtcg.ExprHook.Disabled } {
+        let root = std.path.join(find_dtcg_suite_root()?, "format")
+        let manifest = jparse(read_to_string(std.path.join(root, "manifest.json"))?)?
+        let .Some(tests_v) = manifest.get_view("tests") else { assert false }
+        let .List { items: tests } = tests_v else { assert false }
+        let types: Set<str> = Set.new()
+        let fixture_count: u64 = 0
+        for i in 0u64..std.buf.len<std.json.Value>(tests) {
+            let t = std.buf.get<std.json.Value>(tests, i)
+            if (bdtcg.json_get_str(t, "type") ?? "") != "PositiveEvaluationTest" {
+                continue
+            }
+            let input = std.path.join(root, bdtcg.json_get_str(t, "input") ?? "")
+            let rt = bdtcg.DtcgRuntime.from_json("fixture.json", read_to_string(input)?)?
+            let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+            for token in tokens.items_view() {
+                let .Some(token_type) = token.token_type else { assert false }
+                let value = token.typed(bdtcg.ValueExtensions.default())?
+                let matches = match value {
+                    .Color { .. } => token_type == "color",
+                    .Dimension { .. } => token_type == "dimension",
+                    .FontFamily { .. } => token_type == "fontFamily",
+                    .FontWeight { .. } => token_type == "fontWeight",
+                    .Duration { .. } => token_type == "duration",
+                    .CubicBezier { .. } => token_type == "cubicBezier",
+                    .Number { .. } => token_type == "number",
+                    .StrokeStyle { .. } => token_type == "strokeStyle",
+                    .Border { .. } => token_type == "border",
+                    .Transition { .. } => token_type == "transition",
+                    .Shadow { .. } => token_type == "shadow",
+                    .Gradient { .. } => token_type == "gradient",
+                    .Typography { .. } => token_type == "typography",
+                    _ => false,
+                }
+                assert matches
+                let _ = types.insert(token_type.clone())
+            }
+            fixture_count += 1
+        }
+        assert fixture_count == 93
+        assert types.len() == 13
+    }
+}

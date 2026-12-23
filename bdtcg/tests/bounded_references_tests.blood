@@ -1,0 +1,518 @@
+namespace bdtcg.tests
+
+priv fn br_is_limit(err: bdtcg.DtcgError, expected: str) -> bool {
+    match err {
+        .LimitExceeded { kind, .. } => kind == expected,
+        _ => false,
+    }
+}
+
+priv fn br_limited(limits: bdtcg.RuntimeLimits, doc: std.json.Value) -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.with_limits(limits)
+    rt.provide_json("tokens.json", bdtcg.json_encode_value(doc))?
+    rt.set_root("tokens.json")?
+    rt
+}
+
+priv fn br_pointer_chain(length: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(r#"{"$extensions":{"p0":1"#)
+    for index in 1u64..length {
+        let prev = index - 1
+        out.push_str(r#","p"#)
+        out.push_u64(index)
+        out.push_str(r##"":{"$ref":"#/$extensions/p"##)
+        out.push_u64(prev)
+        out.push_str(r#""}"#)
+    }
+    let last = length - 1
+    out.push_str(r##"},"answer":{"$type":"number","$value":{"$ref":"#/$extensions/p"##)
+    out.push_u64(last)
+    out.push_str(r#""}}}"#)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn br_mixed_chain(hops: u64, reverse: bool) -> std.json.Value {
+    let entries: Vec<(str, std.json.Value)> = []
+    entries.push(("t0", jparse(r#"{"$type":"number","$value":0}"#) ?? bdtcg.json_null()))
+    let exts = bdtcg.JsonObject.new()
+    for index in 1u64..=hops {
+        let prev = index - 1
+        let val: std.json.Value = if index % 3 == 0 {
+            bdtcg.json_str("{t$prev}")
+        } else if index % 3 == 1 {
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/t$prev/$$value"))
+            r.into_value()
+        } else {
+            exts.insert("to$index", bdtcg.json_str("{t$prev}"))
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/$$extensions/to$index"))
+            r.into_value()
+        }
+        let tok = bdtcg.JsonObject.with_capacity(2)
+        tok.insert(r"$type", bdtcg.json_str("number"))
+        tok.insert(r"$value", move val)
+        entries.push(("t$index", tok.into_value()))
+    }
+    let doc = bdtcg.JsonObject.new()
+    if reverse {
+        let n = entries.len()
+        for i in 0u64..n {
+            let pair = entries[n - 1 - i]
+            doc.insert(pair.0.clone(), pair.1.clone())
+        }
+    } else {
+        for pair in entries {
+            doc.insert(pair.0.clone(), pair.1.clone())
+        }
+    }
+    doc.insert(r"$extensions", exts.into_value())
+    doc.into_value()
+}
+
+priv fn br_chain_hops(links: u64) -> u64 {
+    let total: u64 = 0
+    for i in 1u64..=links {
+        if i % 3 == 2 {
+            total += 2
+        } else {
+            total += 1
+        }
+    }
+    total
+}
+
+priv fn br_nested_pointer_chain(hops: u64, levels: u64) -> std.json.Value {
+    let exts = bdtcg.JsonObject.new()
+    for index in 0u64..hops {
+        let v: std.json.Value = if index == 0 {
+            bdtcg.json_i64(1)
+        } else {
+            let prev = index - 1
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/$$extensions/n$prev"))
+            r.into_value()
+        }
+        for _ in 0u64..levels {
+            v = bdtcg.json_list_from_vec([move v])
+        }
+        exts.insert("n$index", move v)
+    }
+    let last = hops - 1
+    let deep_ref = bdtcg.JsonObject.with_capacity(1)
+    deep_ref.insert(r"$ref", bdtcg.json_str("#/$$extensions/n$last"))
+    let deep_tok = bdtcg.JsonObject.with_capacity(2)
+    deep_tok.insert(r"$type", bdtcg.json_str("number"))
+    deep_tok.insert(r"$value", deep_ref.into_value())
+    let doc = bdtcg.JsonObject.with_capacity(2)
+    doc.insert(r"$extensions", exts.into_value())
+    doc.insert("deep", deep_tok.into_value())
+    doc.into_value()
+}
+
+test "deep document pointer hops hit alias depth limit without overflowing" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = br_pointer_chain(2_000)
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?
+        let hit = try { let _ = rt.resolve([])?; false } catch { e => br_is_limit(e, "alias depth") }
+        assert hit
+    }
+}
+
+test "dependency collection counts document pointer hops" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = br_pointer_chain(2_000)
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"answer":{"$type":"number","$value":1}}"#)?
+        let hit = try {
+            let _ = rt.replace_json_and_resolve_affected("tokens.json", raw, [], ["answer"])?
+            false
+        } catch {
+            e => br_is_limit(e, "alias depth"),
+        }
+        assert hit
+    }
+}
+
+test "deep alias hops hit alias depth limit without overflowing" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{")
+        let n: u64 = 2_000
+        for i in 0u64..(n - 1) {
+            let idx = n - 1 - i
+            let prev = idx - 1
+            if i > 0 { out.push_byte(',') }
+            out.push_str(r#""t"#)
+            out.push_u64(idx)
+            out.push_str(r#"":{"$type":"number","$value":"{t"#)
+            out.push_u64(prev)
+            out.push_str(r#"}"}"#)
+        }
+        out.push_str(r#","t0":{"$type":"number","$value":0}}"#)
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", std.text.from_utf8_lossy(out.view_of()))?
+        let hit = try { let _ = rt.resolve([])?; false } catch { e => br_is_limit(e, "alias depth") }
+        assert hit
+    }
+}
+
+test "duplicated pointer fan out is stopped by the value node limit" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let exts = bdtcg.JsonObject.new()
+        exts.insert("l0", bdtcg.json_i64(1))
+        for level in 1u64..40 {
+            let prev = level - 1
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/$$extensions/l$prev"))
+            let rv = r.into_value()
+            exts.insert("l$level", bdtcg.json_list_from_vec([rv.clone(), rv]))
+        }
+        let tref = bdtcg.JsonObject.with_capacity(1)
+        tref.insert(r"$ref", bdtcg.json_str("#/$$extensions/l39"))
+        let ttok = bdtcg.JsonObject.with_capacity(2)
+        ttok.insert(r"$type", bdtcg.json_str("number"))
+        ttok.insert(r"$value", tref.into_value())
+        let doc = bdtcg.JsonObject.with_capacity(2)
+        doc.insert(r"$extensions", exts.into_value())
+        doc.insert("t", ttok.into_value())
+        let encoded = bdtcg.json_encode_value(doc.into_value())
+        assert encoded.len() < 3_000
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", encoded)?
+        let hit = try { let _ = rt.resolve([])?; false } catch { e => br_is_limit(e, "value nodes") }
+        assert hit
+
+        let pair_doc = jparse(r#"{"a":{"$type":"cubicBezier","$value":[0,0,1,1]},"b":{"$type":"cubicBezier","$value":"{a}"}}"#)?
+        let small = br_limited(bdtcg.RuntimeLimits.default().with_max_value_nodes(3), pair_doc)?
+        let hit_small = try { let _ = small.resolve([])?; false } catch { e => br_is_limit(e, "value nodes") }
+        assert hit_small
+        let enough = br_limited(bdtcg.RuntimeLimits.default().with_max_value_nodes(5), pair_doc)?
+        assert enough.resolve([])?.is_ready()
+    }
+}
+
+test "equal pointer text in different sources is not a cycle in either order" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let first = jparse(r##"{"$extensions":{"x":"{c}"},"c":{"$type":"number","$value":5},"a":{"$type":"number","$value":{"$ref":"#/$extensions/x"}}}"##)?
+        let second = jparse(r##"{"$extensions":{"x":2},"b":{"$type":"number","$value":{"$ref":"#/$extensions/x"}}}"##)?
+        let orders: [(std.json.Value, std.json.Value, i64); 2] = [
+            (first.clone(), second.clone(), 2),
+            (second, first, 5),
+        ]
+        for pair in orders {
+            let step = bdtcg.JsonObject.new()
+            step.insert("type", bdtcg.json_str("set"))
+            step.insert("name", bdtcg.json_str("all"))
+            step.insert("sources", bdtcg.json_list_from_vec([pair.0.clone(), pair.1.clone()]))
+            let doc = bdtcg.JsonObject.new()
+            doc.insert("version", bdtcg.json_str("2025.10"))
+            doc.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc.into_value()))?
+            let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+            let .Some(ta) = tokens.get_view("a") else { assert false }
+            let .Some(tb) = tokens.get_view("b") else { assert false }
+            assert bdtcg.json_eq(ta.value, bdtcg.json_i64(pair.2))
+            assert bdtcg.json_eq(tb.value, bdtcg.json_i64(pair.2))
+        }
+    }
+}
+
+test "a sibling override may point at its own target" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r##"{"$extensions":{"size":{"value":4,"unit":"px"}},"nested":{"$type":"dimension","$value":{"$ref":"#/$extensions/size","unit":{"$ref":"#/$extensions/size"}}}}"##,
+        )?
+        let ok = try { let _ = rt.resolve([])?; false } catch {
+            bdtcg.DtcgError.TokenType { path, .. } => path == "nested",
+            unexpected => fail unexpected,
+        }
+        assert ok
+
+        let rt2 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r##"{"$extensions":{"size":{"value":4,"unit":"px"},"unit":"rem"},"token":{"$type":"dimension","$value":{"$ref":"#/$extensions/size","unit":{"$ref":"#/$extensions/unit"}}}}"##,
+        )?
+        let .Some(tokens) = rt2.resolve([])?.ready() else { assert false }
+        let .Some(tok) = tokens.get_view("token") else { assert false }
+        assert bdtcg.json_eq(tok.value, jparse(r#"{"value":4,"unit":"rem"}"#)?)
+    }
+}
+
+test "alias depth zero resolves literals and rejects the first alias" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let lit = br_limited(
+            bdtcg.RuntimeLimits.default().with_max_alias_depth(0),
+            jparse(r#"{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":2}}"#)?,
+        )?
+        let .Some(tokens) = lit.resolve([])?.ready() else { assert false }
+        assert tokens.len() == 2
+
+        let al = br_limited(
+            bdtcg.RuntimeLimits.default().with_max_alias_depth(0),
+            jparse(r#"{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":"{a}"}}"#)?,
+        )?
+        let hit = try { let _ = al.resolve([])?; false } catch { e => br_is_limit(e, "alias depth") }
+        assert hit
+    }
+}
+
+test "alias depth counts every reference hop in any authored order" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let link_counts: [u64; 5] = [1, 2, 3, 5, 8]
+        for links in link_counts {
+            let hops = br_chain_hops(links)
+            let rev_opts: [bool; 2] = [false, true]
+            for rev in rev_opts {
+                let doc = br_mixed_chain(links, rev)
+                let within = br_limited(bdtcg.RuntimeLimits.default().with_max_alias_depth(hops), doc)?
+                assert within.resolve([])?.is_ready()
+                let beyond = br_limited(bdtcg.RuntimeLimits.default().with_max_alias_depth(hops - 1), doc)?
+                let hit = try { let _ = beyond.resolve([])?; false } catch { e => br_is_limit(e, "alias depth") }
+                assert hit
+            }
+        }
+    }
+}
+
+priv fn br_plain_chain(count: u64, rev: bool) -> std.json.Value {
+    let entries: Vec<(str, std.json.Value)> = []
+    entries.push(("t0", jparse(r#"{"$type":"number","$value":0}"#) ?? bdtcg.json_null()))
+    for i in 1u64..=count {
+        let prev = i - 1
+        let tok = bdtcg.JsonObject.with_capacity(2)
+        tok.insert(r"$type", bdtcg.json_str("number"))
+        tok.insert(r"$value", bdtcg.json_str("{t$prev}"))
+        entries.push(("t$i", tok.into_value()))
+    }
+    let d = bdtcg.JsonObject.new()
+    if rev {
+        let n = entries.len()
+        for k in 0u64..n {
+            d.insert(entries[n - 1 - k].0.clone(), entries[n - 1 - k].1.clone())
+        }
+    } else {
+        for pair in entries {
+            d.insert(pair.0.clone(), pair.1.clone())
+        }
+    }
+    d.into_value()
+}
+
+test "plain alias chains of n hops resolve and n plus one fail" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let limits: [u64; 3] = [1, 4, 64]
+        for lim in limits {
+            let rev_opts: [bool; 2] = [false, true]
+            for rev in rev_opts {
+                let ok_rt = br_limited(bdtcg.RuntimeLimits.default().with_max_alias_depth(lim), br_plain_chain(lim, rev))?
+                assert ok_rt.resolve([])?.is_ready()
+                let bad_rt = br_limited(bdtcg.RuntimeLimits.default().with_max_alias_depth(lim), br_plain_chain(lim + 1, rev))?
+                let hit = try { let _ = bad_rt.resolve([])?; false } catch { e => br_is_limit(e, "alias depth") }
+                assert hit
+            }
+        }
+    }
+}
+
+test "array indexes follow RFC 6901 in token and document pointers" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let good: [(str, std.json.Value); 4] = [
+            ("#/source/$$value/0", bdtcg.json_f64(0.1)),
+            ("#/source/$$value/1", bdtcg.json_f64(0.2)),
+            ("#/$$extensions/list/0", bdtcg.json_i64(10)),
+            ("#/$$extensions/list/1", bdtcg.json_i64(20)),
+        ]
+        for pair in good {
+            let obj = jparse(r#"{"$extensions":{"list":[10,20]},"source":{"$type":"cubicBezier","$value":[0.1,0.2,0.3,0.4]}}"#)?
+            let t_ref = bdtcg.JsonObject.with_capacity(1)
+            t_ref.insert(r"$ref", bdtcg.json_str(pair.0.clone()))
+            let target = bdtcg.JsonObject.with_capacity(2)
+            target.insert(r"$type", bdtcg.json_str("number"))
+            target.insert(r"$value", t_ref.into_value())
+            bdtcg.json_set(mut obj, "target", target.into_value())
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(obj))?
+            let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+            let .Some(tok) = tokens.get_view("target") else { assert false }
+            assert bdtcg.json_eq(tok.value, pair.1)
+        }
+        let bad_indexes: [str; 7] = ["+1", "01", "-1", "4", "1.0", " 1", ""]
+        let prefixes: [str; 2] = ["#/source/$$value/", "#/$$extensions/list/"]
+        for idx in bad_indexes {
+            for pfx in prefixes {
+                let ptr = "$pfx$idx"
+                let obj = jparse(r#"{"$extensions":{"list":[10,20]},"source":{"$type":"cubicBezier","$value":[0.1,0.2,0.3,0.4]}}"#)?
+                let t_ref = bdtcg.JsonObject.with_capacity(1)
+                t_ref.insert(r"$ref", bdtcg.json_str(ptr.clone()))
+                let target = bdtcg.JsonObject.with_capacity(2)
+                target.insert(r"$type", bdtcg.json_str("number"))
+                target.insert(r"$value", t_ref.into_value())
+                bdtcg.json_set(mut obj, "target", target.into_value())
+                let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(obj))?
+                let ok = try { let _ = rt.resolve([])?; false } catch {
+                    bdtcg.DtcgError.InvalidPointer { pointer } => pointer == ptr,
+                    unexpected => fail unexpected,
+                }
+                assert ok
+            }
+        }
+    }
+}
+
+test "percent encoded pointers and fragments are decoded" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r##"{"$extensions":{"brand colors":7,"a/b":8,"c~d":9},"spaced":{"$type":"number","$value":{"$ref":"#/$extensions/brand%20colors"}},"slash":{"$type":"number","$value":{"$ref":"#/$extensions/a~1b"}},"tilde":{"$type":"number","$value":{"$ref":"#/$extensions/c%7E0d"}}}"##,
+        )?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(s1) = tokens.get_view("spaced") else { assert false }
+        let .Some(s2) = tokens.get_view("slash") else { assert false }
+        let .Some(s3) = tokens.get_view("tilde") else { assert false }
+        assert bdtcg.json_eq(s1.value, bdtcg.json_i64(7))
+        assert bdtcg.json_eq(s2.value, bdtcg.json_i64(8))
+        assert bdtcg.json_eq(s3.value, bdtcg.json_i64(9))
+
+        let layered = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"lib","sources":[{"$ref":"lib.json#/brand%20colors"}]}]}"#,
+        )?
+        layered.provide_json("lib.json", r#"{"brand colors":{"primary":{"$type":"number","$value":3}}}"#)?
+        let .Some(lt) = layered.resolve([])?.ready() else { assert false }
+        let .Some(p) = lt.get_view("primary") else { assert false }
+        assert bdtcg.json_eq(p.value, bdtcg.json_i64(3))
+        let .Some(refs) = layered.source_references()?.ready() else { assert false }
+        assert refs[0].reference().fragment() == .Some("/brand%20colors")
+
+        let bad_ptrs: [str; 4] = ["#/$$extensions/%2", "#/$$extensions/%zz", "#/$$extensions/%FF", "#/a~2"]
+        for bp in bad_ptrs {
+            let obj = jparse(r#"{"$extensions":{"x":1}}"#)?
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str(bp.clone()))
+            let t = bdtcg.JsonObject.with_capacity(2)
+            t.insert(r"$type", bdtcg.json_str("number"))
+            t.insert(r"$value", r.into_value())
+            bdtcg.json_set(mut obj, "t", t.into_value())
+            let bad_rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(obj))?
+            let ok = try { let _ = bad_rt.resolve([])?; false } catch {
+                bdtcg.DtcgError.InvalidPointer { .. } => true,
+                unexpected => fail unexpected,
+            }
+            assert ok
+        }
+    }
+}
+
+test "malformed corpus pointers stay rejected" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let bad_ptrs: [str; 6] = [
+            "#/colors//primary/$$value",
+            "#/colors.primary.$$value",
+            "/colors/primary/$$value",
+            "#/colors/color/$$value/components/-1",
+            "#/colors/color/$$value/components/99",
+            "#/colors/color/$$value/components/first",
+        ]
+        for bp in bad_ptrs {
+            let obj = jparse(r#"{"colors":{"primary":{"$type":"number","$value":1},"color":{"$type":"color","$value":{"colorSpace":"srgb","components":[1,0,0]}}}}"#)?
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str(bp.clone()))
+            let t = bdtcg.JsonObject.with_capacity(2)
+            t.insert(r"$type", bdtcg.json_str("number"))
+            t.insert(r"$value", r.into_value())
+            bdtcg.json_set(mut obj, "t", t.into_value())
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(obj))?
+            let failed = try { let _ = rt.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+            assert failed
+        }
+    }
+}
+
+test "nesting that adds up across references hits value depth" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = br_nested_pointer_chain(20, 120)
+        let encoded = bdtcg.json_encode_value(doc)
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", encoded)?
+        let h1 = try { let _ = rt.resolve([])?; false } catch { e => br_is_limit(e, "value depth") }
+        assert h1
+
+        let rt2 = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"deep":{"$type":"number","$value":1}}"#)?
+        let h2 = try { let _ = rt2.replace_json_and_resolve_affected("tokens.json", encoded, [], ["deep"])?; false } catch { e => br_is_limit(e, "value depth") }
+        assert h2
+
+        let aliases = bdtcg.JsonObject.new()
+        for rev_i in 0u64..3 {
+            let idx = 2 - rev_i
+            let v: std.json.Value = if idx == 0 { bdtcg.json_i64(1) } else { let prev = idx - 1; bdtcg.json_str("{t$prev}") }
+            for _ in 0u64..60 {
+                v = bdtcg.json_list_from_vec([move v])
+            }
+            let tok = bdtcg.JsonObject.with_capacity(1)
+            tok.insert(r"$value", move v)
+            aliases.insert("t$idx", tok.into_value())
+        }
+        let rt3 = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(aliases.into_value()))?
+        let h3 = try { let _ = rt3.resolve([])?; false } catch { e => br_is_limit(e, "value depth") }
+        assert h3
+    }
+}
+
+test "nesting within value depth is resolved" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = br_nested_pointer_chain(2, 40)
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc))?
+        let ok = try { let _ = rt.resolve([])?; false } catch {
+            bdtcg.DtcgError.TokenType { path, .. } => path == "deep",
+            unexpected => fail unexpected,
+        }
+        assert ok
+    }
+}
+
+test "percent encoded references into resolutionOrder or modifiers stay forbidden" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, bool); 4] = [
+            ("#/%72esolutionOrder/0", false),
+            ("#/resolution%4Frder/0", false),
+            ("#/%6Dodifiers/m", true),
+            ("#/modifiers/m", true),
+        ]
+        for pair in cases {
+            let ref_obj = bdtcg.JsonObject.with_capacity(1)
+            ref_obj.insert(r"$ref", bdtcg.json_str(pair.0.clone()))
+            let base = bdtcg.JsonObject.with_capacity(1)
+            base.insert("sources", bdtcg.json_list_from_vec([ref_obj.into_value()]))
+            let sets = bdtcg.JsonObject.with_capacity(1)
+            sets.insert("base", base.into_value())
+            let step = bdtcg.JsonObject.with_capacity(1)
+            step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+            let doc = bdtcg.JsonObject.new()
+            doc.insert("version", bdtcg.json_str("2025.10"))
+            doc.insert("sets", sets.into_value())
+            doc.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+            if pair.1 {
+                doc.insert("modifiers", jparse(r#"{"m":{"contexts":{"a":[],"b":[]},"default":"a"}}"#)?)
+            }
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc.into_value()))?
+            let h1 = try { let _ = rt.resolve([])?; false } catch {
+                bdtcg.DtcgError.InvalidDocument { message, .. } => message.contains("forbidden source reference"),
+                unexpected => fail unexpected,
+            }
+            let h2 = try { let _ = rt.validate_complete()?; false } catch {
+                bdtcg.DtcgError.InvalidDocument { message, .. } => message.contains("forbidden source reference"),
+                unexpected => fail unexpected,
+            }
+            assert h1 && h2
+        }
+    }
+}
+
+test "token pointer copies are charged before they are made" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = jparse(r##"{"a":{"$type":"cubicBezier","$value":[0,0,1,1]},"b":{"$type":"cubicBezier","$value":{"$ref":"#/a/$value"}}}"##)?
+        let below = br_limited(bdtcg.RuntimeLimits.default().with_max_value_nodes(4), doc)?
+        let hit = try { let _ = below.resolve([])?; false } catch { e => br_is_limit(e, "value nodes") }
+        assert hit
+        let exact = br_limited(bdtcg.RuntimeLimits.default().with_max_value_nodes(5), doc)?
+        assert exact.resolve([])?.is_ready()
+    }
+}

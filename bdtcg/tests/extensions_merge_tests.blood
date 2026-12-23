@@ -1,0 +1,84 @@
+namespace bdtcg.tests
+
+priv fn em_resolve(sources: [std.json.Value]) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let list: Vec<std.json.Value> = []
+    for s in sources { list.push(s.clone()) }
+    let base = bdtcg.JsonObject.with_capacity(1)
+    base.insert("sources", bdtcg.json_list_from_vec(move list))
+    let sets = bdtcg.JsonObject.with_capacity(1)
+    sets.insert("base", base.into_value())
+    let step = bdtcg.JsonObject.with_capacity(1)
+    step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+    let doc = bdtcg.JsonObject.new()
+    doc.insert("version", bdtcg.json_str("2025.10"))
+    doc.insert("sets", sets.into_value())
+    doc.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+    let .Some(tokens) = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(doc.into_value()))?.resolve([])?.ready() else { assert false }
+    tokens
+}
+
+test "group and root extensions merge member by member" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = em_resolve([
+            jparse(r#"{"$extensions":{"vendor":{"a":1,"b":1,"deep":{"x":1}}},"g":{"$extensions":{"v":{"a":1,"b":1}},"t":{"$type":"number","$value":1}}}"#)?,
+            jparse(r#"{"$extensions":{"vendor":{"b":2,"deep":{"y":2}}},"g":{"$extensions":{"v":{"b":2},"w":true}}}"#)?,
+        ])?
+        let .Some(g) = tokens.group_view("g") else { assert false }
+        let .Some(r) = tokens.group_view("") else { assert false }
+        assert bdtcg.json_eq(g.extensions, jparse(r#"{"v":{"a":1,"b":2},"w":true}"#)?)
+        assert bdtcg.json_eq(r.extensions, jparse(r#"{"vendor":{"a":1,"b":2,"deep":{"x":1,"y":2}}}"#)?)
+    }
+}
+
+test "a later non object replaces the earlier extension value" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = em_resolve([
+            jparse(r#"{"g":{"$extensions":{"vendor":{"a":1},"list":[1,2],"flag":{"on":true}},"t":{"$type":"number","$value":1}}}"#)?,
+            jparse(r#"{"g":{"$extensions":{"vendor":5,"list":[3],"flag":null}}}"#)?,
+            jparse(r#"{"g":{"$extensions":{"vendor":{"c":1}}}}"#)?,
+        ])?
+        let .Some(g) = tokens.group_view("g") else { assert false }
+        assert bdtcg.json_eq(g.extensions, jparse(r#"{"vendor":{"c":1},"list":[3],"flag":null}"#)?)
+    }
+}
+
+test "a pointer into an earlier source survives a later source" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = em_resolve([
+            jparse(r#"{"$extensions":{"org.example":{"unit":8}},"g":{"$extensions":{"org.example":{"columns":12}}}}"#)?,
+            jparse(r#"{"$extensions":{"org.example":{"gutter":4}},"g":{"$extensions":{"org.example":{"rows":3}}}}"#)?,
+            jparse(r##"{"unit":{"$type":"number","$ref":"#/$extensions/org.example/unit"},"gutter":{"$type":"number","$ref":"#/$extensions/org.example/gutter"},"g":{"columns":{"$type":"number","$ref":"#/g/$extensions/org.example/columns"}}}"##)?,
+        ])?
+        let .Some(u) = tokens.get_view("unit") else { assert false }
+        let .Some(g) = tokens.get_view("gutter") else { assert false }
+        let .Some(c) = tokens.get_view("g.columns") else { assert false }
+        assert bdtcg.json_eq(u.value, bdtcg.json_i64(8))
+        assert bdtcg.json_eq(g.value, bdtcg.json_i64(4))
+        assert bdtcg.json_eq(c.value, bdtcg.json_i64(12))
+    }
+}
+
+test "token extensions are replaced with the token" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = em_resolve([
+            jparse(r#"{"g":{"kept":{"$type":"number","$value":1,"$extensions":{"v":{"a":1}}},"dropped":{"$type":"number","$value":1,"$extensions":{"v":{"a":1}}}}}"#)?,
+            jparse(r#"{"g":{"kept":{"$type":"number","$value":2,"$extensions":{"v":{"b":2}}},"dropped":{"$type":"number","$value":2}}}"#)?,
+        ])?
+        let .Some(k) = tokens.get_view("g.kept") else { assert false }
+        let .Some(d) = tokens.get_view("g.dropped") else { assert false }
+        assert bdtcg.json_eq(k.extensions, jparse(r#"{"v":{"b":2}}"#)?)
+        assert d.extensions.is_null()
+    }
+}
+
+test "extends merges extensions the same way" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = em_resolve([
+            jparse(r#"{"base":{"$extensions":{"v":{"a":1,"b":1},"keep":1},"t":{"$type":"number","$value":1}},"derived":{"$extends":"{base}","$extensions":{"v":{"b":2},"keep":[1]}}}"#)?,
+        ])?
+        let .Some(d) = tokens.group_view("derived") else { assert false }
+        let .Some(b) = tokens.group_view("base") else { assert false }
+        assert bdtcg.json_eq(d.extensions, jparse(r#"{"v":{"a":1,"b":2},"keep":[1]}"#)?)
+        assert bdtcg.json_eq(b.extensions, jparse(r#"{"v":{"a":1,"b":1},"keep":1}"#)?)
+    }
+}

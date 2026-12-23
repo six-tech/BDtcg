@@ -1,0 +1,196 @@
+namespace bdtcg
+
+// Structure check across selections: every selection is resolved, and every
+// path that some resolved selection lacks or types differently is reported.
+
+/// A path whose presence or type differs across resolved selections.
+@derive(std.Eq, std.Show)
+pub struct StructureDifference {
+    pub path: str
+    pub types: Vec<Option<TokenType>>
+}
+
+/// Indexes of selections that lack a token at this path.
+pub fn StructureDifference.missing_in(me: StructureDifference) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..me.types.len() {
+        if me.types[i].is_none() {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// Distinct token types seen at this path in first-appearance order.
+pub fn StructureDifference.distinct_types(me: StructureDifference) -> Vec<TokenType> {
+    let distinct: Vec<TokenType> = []
+    for t_opt in me.types {
+        match t_opt {
+            .Some(tt) => {
+                if !distinct.contains(tt) {
+                    distinct.push(tt)
+                }
+            }
+            .None => {}
+        }
+    }
+    distinct
+}
+
+/// A selection that failed to resolve during `check_structure`.
+@derive(std.Eq, std.Show)
+pub struct SelectionFailure {
+    pub selection: Vec<(str, str)>
+    pub error: DtcgError
+}
+
+/// Outcome of `DtcgRuntime.check_structure`.
+@derive(std.Eq, std.Show)
+pub struct StructureReport {
+    pub selections: Vec<Vec<(str, str)>>
+    pub differences: Vec<StructureDifference>
+    pub failures: Vec<SelectionFailure>
+}
+
+pub fn StructureReport.default() -> StructureReport {
+    StructureReport {
+        selections: [],
+        differences: [],
+        failures: [],
+    }
+}
+
+/// Whether every selection resolved to identical paths with identical types.
+pub fn StructureReport.is_consistent(me: StructureReport) -> bool {
+    me.differences.is_empty() && me.failures.is_empty()
+}
+
+priv enum SeenType {
+    Run { token_type: TokenType, first: u64, count: u64 }
+    Each { types: Vec<Option<TokenType>> }
+}
+
+priv fn seen_into_each(move seen: SeenType, len: u64) -> Vec<Option<TokenType>> {
+    match move seen {
+        .Run { token_type, first, count } => {
+            let types: Vec<Option<TokenType>> = Vec.with_capacity<Option<TokenType>>(len)
+            for i in 0u64..len {
+                if i >= first && i < first + count {
+                    types.push(.Some(token_type))
+                } else {
+                    types.push(.None)
+                }
+            }
+            types
+        }
+        .Each { types } => {
+            let out = types
+            if len > out.len() {
+                let extra = len - out.len()
+                out.reserve(extra)
+                for _ in 0u64..extra {
+                    out.push(.None)
+                }
+            }
+            out
+        }
+    }
+}
+
+priv fn seen_record(move seen: SeenType, index: u64, token_type: TokenType) -> SeenType {
+    match seen {
+        .Run { token_type: run_type, first, count } if run_type == token_type && first + count == index => {
+            .Run { token_type: run_type, first, count: count + 1 }
+        }
+        other => {
+            let types = seen_into_each(move other, index)
+            types.push(.Some(token_type))
+            .Each { types: move types }
+        }
+    }
+}
+
+/// Resolves every selection in `selections` and reports presence/type drift.
+pub fn check_structure_impl(
+    runtime: DtcgRuntime,
+    selections: [Vec<(str, str)>],
+) -> Resolution<StructureReport> needs { ExprHook } fails { DtcgError } {
+    let limit = runtime.limits().max_selections
+    if selections.len() > limit {
+        fail .LimitExceeded {
+            kind: "selections",
+            limit,
+        }
+    }
+    let report = StructureReport.default()
+    let missing: Map<ResourceId, DocumentRequest> = Map.new()
+    let seen: Map<str, SeenType> = Map.new()
+    for sel in selections {
+        let sel_copy: Vec<(str, str)> = selection_refs(sel)
+        let resolved_res = try {
+            Option.Some(runtime.resolve(sel_copy)?)
+        } catch {
+            err => {
+                report.failures.push(SelectionFailure {
+                    selection: sel_copy.clone(),
+                    error: err,
+                })
+                .None
+            }
+        }
+        let .Some(res) = resolved_res else {
+            continue
+        }
+        let tokens = match move res {
+            .Ready(t) => t,
+            .Missing(requests) => {
+                for req in requests {
+                    if !missing.contains(req.resource_id) {
+                        missing.insert(req.resource_id.clone(), req.clone())
+                    }
+                }
+                continue
+            }
+        }
+        let index = report.selections.len()
+        for token in tokens.items_view() {
+            let .Some(tt) = token.dtcg_type() else {
+                continue
+            }
+            match seen.remove(token.path) {
+                .Some(prev) => seen.insert(token.path.clone(), seen_record(move prev, index, tt)),
+                .None => seen.insert(token.path.clone(), .Run { token_type: tt, first: index, count: 1 }),
+            }
+        }
+        report.selections.push(move sel_copy)
+    }
+    if !missing.is_empty() {
+        let reqs: Vec<DocumentRequest> = Vec.with_capacity<DocumentRequest>(missing.len())
+        missing.for_each { _, req => reqs.push(req.clone()) }
+        return .Missing(sort_requests(move reqs))
+    }
+    let resolved_count = report.selections.len()
+    let diff_paths: Vec<str> = []
+    seen.for_each { path, s =>
+        let uniform = match s {
+            .Run { first: 0, count, .. } => count == resolved_count,
+            _ => false,
+        }
+        if !uniform {
+            diff_paths.push(path.clone())
+        }
+    }
+    diff_paths.sort_by { a, b => std.text.cmp(a, b) }
+    for path in diff_paths {
+        match seen.remove(path) {
+            .Some(s) => {
+                report.differences.push(StructureDifference {
+                    path: path.clone(),
+                    types: seen_into_each(move s, resolved_count),
+                })
+            }
+            .None => {}
+        }
+    }
+    .Ready(move report)
+}

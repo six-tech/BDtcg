@@ -1,0 +1,1071 @@
+namespace bdtcg
+
+// Folding terminal sources into one merged token tree and flattening it into
+// dotted token paths (Resolver §6.2-§6.3). Uses iterative `$extends` dependency
+// expansion, iterative flattening, recursive group `$extensions` merging, root
+// `$schema` stripping via `shift_remove`, and explicit monotonic `u64`
+// document IDs (no pointer hashing).
+
+/// Internal marker recording the authored path of a group copied by `$extends`.
+priv const ORIGIN_KEY: str = r"$origin"
+
+/// A flattened token before reference resolution. `doc_id` indexes into
+/// `FlattenedSources.documents` (replacing Rust raw-pointer memo keys).
+@derive(std.Eq)
+pub struct RawToken {
+    pub own_type: Option<str>
+    pub group_type: Option<str>
+    pub authored_value: std.json.Value
+    pub value: std.json.Value
+    pub extensions: std.json.Value
+    pub description: Option<str>
+    pub deprecated: Deprecation
+    pub source: ResourceId
+    pub doc_id: u64
+}
+
+/// A flattened group's own properties after merge and `$extends`.
+@derive(std.Eq)
+pub struct RawGroup {
+    pub token_type: Option<str>
+    pub description: Option<str>
+    pub deprecated: Option<Deprecation>
+    pub extensions: std.json.Value
+}
+
+/// Output of folding and flattening one discovery's terminal sources.
+pub struct FlattenedSources {
+    pub raw: Map<str, RawToken>
+    pub order: Vec<str>
+    pub groups: Map<str, RawGroup>
+    pub documents: Vec<std.json.Value>
+    pub has_extends: bool
+}
+
+priv struct TokenOrigin {
+    pub resource: ResourceId
+    pub sequence: u64
+}
+
+priv struct GroupOrigin {
+    pub resource: ResourceId
+    pub extends_resource: Option<ResourceId>
+    pub extends_sequence: u64
+}
+
+priv struct Merger {
+    pub tokens: Map<str, TokenOrigin>
+    pub groups: Map<str, GroupOrigin>
+    pub sequence: u64
+}
+
+priv fn Merger.new() -> Merger {
+    Merger {
+        tokens: Map.new(),
+        groups: Map.new(),
+        sequence: 0,
+    }
+}
+
+priv fn Merger.next_seq(mut me: Merger) -> u64 {
+    me.sequence += 1
+    me.sequence
+}
+
+priv fn Merger.fold(mut me: Merger, move root: JsonObject, source: SourceOccurrence) -> JsonObject fails { DtcgError } {
+    let stripped = without_root_schema(source)?
+    let val = match stripped {
+        .Some(s) => s,
+        .None => source.value.clone(),
+    }
+    let obj = match JsonObject.from_value(val) {
+        .Some(o) => o,
+        .None => fail invalid_document(source.resource, "token document groups must be objects"),
+    }
+    validate_group(source.resource, "", obj)?
+    if is_token_obj(obj) {
+        fail .Token {
+            resource: source.resource.clone(),
+            path: "",
+            message: "a source root must not be a token",
+        }
+    }
+    me.merge_group(source.resource, move root, obj, "", 0)?
+}
+
+priv fn Merger.merge_group(
+    mut me: Merger,
+    resource: ResourceId,
+    move target: JsonObject,
+    source: JsonObject,
+    path: str,
+    depth: u64,
+) -> JsonObject fails { DtcgError } {
+    if depth > MAX_PATH_DEPTH {
+        fail .LimitExceeded { kind: "path depth", limit: MAX_PATH_DEPTH }
+    }
+    let entry_seq = me.next_seq()
+    if !me.groups.contains(path) {
+        me.groups.insert(path.clone(), GroupOrigin {
+            resource: resource.clone(),
+            extends_resource: .None,
+            extends_sequence: 0,
+        })
+    }
+    if source.contains(r"$extends") {
+        let existing_res = match me.groups.get_view(path) {
+            .Some(g) => g.resource.clone(),
+            .None => resource.clone(),
+        }
+        me.groups.insert(path.clone(), GroupOrigin {
+            resource: existing_res,
+            extends_resource: .Some(resource.clone()),
+            extends_sequence: entry_seq,
+        })
+    }
+    let out = target
+    for i in 0u64..source.keys.len() {
+        let name = source.keys[i]
+        let value = source.values[i]
+        if name == r"$root" {
+            if path.is_empty() {
+                fail invalid_document(resource, "root token is invalid")
+            }
+            let root_path = "$path.$$root"
+            let ok = match value {
+                .Object { .. } => is_token_value(value),
+                _ => false,
+            }
+            if !ok {
+                fail .Token {
+                    resource: resource.clone(),
+                    path: root_path,
+                    message: "`$$root` must be a token",
+                }
+            }
+            out = me.merge_member(resource, move out, name, value, root_path, depth)?
+        } else if name == r"$extensions" {
+            let prev = out.get_cloned(name) ?? .Null
+            let merged = merge_extensions_value(prev, value, 0)
+            out.insert(name.clone(), move merged)
+        } else if name.starts_with("$") {
+            out.insert(name.clone(), value.clone())
+        } else {
+            validate_name(resource, path, name)?
+            let member_path = if path.is_empty() { name.clone() } else { "$path.$name" }
+            out = me.merge_member(resource, move out, name, value, member_path, depth)?
+        }
+    }
+    out
+}
+
+priv fn Merger.merge_member(
+    mut me: Merger,
+    resource: ResourceId,
+    move target: JsonObject,
+    name: str,
+    value: std.json.Value,
+    path: str,
+    depth: u64,
+) -> JsonObject fails { DtcgError } {
+    let obj = match JsonObject.from_value(value) {
+        .Some(o) => o,
+        .None => fail invalid_document(resource, "token document groups must be objects"),
+    }
+    validate_group(resource, path, obj)?
+    let out = target
+    let existing_opt = out.get_cloned(name)
+    if is_token_obj(obj) {
+        validate_token(resource, path, obj)?
+        match existing_opt {
+            .Some(existing) => {
+                if existing.is_object() && !is_token_value(existing) {
+                    let group_res = match me.groups.get_view(path) {
+                        .Some(g) => g.resource.clone(),
+                        .None => resource.clone(),
+                    }
+                    fail collision_error(path, resource, group_res)
+                }
+            }
+            .None => {}
+        }
+        out.insert(name.clone(), obj.into_value())
+        let seq = me.next_seq()
+        me.tokens.insert(path.clone(), TokenOrigin {
+            resource: resource.clone(),
+            sequence: seq,
+        })
+        return out
+    }
+    match existing_opt {
+        .Some(existing) => {
+            if existing.is_object() && is_token_value(existing) {
+                let tok_res = match me.tokens.get_view(path) {
+                    .Some(t) => t.resource.clone(),
+                    .None => resource.clone(),
+                }
+                fail collision_error(path, tok_res, resource)
+            }
+            let child_target = JsonObject.from_value(existing) ?? JsonObject.new()
+            let merged = me.merge_group(resource, move child_target, obj, path, depth + 1)?
+            out.insert(name.clone(), merged.into_value())
+        }
+        .None => {
+            let merged = me.merge_group(resource, JsonObject.new(), obj, path, depth + 1)?
+            out.insert(name.clone(), merged.into_value())
+        }
+    }
+    out
+}
+
+priv fn collision_error(path: str, token_res: ResourceId, group_res: ResourceId) -> DtcgError {
+    .Token {
+        resource: token_res.clone(),
+        path: path.clone(),
+        message: "path is a token in ${token_res.as_str()} and a group in ${group_res.as_str()}",
+    }
+}
+
+/// Recursively merges extension objects member-by-member; non-objects replace.
+priv fn merge_extensions_value(target: std.json.Value, source: std.json.Value, depth: u64) -> std.json.Value {
+    if depth > MAX_VALUE_DEPTH {
+        return source.clone()
+    }
+    match JsonObject.from_value(target) {
+        .Some(t_obj) => match JsonObject.from_value(source) {
+            .Some(s_obj) => {
+                for i in 0u64..s_obj.keys.len() {
+                    let k = s_obj.keys[i]
+                    let sv = s_obj.values[i]
+                    match t_obj.get_cloned(k) {
+                        .Some(tv) if tv.is_object() && sv.is_object() => {
+                            let merged = merge_extensions_value(tv, sv, depth + 1)
+                            t_obj.insert(k.clone(), move merged)
+                        }
+                        _ => t_obj.insert(k.clone(), sv.clone()),
+                    }
+                }
+                t_obj.into_value()
+            }
+            .None => source.clone(),
+        },
+        .None => source.clone(),
+    }
+}
+
+/// Strips a whole-document source's root string `$schema` via `shift_remove`.
+/// Fragment sources and inline sources keep `$schema` so it is rejected as an
+/// unknown reserved property.
+priv fn without_root_schema(source: SourceOccurrence) -> Option<std.json.Value> fails { DtcgError } {
+    let .Some(schema) = source.value.get_view(r"$schema") else {
+        return .None
+    }
+    if source.origin.resource.is_none() || !source.origin.pointer.is_empty() {
+        return .None
+    }
+    if !schema.is_str() {
+        fail .Token {
+            resource: source.resource.clone(),
+            path: "",
+            message: "`$$schema` must be a string",
+        }
+    }
+    let root = source.value.clone()
+    let _ = json_shift_remove(mut root, r"$schema")
+    .Some(move root)
+}
+
+@derive(std.Eq)
+priv struct InheritedProps {
+    pub token_type: Option<str>
+    pub deprecated: Deprecation
+}
+
+priv fn InheritedProps.default() -> InheritedProps {
+    InheritedProps {
+        token_type: .None,
+        deprecated: .NotDeprecated,
+    }
+}
+
+@derive(std.Eq)
+priv struct Anchor {
+    pub sequence: u64
+    pub resource: ResourceId
+}
+
+priv enum ContentRef {
+    MergedPath { path: str }
+    ExpandedId { id: u64 }
+}
+
+priv enum Located {
+    Found { content: JsonObject }
+    Needs { path: str }
+    Missing
+}
+
+priv enum FlattenFrame {
+    Enter {
+        path: str
+        depth: u64
+        content: ContentRef
+        inherited: InheritedProps
+        anchor: Option<Anchor>
+    }
+    EmitToken {
+        path: str
+        object: JsonObject
+        inherited: InheritedProps
+        anchor: Option<Anchor>
+    }
+    PopOrigin
+}
+
+priv struct Flattener {
+    pub root: std.json.Value
+    pub tokens: Map<str, TokenOrigin>
+    pub origins: Map<str, GroupOrigin>
+    pub fallback: ResourceId
+    pub limits: RuntimeLimits
+    pub raw: Map<str, RawToken>
+    pub keys: Map<str, (u64, u64)>
+    pub groups: Map<str, RawGroup>
+    pub expansions_slab: Vec<JsonObject>
+    pub expansion_ids: Map<str, u64>
+    pub emitted: u64
+    pub copied: u64
+    pub counter: u64
+    pub active_origins: Vec<str>
+}
+
+/// Folds and flattens `sources` into `FlattenedSources`.
+pub fn flatten_sources(sources: [SourceOccurrence], limits: RuntimeLimits) -> FlattenedSources fails { DtcgError } {
+    let merger = Merger.new()
+    let root_obj = JsonObject.new()
+    for source in sources {
+        root_obj = merger.fold(move root_obj, source)?
+    }
+    let has_extends = false
+    merger.groups.for_each { _, g =>
+        if g.extends_resource.is_some() {
+            has_extends = true
+        }
+    }
+    let fallback = if !sources.is_empty() {
+        sources[0].resource.clone()
+    } else {
+        ResourceId.parse("tokens")?
+    }
+    let root_val = root_obj.into_value()
+    let fl = Flattener {
+        root: root_val.clone(),
+        tokens: move merger.tokens,
+        origins: move merger.groups,
+        fallback,
+        limits,
+        raw: Map.new(),
+        keys: Map.new(),
+        groups: Map.new(),
+        expansions_slab: [],
+        expansion_ids: Map.new(),
+        emitted: 0,
+        copied: 0,
+        counter: 0,
+        active_origins: [],
+    }
+    fl.run_flatten()?
+    let order: Vec<str> = Vec.with_capacity<str>(fl.raw.len())
+    for k in fl.raw.keys_view() {
+        order.push(k.clone())
+    }
+    order.sort_by { a, b =>
+        let ka = fl.keys.get_view(a) ?? (0u64, 0u64)
+        let kb = fl.keys.get_view(b) ?? (0u64, 0u64)
+        if ka.0 < kb.0 {
+            .Less
+        } else if ka.0 > kb.0 {
+            .Greater
+        } else if ka.1 < kb.1 {
+            .Less
+        } else if ka.1 > kb.1 {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let populated: Set<str> = Set.new()
+    for path in fl.raw.keys_view() {
+        let _ = populated.insert("")
+        let n = path.len()
+        loop (end: u64 = n) {
+            let sub: view str = path[0..end]
+            match try { Option.Some(std.text.rfind(sub, ".")?) } catch { std.NotFound { .. } => .None } {
+                .Some(idx) => {
+                    let _ = populated.insert(path[0..idx].clone())
+                    continue(idx)
+                }
+                .None => break,
+            }
+        }
+    }
+    let kept_groups: Map<str, RawGroup> = Map.new()
+    fl.groups.for_each { path, grp =>
+        if populated.contains(path) {
+            kept_groups.insert(path.clone(), grp.clone())
+        }
+    }
+    FlattenedSources {
+        raw: move fl.raw,
+        order: move order,
+        groups: move kept_groups,
+        documents: [move fl.root],
+        has_extends,
+    }
+}
+
+priv fn Flattener.get_merged_group(me: Flattener, path: str) -> JsonObject {
+    let cur: view std.json.Value = me.root
+    if !path.is_empty() {
+        for seg in path.split(".") {
+            match cur.get_view(seg) {
+                .Some(next) => cur = next,
+                .None => return JsonObject.new(),
+            }
+        }
+    }
+    JsonObject.from_value(cur) ?? JsonObject.new()
+}
+
+priv fn Flattener.content_to_obj(me: Flattener, content: ContentRef) -> JsonObject {
+    match content {
+        .MergedPath { path } => me.get_merged_group(path),
+        .ExpandedId { id } => me.expansions_slab[id].clone(),
+    }
+}
+
+priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
+    let stack: Vec<FlattenFrame> = [.Enter {
+        path: "",
+        depth: 0,
+        content: .MergedPath { path: "" },
+        inherited: InheritedProps.default(),
+        anchor: .None,
+    }]
+    loop {
+        let frame = stack.pop() catch { std.NotFound { .. } => break }
+        match move frame {
+            .PopOrigin => {
+                let _ = me.active_origins.pop() catch { std.NotFound { .. } => assert false }
+            }
+            .EmitToken { path, object, inherited, anchor } => {
+                me.emit(path, object, inherited, anchor)?
+            }
+            .Enter { path, depth, content, inherited, anchor } => {
+                if depth > MAX_PATH_DEPTH {
+                    fail .LimitExceeded { kind: "path depth", limit: MAX_PATH_DEPTH }
+                }
+                let cur_anchor = anchor
+                let cur_obj = me.content_to_obj(content)
+                match json_get_str(cur_obj.clone().into_value(), r"$extends") {
+                    .Some(reference) => {
+                        let resource = me.extends_resource(path, cur_anchor)
+                        let target = extension_path(resource, path, reference)?
+                        if target.is_empty() || path == target || path.starts_with("$target.") {
+                            fail .Token {
+                                resource: resource.clone(),
+                                path: path.clone(),
+                                message: "group extension cycle: $path -> $target",
+                            }
+                        }
+                        match me.origins.get_view(path) {
+                            .Some(orig) => match orig.extends_resource {
+                                .Some(ext_res) => {
+                                    cur_anchor = .Some(Anchor {
+                                        sequence: orig.extends_sequence,
+                                        resource: ext_res.clone(),
+                                    })
+                                }
+                                .None => {}
+                            },
+                            .None => {}
+                        }
+                        let exp_id = me.expand_group(path)?
+                        cur_obj = me.expansions_slab[exp_id].clone()
+                    }
+                    .None => {}
+                }
+                let origin_path: str = match cur_obj.get_view(ORIGIN_KEY) {
+                    .Some(ov) => ov.as_str() ?? path.clone(),
+                    .None => path.clone(),
+                }
+                if me.active_origins.contains(origin_path) {
+                    let res = me.extends_resource(path, cur_anchor)
+                    fail .Token {
+                        resource: res.clone(),
+                        path: path.clone(),
+                        message: "group extension cycle: $path copies $origin_path into itself",
+                    }
+                }
+                me.active_origins.push(move origin_path)
+                stack.push(.PopOrigin)
+
+                let own_type: Option<str> = match cur_obj.get_view(r"$type") {
+                    .Some(v) => v.as_str(),
+                    .None => .None,
+                }
+                let own_dep: Option<Deprecation> = match cur_obj.get_view(r"$deprecated") {
+                    .Some(v) => .Some(Deprecation.from_json(v)),
+                    .None => .None,
+                }
+                let next_inherited = InheritedProps {
+                    token_type: match own_type {
+                        .Some(t) => .Some(t),
+                        .None => inherited.token_type.clone(),
+                    },
+                    deprecated: match own_dep {
+                        .Some(d) => d.clone(),
+                        .None => inherited.deprecated.clone(),
+                    },
+                }
+                let group_desc: Option<str> = match cur_obj.get_view(r"$description") {
+                    .Some(v) => v.as_str(),
+                    .None => .None,
+                }
+                let group_ext = cur_obj.get_cloned(r"$extensions") ?? .Null
+                me.groups.insert(path.clone(), RawGroup {
+                    token_type: next_inherited.token_type.clone(),
+                    description: move group_desc,
+                    deprecated: move own_dep,
+                    extensions: move group_ext,
+                })
+                match cur_obj.get_view(r"$root") {
+                    .Some(root_tok) => {
+                        let root_tok_obj = JsonObject.from_value(root_tok) ?? JsonObject.new()
+                        let rpath = "$path.$$root"
+                        me.emit(rpath, root_tok_obj, next_inherited, cur_anchor)?
+                    }
+                    .None => {}
+                }
+                // Emit tokens and descend into subgroups in exact interleaved authored order.
+                let n = cur_obj.keys.len()
+                let subframes: Vec<FlattenFrame> = []
+                for i in 0u64..n {
+                    let name = cur_obj.keys[i]
+                    if name.starts_with("$") {
+                        continue
+                    }
+                    let member_path = if path.is_empty() { name.clone() } else { "$path.$name" }
+                    let member_obj = JsonObject.from_value(cur_obj.values[i]) ?? JsonObject.new()
+                    if is_token_obj(member_obj) {
+                        subframes.push(.EmitToken {
+                            path: move member_path,
+                            object: move member_obj,
+                            inherited: next_inherited.clone(),
+                            anchor: cur_anchor.clone(),
+                        })
+                    } else {
+                        let child_id = me.expansions_slab.len()
+                        me.expansions_slab.push(move member_obj)
+                        subframes.push(.Enter {
+                            path: move member_path,
+                            depth: depth + 1,
+                            content: .ExpandedId { id: child_id },
+                            inherited: next_inherited.clone(),
+                            anchor: cur_anchor.clone(),
+                        })
+                    }
+                }
+                let sfn = subframes.len()
+                for _ in 0u64..sfn {
+                    let sf = subframes.pop() catch { std.NotFound { .. } => break }
+                    stack.push(move sf)
+                }
+            }
+        }
+    }
+}
+
+priv fn Flattener.emit(
+    mut me: Flattener,
+    path: str,
+    object: JsonObject,
+    inherited: InheritedProps,
+    anchor: Option<Anchor>,
+) fails { DtcgError } {
+    me.emitted += 1
+    if me.emitted > me.limits.max_tokens {
+        fail .LimitExceeded { kind: "tokens", limit: me.limits.max_tokens }
+    }
+    let (key, source): ((u64, u64), ResourceId) = match me.tokens.get_view(path) {
+        .Some(origin) => ((origin.sequence, 0), origin.resource.clone()),
+        .None => {
+            me.counter += 1
+            match anchor {
+                .Some(a) => ((a.sequence, me.counter), a.resource.clone()),
+                .None => ((0, me.counter), me.fallback.clone()),
+            }
+        }
+    }
+    let (authored_value, value): (std.json.Value, std.json.Value) = match object.get_cloned(r"$value") {
+        .Some(v) => (v.clone(), v),
+        .None => {
+            let ref_val = object.get_cloned(r"$ref") ?? .Null
+            let ref_only = JsonObject.with_capacity(1)
+            ref_only.insert(r"$ref", move ref_val)
+            (object.clone().into_value(), ref_only.into_value())
+        }
+    }
+    let own_type: Option<str> = match object.get_view(r"$type") {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+    let description: Option<str> = match object.get_view(r"$description") {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+    let deprecated = match object.get_view(r"$deprecated") {
+        .Some(v) => Deprecation.from_json(v),
+        .None => inherited.deprecated.clone(),
+    }
+    let extensions = object.get_cloned(r"$extensions") ?? .Null
+    me.raw.insert(path.clone(), RawToken {
+        own_type,
+        group_type: inherited.token_type.clone(),
+        authored_value,
+        value,
+        extensions,
+        description,
+        deprecated,
+        source,
+        doc_id: 0,
+    })
+    me.keys.insert(path.clone(), key)
+}
+
+priv fn Flattener.extends_resource(me: Flattener, path: str, anchor: Option<Anchor>) -> ResourceId {
+    match me.origins.get_view(path) {
+        .Some(orig) => match orig.extends_resource {
+            .Some(res) => return res.clone(),
+            .None => return orig.resource.clone(),
+        },
+        .None => {}
+    }
+    match anchor {
+        .Some(a) => a.resource.clone(),
+        .None => me.fallback.clone(),
+    }
+}
+
+/// Iteratively expands a group with `$extends` and memoizes every dependency.
+priv fn Flattener.expand_group(mut me: Flattener, path: str) -> u64 fails { DtcgError } {
+    let pending: Vec<str> = [path.clone()]
+    loop {
+        if pending.is_empty() {
+            break
+        }
+        let top = pending[pending.len() - 1].clone()
+        if me.expansion_ids.contains(top) {
+            let _ = pending.pop() catch { std.NotFound { .. } => break }
+            continue
+        }
+        let own = match me.locate(top, false)? {
+            .Found { content } => content,
+            .Needs { path: dep } => {
+                me.require_dep(pending, dep)?
+                pending.push(move dep)
+                continue
+            }
+            .Missing => assert false,
+        }
+        let ref_opt: Option<str> = match own.get_view(r"$extends") {
+            .Some(rv) => rv.as_str(),
+            .None => .None,
+        }
+        let reference = match ref_opt {
+            .Some(r) => r,
+            .None => {
+                let id = me.expansions_slab.len()
+                me.expansions_slab.push(move own)
+                me.expansion_ids.insert(move top, id)
+                let _ = pending.pop() catch { std.NotFound { .. } => break }
+                continue
+            }
+        }
+        let resource = me.extends_resource(top, .None)
+        let target_path = extension_path(resource, top, reference)?
+        match me.locate(target_path, true)? {
+            .Needs { path: dep } => {
+                me.require_dep(pending, dep)?
+                pending.push(move dep)
+            }
+            .Missing => {
+                fail .UnresolvedReference {
+                    resource: resource.clone(),
+                    path: top,
+                    target: reference,
+                    message: "extended group was not found",
+                }
+            }
+            .Found { content: target } => {
+                if is_token_obj(target) {
+                    fail .Token {
+                        resource: resource.clone(),
+                        path: top,
+                        message: "`$$extends` target `$reference` must be a group",
+                    }
+                }
+                me.charge(target)?
+                let expanded = mark_origins(target, target_path, 0)
+                let merged = merge_own(move expanded, own, 0)
+                let id = me.expansions_slab.len()
+                me.expansions_slab.push(move merged)
+                me.expansion_ids.insert(move top, id)
+                let _ = pending.pop() catch { std.NotFound { .. } => break }
+            }
+        }
+    }
+    match me.expansion_ids.get_view(path) {
+        .Some(id) => id,
+        .None => assert false,
+    }
+}
+
+priv fn Flattener.require_dep(me: Flattener, pending: [str], dependency: str) fails { DtcgError } {
+    for index in 0u64..pending.len() {
+        if pending[index] == dependency {
+            let cycle: Vec<str> = []
+            for j in (index + 1)..pending.len() {
+                cycle.push(pending[j].clone())
+            }
+            cycle.push(dependency.clone())
+            let first = cycle[0].clone()
+            let joined = std.text.join(cycle, " -> ")
+            fail .Token {
+                resource: me.extends_resource(first, .None),
+                path: first.clone(),
+                message: "group extension cycle: $joined -> $first",
+            }
+        }
+    }
+}
+
+priv fn Flattener.locate(mut me: Flattener, path: str, expand_last: bool) -> Located fails { DtcgError } {
+    let segments: Vec<str> = if path.is_empty() { [] } else { path.split(".") }
+    let cur_expanded: Option<u64> = .None
+    let cur_merged: str = ""
+    let cur_path: str = ""
+    if json_object_has_key(me.root, r"$extends") && (expand_last || !segments.is_empty()) {
+        match me.expansion_ids.get_view("") {
+            .Some(id) => cur_expanded = .Some(id.to_owned()),
+            .None => return .Needs { path: "" },
+        }
+    }
+    for index in 0u64..segments.len() {
+        let seg = segments[index]
+        let is_last = index + 1 == segments.len()
+        cur_path = if cur_path.is_empty() { seg.clone() } else { "$cur_path.$seg" }
+        let child_opt: Option<std.json.Value> = match cur_expanded {
+            .Some(id) => me.expansions_slab[id].get_cloned(seg),
+            .None => {
+                let merged_obj = me.get_merged_group(cur_merged)
+                merged_obj.get_cloned(seg)
+            }
+        }
+        let child_val = match child_opt {
+            .Some(v) => v,
+            .None => return .Missing,
+        }
+        let child_obj = match JsonObject.from_value(child_val) {
+            .Some(o) => o,
+            .None => return .Missing,
+        }
+        if is_token_obj(child_obj) {
+            if is_last {
+                return .Found { content: move child_obj }
+            }
+            return .Missing
+        }
+        if child_obj.contains(r"$extends") && (expand_last || !is_last) {
+            match me.expansion_ids.get_view(cur_path) {
+                .Some(id) => {
+                    cur_expanded = .Some(id.to_owned())
+                    continue
+                }
+                .None => return .Needs { path: cur_path },
+            }
+        }
+        match cur_expanded {
+            .None => {
+                cur_merged = cur_path.clone()
+            }
+            .Some(_) => {
+                match me.expansion_ids.get_view(cur_path) {
+                    .Some(id) => cur_expanded = .Some(id.to_owned()),
+                    .None => {
+                        me.charge(child_obj)?
+                        let id = me.expansions_slab.len()
+                        let has_ext = child_obj.contains(r"$extends")
+                        me.expansions_slab.push(move child_obj)
+                        if !has_ext {
+                            me.expansion_ids.insert(cur_path.clone(), id)
+                        }
+                        cur_expanded = .Some(id)
+                    }
+                }
+            }
+        }
+    }
+    match cur_expanded {
+        .Some(id) => .Found { content: me.expansions_slab[id].clone() },
+        .None => .Found { content: me.get_merged_group(cur_merged) },
+    }
+}
+
+priv fn Flattener.charge(mut me: Flattener, content: JsonObject) fails { DtcgError } {
+    me.copied = sat_add_u64(me.copied, group_nodes(content, 0))
+    if me.copied > me.limits.max_tokens {
+        fail .LimitExceeded { kind: "tokens", limit: me.limits.max_tokens }
+    }
+}
+
+priv fn group_nodes(content: JsonObject, depth: u64) -> u64 {
+    if depth > MAX_PATH_DEPTH {
+        return 1
+    }
+    let total: u64 = 1
+    for i in 0u64..content.keys.len() {
+        let name = content.keys[i]
+        if name.starts_with("$") && name != r"$root" {
+            continue
+        }
+        match JsonObject.from_value(content.values[i]) {
+            .Some(member) => {
+                if is_token_obj(member) {
+                    total = sat_add_u64(total, 1)
+                } else {
+                    total = sat_add_u64(total, group_nodes(member, depth + 1))
+                }
+            }
+            .None => {}
+        }
+    }
+    total
+}
+
+priv fn mark_origins(move content: JsonObject, path: str, depth: u64) -> JsonObject {
+    if depth > MAX_PATH_DEPTH {
+        return content
+    }
+    let out = content
+    for i in 0u64..out.keys.len() {
+        let name = out.keys[i]
+        if name.starts_with("$") {
+            continue
+        }
+        match JsonObject.from_value(out.values[i]) {
+            .Some(member) => {
+                if is_token_obj(member) || member.contains(ORIGIN_KEY) {
+                    continue
+                }
+                let member_path = if path.is_empty() { name.clone() } else { "$path.$name" }
+                let marked = mark_origins(move member, member_path, depth + 1)
+                marked.insert(ORIGIN_KEY.clone(), json_str(move member_path))
+                out.values.set(i, marked.into_value()) catch { std.NotFound { .. } => assert false }
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+priv fn merge_own(move target: JsonObject, own: JsonObject, depth: u64) -> JsonObject {
+    let out = target
+    let _ = out.shift_remove(r"$extends")
+    let _ = out.shift_remove(ORIGIN_KEY)
+    if depth > MAX_PATH_DEPTH {
+        return out
+    }
+    for i in 0u64..own.keys.len() {
+        let name = own.keys[i]
+        let val = own.values[i]
+        if name == r"$extends" {
+            continue
+        }
+        if name == r"$extensions" {
+            let prev = out.get_cloned(name) ?? .Null
+            let merged = merge_extensions_value(prev, val, 0)
+            out.insert(name.clone(), move merged)
+            continue
+        }
+        let own_is_group = !name.starts_with("$") && val.is_object() && !is_token_value(val)
+        let target_is_group = match out.get_view(name) {
+            .Some(tv) => tv.is_object() && !is_token_value(tv),
+            .None => false,
+        }
+        if own_is_group && target_is_group {
+            let existing_obj = JsonObject.from_value(out.get_cloned(name) ?? .Null) ?? JsonObject.new()
+            let own_obj = JsonObject.from_value(val) ?? JsonObject.new()
+            let merged = merge_own_group(move existing_obj, own_obj, depth + 1)
+            out.insert(name.clone(), merged.into_value())
+        } else {
+            out.insert(name.clone(), val.clone())
+        }
+    }
+    out
+}
+
+priv fn merge_own_group(move target: JsonObject, own: JsonObject, depth: u64) -> JsonObject {
+    let own_extends = own.get_cloned(r"$extends")
+    let merged = merge_own(move target, own, depth)
+    match own_extends {
+        .Some(ext) => merged.insert(r"$extends", move ext),
+        .None => {}
+    }
+    merged
+}
+
+priv fn validate_group(resource: ResourceId, path: str, object: JsonObject) fails { DtcgError } {
+    for name in object.keys {
+        if name.starts_with("$") {
+            let allowed = name == r"$value"
+                || name == r"$type"
+                || name == r"$description"
+                || name == r"$extensions"
+                || name == r"$deprecated"
+                || name == r"$root"
+                || name == r"$extends"
+                || name == r"$ref"
+            if !allowed {
+                fail .Token {
+                    resource: resource.clone(),
+                    path: path.clone(),
+                    message: "unknown reserved property `$name`",
+                }
+            }
+        }
+    }
+    match object.get_view(r"$type") {
+        .Some(v) if !v.is_str() => fail .Token { resource: resource.clone(), path: path.clone(), message: "`$$type` must be a string" },
+        _ => {}
+    }
+    match object.get_view(r"$extends") {
+        .Some(v) if !v.is_str() => fail .Token { resource: resource.clone(), path: path.clone(), message: "`$$extends` must be a string" },
+        _ => {}
+    }
+    match object.get_view(r"$description") {
+        .Some(v) if !v.is_str() => fail .Token { resource: resource.clone(), path: path.clone(), message: "`$$description` must be a string" },
+        _ => {}
+    }
+    match object.get_view(r"$deprecated") {
+        .Some(v) if !v.is_bool() && !v.is_str() => {
+            fail .Token { resource: resource.clone(), path: path.clone(), message: "`$$deprecated` must be a boolean or a string" }
+        }
+        _ => {}
+    }
+    match object.get_view(r"$extensions") {
+        .Some(v) if !v.is_object() => {
+            fail .Token { resource: resource.clone(), path: path.clone(), message: "`$$extensions` must be an object" }
+        }
+        _ => {}
+    }
+}
+
+priv fn validate_token(resource: ResourceId, path: str, object: JsonObject) fails { DtcgError } {
+    if object.contains(r"$extends") {
+        fail .Token {
+            resource: resource.clone(),
+            path: path.clone(),
+            message: "`$$extends` is only allowed on groups",
+        }
+    }
+    if object.contains(r"$value") && object.contains(r"$ref") {
+        fail .Token {
+            resource: resource.clone(),
+            path: path.clone(),
+            message: "a token must not have both `$$value` and `$$ref`",
+        }
+    }
+    for name in object.keys {
+        if name == r"$root" || !name.starts_with("$") {
+            fail .Token {
+                resource: resource.clone(),
+                path: path.clone(),
+                message: "token `$path` must not have children",
+            }
+        }
+    }
+    match object.get_view(r"$ref") {
+        .Some(rv) => {
+            let .Some(ref_str) = rv.as_str() else {
+                fail .Token {
+                    resource: resource.clone(),
+                    path: path.clone(),
+                    message: "token-level `$$ref` must be a string",
+                }
+            }
+            if !ref_str.starts_with("#/") {
+                fail .Token {
+                    resource: resource.clone(),
+                    path: path.clone(),
+                    message: "token-level `$$ref` must be a local JSON Pointer",
+                }
+            }
+            let _ = pointer_parts(ref_str)?
+        }
+        .None => {}
+    }
+}
+
+priv fn extension_path(resource: ResourceId, group_path: str, reference: str) -> str fails { DtcgError } {
+    if reference.starts_with("#/") {
+        let parts = pointer_parts(reference)?
+        return std.text.join(parts, ".")
+    }
+    match curly_reference_str(reference) {
+        .Some(inner) if !inner.is_empty() => inner,
+        _ => fail .UnresolvedReference {
+            resource: resource.clone(),
+            path: group_path.clone(),
+            target: reference.clone(),
+            message: "`$$extends` must be a group alias or local JSON Pointer",
+        },
+    }
+}
+
+priv fn curly_reference_str(s: str) -> Option<str> {
+    if s.starts_with("{") && s.ends_with("}") && s.len() >= 2 {
+        .Some(s[1..s.len() - 1].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn is_token_obj(object: JsonObject) -> bool {
+    object.contains(r"$value") || object.contains(r"$ref")
+}
+
+priv fn is_token_value(value: std.json.Value) -> bool {
+    json_object_has_key(value, r"$value") || json_object_has_key(value, r"$ref")
+}
+
+priv fn validate_name(resource: ResourceId, prefix: str, name: str) fails { DtcgError } {
+    let msg: Option<str> = if name.is_empty() {
+        .Some("token and group names must not be empty")
+    } else if name.contains("{") || name.contains("}") || name.contains(".") {
+        .Some("token and group names must not contain `{`, `}`, or `.`")
+    } else {
+        .None
+    }
+    match msg {
+        .Some(message) => {
+            let path = if prefix.is_empty() { name.clone() } else { "$prefix.$name" }
+            fail .Token {
+                resource: resource.clone(),
+                path,
+                message,
+            }
+        }
+        .None => {}
+    }
+}

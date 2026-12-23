@@ -1,0 +1,406 @@
+namespace bdtcg
+
+// Stateful DTCG 2025.10 runtime wrapping a `DocumentCatalog`, root resource ID,
+// `RuntimeOptions`, and `TypeRegistry`. Pure (`caps: []`); expression
+// evaluation attaches through `ExprHook`.
+
+@derive(std.Eq)
+pub struct DtcgRuntime {
+    priv catalog: DocumentCatalog
+    priv root: Option<ResourceId>
+    priv options: RuntimeOptions
+    priv registry: TypeRegistry
+}
+
+pub fn DtcgRuntime.default() -> DtcgRuntime {
+    DtcgRuntime.with_options(RuntimeOptions.default())
+}
+
+/// Creates an empty runtime with `limits` and strict DTCG values.
+pub fn DtcgRuntime.with_limits(limits: RuntimeLimits) -> DtcgRuntime {
+    DtcgRuntime.with_options(RuntimeOptions.default().with_limits(limits))
+}
+
+/// Creates an empty runtime with `options`.
+pub fn DtcgRuntime.with_options(options: RuntimeOptions) -> DtcgRuntime {
+    DtcgRuntime {
+        catalog: DocumentCatalog.new(),
+        root: .None,
+        options,
+        registry: TypeRegistry.default(),
+    }
+}
+
+/// Creates a runtime from an already-loaded JSON string.
+pub fn DtcgRuntime.from_json(resource_id: str, json: str) -> DtcgRuntime fails { DtcgError } {
+    DtcgRuntime.from_json_with_options(resource_id, json, RuntimeOptions.default())?
+}
+
+/// Like `from_json`, with custom `options`.
+pub fn DtcgRuntime.from_json_with_options(resource_id: str, json: str, options: RuntimeOptions) -> DtcgRuntime fails { DtcgError } {
+    let runtime = DtcgRuntime.with_options(options)
+    let id = ResourceId.parse(resource_id)?
+    runtime.catalog.provide(id, .Json, json)?
+    runtime.root = .Some(id)
+    runtime
+}
+
+pub fn DtcgRuntime.provide_json(mut me: DtcgRuntime, resource_id: str, json: str) fails { DtcgError } {
+    let id = ResourceId.parse(resource_id)?
+    me.catalog.provide(id, .Json, json)?
+}
+
+/// Provides the JSON document a request asks for; kind mismatches fail atomically.
+pub fn DtcgRuntime.provide_requested_json(mut me: DtcgRuntime, request: DocumentRequest, json: str) fails { DtcgError } {
+    check_request_kind(request, .Json)?
+    me.catalog.provide(request.resource_id, .Json, json)?
+}
+
+/// Stores the source text of a JS (`.js`/`.mjs`) or TS (`.ts`/`.mts`) module.
+pub fn DtcgRuntime.provide_module(mut me: DtcgRuntime, resource_id: str, source: str) fails { DtcgError } {
+    let id = ResourceId.parse(resource_id)?
+    me.catalog.provide(id, .Module, source)?
+}
+
+/// Provides the module a request asks for; kind mismatches fail atomically.
+pub fn DtcgRuntime.provide_requested_module(mut me: DtcgRuntime, request: DocumentRequest, source: str) fails { DtcgError } {
+    check_request_kind(request, .Module)?
+    me.catalog.provide(request.resource_id, .Module, source)?
+}
+
+/// Replaces a previously provided module.
+pub fn DtcgRuntime.replace_module(mut me: DtcgRuntime, resource_id: str, source: str) fails { DtcgError } {
+    let id = ResourceId.parse(resource_id)?
+    me.catalog.replace(id, .Module, source)?
+}
+
+/// Atomically parses IDs and stores a batch of JSON documents.
+pub fn DtcgRuntime.provide_json_batch(mut me: DtcgRuntime, documents: [(str, str)]) fails { DtcgError } {
+    let parsed: Vec<(ResourceId, str)> = Vec.with_capacity<(ResourceId, str)>(documents.len())
+    for pair in documents {
+        parsed.push((ResourceId.parse(pair.0)?, pair.1.clone()))
+    }
+    me.catalog.provide_batch(parsed)?
+}
+
+pub fn DtcgRuntime.replace_json(mut me: DtcgRuntime, resource_id: str, json: str) fails { DtcgError } {
+    let id = ResourceId.parse(resource_id)?
+    me.catalog.replace(id, .Json, json)?
+}
+
+/// Replaces one loaded document and resolves only changed tokens and their
+/// transitive dependents. Restores the prior document if the result is not
+/// `Ready`.
+pub fn DtcgRuntime.replace_json_and_resolve_affected(
+    mut me: DtcgRuntime,
+    resource_id: str,
+    json: str,
+    selection: [(str, str)],
+    changed_paths: [str],
+) -> Resolution<AffectedResolution> needs { ExprHook } fails { DtcgError } {
+    let id = ResourceId.parse(resource_id)?
+    let previous = match me.catalog.get(id) {
+        .Some(prev) => prev,
+        .None => fail .UnknownDocument { resource: id },
+    }
+    let before: Option<Map<str, RawToken>> = try {
+        flatten_selection(me.catalog, me.root, me.options, selection)?.ready()
+    } catch {
+        DtcgError.InvalidResourceId { .. }
+        | DtcgError.InvalidPointer { .. }
+        | DtcgError.InvalidJson { .. }
+        | DtcgError.InvalidDocument { .. }
+        | DtcgError.UnknownDocument { .. }
+        | DtcgError.DuplicateDocument { .. }
+        | DtcgError.LimitExceeded { .. }
+        | DtcgError.DocumentCycle { .. }
+        | DtcgError.Token { .. }
+        | DtcgError.UnresolvedReference { .. }
+        | DtcgError.Projection { .. }
+        | DtcgError.TokenType { .. }
+        | DtcgError.InvalidReference { .. }
+        | DtcgError.Expression { .. }
+        | DtcgError.InvalidInput { .. }
+        | DtcgError.UnknownModifier { .. }
+        | DtcgError.UnknownContext { .. } => .None,
+    }
+    me.catalog.replace(id, .Json, json)?
+    let result = try {
+        Option.Some(resolve_affected(me.catalog, me.root, me.options, selection, changed_paths, before)?)
+    } catch {
+        err => {
+            me.catalog.replace(id, .Json, previous)?
+            fail err
+        }
+    }
+    let .Some(res) = result else {
+        me.catalog.replace(id, .Json, previous)?
+        fail .UnknownDocument { resource: id }
+    }
+    if res.is_ready() {
+        return res
+    }
+    me.catalog.replace(id, .Json, previous)?
+    res
+}
+
+/// Removes a JSON document or module.
+pub fn DtcgRuntime.remove_document(mut me: DtcgRuntime, resource_id: str) fails { DtcgError } {
+    let id = ResourceId.parse(resource_id)?
+    me.catalog.remove(id)?
+}
+
+pub fn DtcgRuntime.contains_document(me: DtcgRuntime, resource_id: str) -> bool fails { DtcgError } {
+    let id = ResourceId.parse(resource_id)?
+    me.catalog.contains(id)
+}
+
+pub fn DtcgRuntime.catalog_revision(me: DtcgRuntime) -> u64 {
+    me.catalog.revision()
+}
+
+pub fn DtcgRuntime.set_root(mut me: DtcgRuntime, resource_id: str) fails { DtcgError } {
+    me.root = .Some(ResourceId.parse(resource_id)?)
+}
+
+pub fn DtcgRuntime.limits(me: DtcgRuntime) -> RuntimeLimits {
+    me.options.limits
+}
+
+pub fn DtcgRuntime.options(me: DtcgRuntime) -> RuntimeOptions {
+    me.options
+}
+
+pub fn DtcgRuntime.registry(me: DtcgRuntime) -> TypeRegistry {
+    me.registry
+}
+
+/// Read-only root resource ID (for companion packages such as `bdtcg_expressions`).
+pub fn DtcgRuntime.root_id(me: DtcgRuntime) -> Option<ResourceId> {
+    me.root.clone()
+}
+
+/// Read-only view of the underlying catalog (for companion packages).
+pub fn DtcgRuntime.catalog_view(me: DtcgRuntime) -> view DocumentCatalog {
+    me.catalog
+}
+
+/// Returns JSON text stored at `resource_id` if present.
+pub fn DtcgRuntime.catalog_json(me: DtcgRuntime, resource_id: ResourceId) -> Option<str> fails { DtcgError } {
+    me.catalog.json(resource_id)?
+}
+
+/// Returns module source text stored at `resource_id` if present.
+pub fn DtcgRuntime.catalog_module(me: DtcgRuntime, resource_id: ResourceId) -> Option<str> {
+    me.catalog.module(resource_id)
+}
+
+/// Redacted debug representation never exposing document bodies.
+pub fn DtcgRuntime.debug_summary(me: DtcgRuntime) -> str {
+    let root_s = match me.root {
+        .Some(r) => r.as_str(),
+        .None => "<none>",
+    }
+    let ids: Vec<str> = []
+    for id in me.catalog.ids() {
+        ids.push(id.as_str())
+    }
+    let joined = std.text.join(ids, ", ")
+    "DtcgRuntime { root: $root_s, revision: ${me.catalog.revision()}, documents: [$joined] }"
+}
+
+/// The root resolver's modifiers with contexts and defaults in resolution order.
+pub fn DtcgRuntime.modifiers(me: DtcgRuntime) -> Resolution<Vec<ModifierAxis>> fails { DtcgError } {
+    let root = required_root(me.root)?
+    let json = match me.catalog.json(root)? {
+        .Some(j) => j,
+        .None => return .Missing([DocumentRequest {
+            resource_id: root.clone(),
+            referenced_from: root.clone(),
+            original_reference: root.as_str(),
+            kind: .Json,
+        }]),
+    }
+    .Ready(modifier_axes(root, parse_document(root, json)?)?)
+}
+
+/// Preserved root-level `$extensions` object of the root document.
+pub fn DtcgRuntime.root_extensions(me: DtcgRuntime) -> Resolution<Option<std.json.Value>> fails { DtcgError } {
+    let root = required_root(me.root)?
+    let json = match me.catalog.json(root)? {
+        .Some(j) => j,
+        .None => return .Missing([DocumentRequest {
+            resource_id: root.clone(),
+            referenced_from: root.clone(),
+            original_reference: root.as_str(),
+            kind: .Json,
+        }]),
+    }
+    let document = parse_document(root, json)?
+    if is_resolver(document) {
+        validate_resolver(root, document)?
+    }
+    .Ready(resolver_extensions(document))
+}
+
+/// Every selection of the root resolver's modifiers.
+pub fn DtcgRuntime.selection_space(me: DtcgRuntime) -> Resolution<SelectionSpace> fails { DtcgError } {
+    match me.modifiers()? {
+        .Ready(axes) => .Ready(SelectionSpace.new(move axes)),
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}
+
+/// Resolves every selection and reports presence/type differences across them.
+pub fn DtcgRuntime.check_structure(
+    me: DtcgRuntime,
+    selections: [Vec<(str, str)>],
+) -> Resolution<StructureReport> needs { ExprHook } fails { DtcgError } {
+    check_structure_impl(me, selections)?
+}
+
+/// Validates a selection across every reached resolver and completes defaults.
+pub fn DtcgRuntime.normalize_selection(me: DtcgRuntime, selection: [(str, str)]) -> Resolution<Vec<(str, str)>> fails { DtcgError } {
+    let root = required_root(me.root)?
+    let disc = discover_with_inputs(me.catalog, root, me.options.limits, selection, false)?
+    match move disc {
+        .Ready(d) => {
+            let uses: [InputUse; 1] = [d.inputs]
+            check_inputs(selection, uses)?
+            .Ready(move d.choices)
+        }
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}
+
+/// Resolves the root document graph for `selection`.
+pub fn DtcgRuntime.resolve(me: DtcgRuntime, selection: [(str, str)]) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
+    resolve_catalog(me.catalog, me.root, me.options, selection)?
+}
+
+/// Discovers active terminal sources for `selection` (for companion packages).
+pub fn DtcgRuntime.discover_active(me: DtcgRuntime, selection: [(str, str)]) -> Resolution<Vec<SourceOccurrence>> fails { DtcgError } {
+    discover(me.catalog, required_root(me.root)?, me.options.limits, selection, false)?
+}
+
+/// Discovers all active and inactive terminal sources (for companion packages).
+pub fn DtcgRuntime.discover_all(me: DtcgRuntime) -> Resolution<Vec<SourceOccurrence>> fails { DtcgError } {
+    discover(me.catalog, required_root(me.root)?, me.options.limits, [], true)?
+}
+
+/// Flattens the active sources for `selection` (for companion packages).
+pub fn DtcgRuntime.flatten_active(me: DtcgRuntime, selection: [(str, str)]) -> Resolution<FlattenedSources> fails { DtcgError } {
+    match me.discover_active(selection)? {
+        .Ready(sources) => .Ready(flatten_sources(sources, me.options.limits)?),
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}
+
+/// Validates completeness of every context and reference in the catalog graph.
+pub fn DtcgRuntime.validate_complete(me: DtcgRuntime) -> Resolution<()> fails { DtcgError } {
+    validate_catalog_complete(me.catalog, me.root, me.options)?
+}
+
+/// Inspects all authored resolver-source `$ref` sites reachable from root.
+pub fn DtcgRuntime.source_references(me: DtcgRuntime) -> Resolution<Vec<SourceReference>> fails { DtcgError } {
+    inspect_source_references(me.catalog, required_root(me.root)?, me.options.limits)?
+}
+
+/// Inspects a supplied inline source in the root resolver's context.
+pub fn DtcgRuntime.inspect_source(
+    me: DtcgRuntime,
+    source: std.json.Value,
+    selection: [(str, str)],
+) -> Resolution<Vec<SourceOccurrence>> fails { DtcgError } {
+    let root = required_root(me.root)?
+    let inspected = match discover_source_with_inputs(me.catalog, root, me.options.limits, source, selection, false)? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    if !inspected.inputs.claims_all(selection.len()) {
+        let base = match discover_with_inputs(me.catalog, root, me.options.limits, selection, false)? {
+            .Ready(d) => d,
+            .Missing(reqs) => return .Missing(move reqs),
+        }
+        let uses: [InputUse; 2] = [inspected.inputs, base.inputs]
+        check_inputs(selection, uses)?
+    }
+    .Ready(move inspected.sources)
+}
+
+/// Discovers dependencies in every context of a supplied inline source.
+pub fn DtcgRuntime.validate_source(me: DtcgRuntime, source: std.json.Value) -> Resolution<()> fails { DtcgError } {
+    match discover_source(me.catalog, required_root(me.root)?, me.options.limits, source, [], true)? {
+        .Ready(_) => .Ready(()),
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}
+
+/// Resolves with a supplied inline source's occurrences applied last.
+pub fn DtcgRuntime.preview_source(
+    me: DtcgRuntime,
+    source: std.json.Value,
+    selection: [(str, str)],
+) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
+    let root = required_root(me.root)?
+    let inspected = match discover_source_with_inputs(me.catalog, root, me.options.limits, source, selection, false)? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let base = match discover_with_inputs(me.catalog, root, me.options.limits, selection, false)? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let uses: [InputUse; 2] = [inspected.inputs, base.inputs]
+    check_inputs(selection, uses)?
+    me.preview_merged(base.sources, inspected.sources)?
+}
+
+/// Previews one terminal occurrence returned by `inspect_source`.
+pub fn DtcgRuntime.preview_occurrence(
+    me: DtcgRuntime,
+    source: SourceOccurrence,
+    selection: [(str, str)],
+) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
+    let base = match discover(me.catalog, required_root(me.root)?, me.options.limits, selection, false)? {
+        .Ready(s) => s,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let preview: [SourceOccurrence; 1] = [source.clone()]
+    me.preview_merged(base, preview)?
+}
+
+priv fn DtcgRuntime.preview_merged(
+    me: DtcgRuntime,
+    move base: Vec<SourceOccurrence>,
+    preview: [SourceOccurrence],
+) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
+    if sat_add_u64(base.len(), preview.len()) > me.options.limits.max_documents {
+        fail .LimitExceeded {
+            kind: "documents",
+            limit: me.options.limits.max_documents,
+        }
+    }
+    let merged = base
+    for occ in preview {
+        merged.push(occ.clone())
+    }
+    resolve_sources(merged, me.options)?
+}
+
+/// Resolves and projects the resulting tokens into `T: DtcgTokens`.
+pub fn DtcgRuntime.project<T: DtcgTokens>(me: DtcgRuntime, selection: [(str, str)]) -> Resolution<T> needs { ExprHook } fails { DtcgError } {
+    match me.resolve(selection)? {
+        .Ready(tokens) => .Ready(DtcgTokens.project<T>(tokens, me.registry)?),
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}
+
+priv fn check_request_kind(request: DocumentRequest, kind: DocumentKind) fails { DtcgError } {
+    if request.kind != kind {
+        fail .InvalidDocument {
+            resource: request.resource_id.clone(),
+            message: "the request asks for ${request.kind.describe()}, not ${kind.describe()}",
+        }
+    }
+}

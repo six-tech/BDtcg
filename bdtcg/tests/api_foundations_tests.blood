@@ -1,0 +1,175 @@
+namespace bdtcg.tests
+
+priv fn af_resolve_err(doc_raw: str) -> bdtcg.DtcgError needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc_raw)?
+    try {
+        let _ = rt.resolve([])?
+        assert false
+    } catch {
+        err => return err,
+    }
+    fail bdtcg.DtcgError.InvalidInput { message: "unreachable" }
+}
+
+test "runtime limits use chainable setters and are exposed" {
+    let limits = bdtcg.RuntimeLimits.default()
+        .with_max_documents(3)
+        .with_max_reference_depth(4)
+        .with_max_alias_depth(5)
+    assert limits.max_documents == 3
+    assert limits.max_reference_depth == 4
+    assert limits.max_alias_depth == 5
+
+    let rt = bdtcg.DtcgRuntime.with_limits(limits)
+    assert rt.limits() == limits
+    assert bdtcg.DtcgRuntime.default().limits() == bdtcg.RuntimeLimits.default()
+}
+
+test "runtime debug output names documents but never their bodies" {
+    let rt = bdtcg.DtcgRuntime.from_json(
+        "tokens.json",
+        r#"{"secret-body-marker":{"$type":"number","$value":7}}"#,
+    )?
+    rt.provide_json("library.json", r#"{"another-hidden-marker":{}}"#)?
+    let dbg_str = rt.debug_summary()
+    assert dbg_str.starts_with("DtcgRuntime")
+    assert dbg_str.contains("tokens.json")
+    assert dbg_str.contains("library.json")
+    assert dbg_str.contains("revision: 2")
+    assert !dbg_str.contains("secret-body-marker")
+    assert !dbg_str.contains("another-hidden-marker")
+}
+
+test "missing alias targets are unresolved references from the referring token" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let cases: [(str, str); 3] = [
+            ("{missing}", "missing"),
+            ("{group}", "group"),
+            ("{}", ""),
+        ]
+        for pair in cases {
+            let alias = pair.0
+            let expected_target = pair.1
+            let err = af_resolve_err("{\"group\":{\"inner\":{\"$$type\":\"number\",\"$$value\":1}},\"uses\":{\"$$type\":\"number\",\"$$value\":\"$alias\"}}")?
+            match err {
+                .UnresolvedReference { resource, path, target, message } => {
+                    assert resource.as_str() == "tokens.json"
+                    assert path == "uses"
+                    assert target == expected_target
+                    assert message == "missing alias target"
+                }
+                _ => assert false,
+            }
+            assert bdtcg.DtcgDiagnostic.from_error(err).code() == .UnresolvedReference
+        }
+    }
+}
+
+test "missing and malformed extends targets are unresolved references" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let missing = af_resolve_err(r#"{"theme":{"$extends":"{base}","a":{"$type":"number","$value":1}}}"#)?
+        match missing {
+            .UnresolvedReference { path, target, message, .. } => {
+                assert path == "theme"
+                assert target == "{base}"
+                assert message == "extended group was not found"
+            }
+            _ => assert false,
+        }
+        let diag = bdtcg.DtcgDiagnostic.from_error(missing)
+        assert diag.code() == .UnresolvedReference
+        match diag.resource() {
+            .Some(r) => assert r.as_str() == "tokens.json",
+            .None => assert false,
+        }
+        assert diag.path() == .Some("theme")
+        assert (diag.message()).contains("{base}")
+
+        let malformed = af_resolve_err(r#"{"theme":{"$extends":"base","a":{"$type":"number","$value":1}}}"#)?
+        match malformed {
+            .UnresolvedReference { path, target, .. } => {
+                assert path == "theme"
+                assert target == "base"
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "errors are comparable clonable and close their backticks" {
+    let err: bdtcg.DtcgError = try {
+        let _ = bdtcg.ResourceId.parse("/abs.json")?
+        assert false
+    } catch {
+        e => e,
+    }
+    assert err.clone() == err
+    assert err.to_str() == "invalid logical resource id `/abs.json`"
+    let ptr_err: bdtcg.DtcgError = .InvalidPointer { pointer: "#/a~2" }
+    assert ptr_err.to_str() == "invalid JSON pointer `#/a~2`"
+    let other_err: bdtcg.DtcgError = .InvalidResourceId { id: "other.json" }
+    assert err != other_err
+}
+
+test "resolution helpers map and inspect both states" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let ready: bdtcg.Resolution<i64> = .Ready(2)
+        assert ready.is_ready()
+        assert !ready.is_missing()
+        assert ready.missing().is_none()
+        let tripled = ready.map { move v => v * 3 }
+        assert tripled == .Ready(6)
+
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"base","sources":[{"$ref":"base.json"}]}]}"#,
+        )?
+        let missing = rt.resolve([])?
+        assert missing.is_missing()
+        assert !missing.is_ready()
+        let .Some(reqs) = missing.missing_cloned() else { assert false }
+        assert reqs.len() == 1
+        assert reqs[0].resource_id.as_str() == "base.json"
+        let mapped = missing.map { move tokens => tokens.len() }
+        assert mapped.missing_cloned() == .Some(reqs)
+
+        rt.provide_json("base.json", r#"{"a":{"$type":"number","$value":1}}"#)?
+        let ready_len = rt.resolve([])?.map { move tokens => tokens.len() }
+        assert ready_len == .Ready(1)
+    }
+}
+
+test "source occurrences name their document" {
+    let rt = bdtcg.DtcgRuntime.from_json(
+        "root.json",
+        r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"base","sources":[{"$ref":"base.json"}]}]}"#,
+    )?
+    rt.provide_json("base.json", r#"{"a":{"$type":"number","$value":1}}"#)?
+    let .Some(occs) = rt.inspect_source(jparse(r#"{"$ref":"base.json"}"#)?, [])?.ready() else { assert false }
+    assert occs.len() == 1
+    assert occs[0].resource().as_str() == "base.json"
+}
+
+test "fingerprints and equality ignore object member order" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let r1 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"size":{"$type":"dimension","$value":{"value":4,"unit":"px"}},"shadow":{"$type":"shadow","$value":{"color":{"colorSpace":"srgb","components":[0,0,0],"alpha":0.5},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}}}}"#,
+        )?
+        let r2 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"size":{"$type":"dimension","$value":{"unit":"px","value":4}},"shadow":{"$type":"shadow","$value":{"spread":{"unit":"px","value":0},"blur":{"unit":"px","value":2},"offsetY":{"unit":"px","value":1},"offsetX":{"unit":"px","value":0},"color":{"alpha":0.5,"components":[0,0,0],"colorSpace":"srgb"}}}}"#,
+        )?
+        let .Some(first) = r1.resolve([])?.ready() else { assert false }
+        let .Some(reordered) = r2.resolve([])?.ready() else { assert false }
+        assert first.fingerprint() == reordered.fingerprint()
+        assert first.eq_semantic(reordered)
+
+        let r3 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"size":{"$type":"dimension","$value":{"unit":"px","value":5}}}"#,
+        )?
+        let .Some(diff) = r3.resolve([])?.ready() else { assert false }
+        assert first.fingerprint() != diff.fingerprint()
+    }
+}

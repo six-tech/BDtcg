@@ -1,0 +1,225 @@
+namespace bdtcg.tests
+
+priv fn ss_resolver(dark_raw: str, compact_raw: str) -> str {
+    "{\"version\":\"2025.10\",\"sets\":{\"base\":{\"sources\":[{\"gap\":{\"$$type\":\"number\",\"$$value\":8},\"radius\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}}}]}},\"modifiers\":{\"theme\":{\"default\":\"light\",\"contexts\":{\"light\":[],\"dark\":[$dark_raw]}},\"density\":{\"default\":\"comfortable\",\"contexts\":{\"comfortable\":[],\"compact\":[$compact_raw],\"spacious\":[]}}},\"resolutionOrder\":[{\"$$ref\":\"#/sets/base\"},{\"$$ref\":\"#/modifiers/theme\"},{\"$$ref\":\"#/modifiers/density\"}]}"
+}
+
+test "the space enumerates every combination first axis slowest" {
+    let rt = bdtcg.DtcgRuntime.from_json("r.json", ss_resolver("{}", "{}"))?
+    let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+    let names: Vec<str> = []
+    for a in sp.axes_view() { names.push(a.name.clone()) }
+    assert names == ["theme", "density"]
+    assert sp.combinations() == .Some(6)
+    let sels = sp.collect()
+    assert sels.len() == 6
+    assert sels[0] == [("theme", "light"), ("density", "comfortable")]
+    assert sels[1] == [("theme", "light"), ("density", "compact")]
+    assert sels[2] == [("theme", "light"), ("density", "spacious")]
+    assert sels[3] == [("theme", "dark"), ("density", "comfortable")]
+    assert sels[4] == [("theme", "dark"), ("density", "compact")]
+    assert sels[5] == [("theme", "dark"), ("density", "spacious")]
+    assert sp.collect().len() == 6
+}
+
+test "a token document has one empty selection" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("r.json", r#"{"gap":{"$type":"number","$value":8}}"#)?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        assert sp.axes_view().is_empty()
+        assert sp.combinations() == .Some(1)
+        let sels = sp.collect()
+        assert sels.len() == 1
+        assert sels[0].is_empty()
+        let .Some(rep) = rt.check_structure(sels)?.ready() else { assert false }
+        assert rep.is_consistent()
+        assert rep.selections.len() == 1
+    }
+}
+
+test "consistent contexts report no difference" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("r.json", ss_resolver(r#"{"gap":{"$type":"number","$value":10}}"#, r#"{"radius":{"$type":"dimension","$value":{"value":2,"unit":"px"}}}"#))?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        let .Some(rep) = rt.check_structure(sp.collect())?.ready() else { assert false }
+        assert rep.is_consistent()
+        assert rep.selections.len() == 6
+        assert rep.differences.is_empty() && rep.failures.is_empty()
+    }
+}
+
+test "every missing path and type change is reported" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "r.json",
+            ss_resolver(
+                r#"{"gap":{"$type":"dimension","$value":{"value":10,"unit":"px"}},"shadow":{"tint":{"$type":"number","$value":0.5}}}"#,
+                r#"{"tight":{"$type":"number","$value":1}}"#,
+            ),
+        )?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        let sels = sp.collect()
+        let .Some(rep) = rt.check_structure(sels)?.ready() else { assert false }
+        assert !rep.is_consistent()
+        assert rep.failures.is_empty()
+        assert rep.selections == sels
+        let paths: Vec<str> = []
+        for d in rep.differences { paths.push(d.path.clone()) }
+        assert paths == ["gap", "shadow.tint", "tight"]
+        let num: Option<bdtcg.TokenType> = .Some(.Number)
+        let dim: Option<bdtcg.TokenType> = .Some(.Dimension)
+        assert rep.differences[0].types == [num, num, num, dim, dim, dim]
+        assert rep.differences[0].missing_in().is_empty()
+        assert rep.differences[0].distinct_types() == [.Number, .Dimension]
+        assert rep.differences[1].types == [.None, .None, .None, num, num, num]
+        assert rep.differences[1].missing_in() == [0, 1, 2]
+        assert rep.differences[1].distinct_types() == [.Number]
+        assert rep.differences[2].types == [.None, num, .None, .None, num, .None]
+        assert rep.differences[2].missing_in() == [0, 2, 3, 5]
+    }
+}
+
+test "failing selections are reported and left out of comparison" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "r.json",
+            ss_resolver(r#"{"gap":{"$type":"number","$value":"{missing}"}}"#, r#"{"tight":{"$type":"number","$value":1}}"#),
+        )?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        let .Some(rep) = rt.check_structure(sp.collect())?.ready() else { assert false }
+        assert rep.failures.len() == 3
+        for f in rep.failures {
+            assert f.selection[0] == ("theme", "dark")
+            match f.error {
+                .UnresolvedReference { path, .. } => assert path == "gap",
+                _ => assert false,
+            }
+        }
+        assert rep.selections.len() == 3
+        assert rep.differences.len() == 1
+        assert rep.differences[0].path == "tight"
+        assert rep.differences[0].missing_in() == [0, 2]
+    }
+}
+
+test "any list of selections can be checked" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("r.json", ss_resolver(r#"{"only":{"$type":"number","$value":1}}"#, "{}"))?
+        let list: Vec<Vec<(str, str)>> = [
+            [("theme", "dark")],
+            [],
+            [("Theme", "DARK"), ("density", "compact")],
+            [("theme", "sepia")],
+        ]
+        let .Some(rep) = rt.check_structure(list)?.ready() else { assert false }
+        assert rep.selections.len() == 3
+        assert rep.differences.len() == 1
+        assert rep.differences[0].types == [.Some(.Number), .None, .Some(.Number)]
+        assert rep.failures.len() == 1
+        match rep.failures[0].error {
+            .UnknownContext { .. } => {}
+            _ => assert false,
+        }
+        let .Some(empty) = rt.check_structure([])?.ready() else { assert false }
+        assert empty.is_consistent() && empty.selections.is_empty()
+    }
+}
+
+test "the selection limit is checked before resolving" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let limited = bdtcg.DtcgRuntime.from_json_with_options(
+            "r.json",
+            ss_resolver("{}", "{}"),
+            bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_selections(5)),
+        )?
+        assert bdtcg.RuntimeLimits.default().max_selections == 1024
+        let .Some(sp) = limited.selection_space()?.ready() else { assert false }
+        let sels = sp.collect()
+        let hit = try { let _ = limited.check_structure(sels)?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "selections", limit: 5 } => true,
+            unexpected => fail unexpected,
+        }
+        assert hit
+        let first5: Vec<Vec<(str, str)>> = [sels[0].clone(), sels[1].clone(), sels[2].clone(), sels[3].clone(), sels[4].clone()]
+        let .Some(rep) = limited.check_structure(first5)?.ready() else { assert false }
+        assert rep.selections.len() == 5
+    }
+}
+
+test "a combinatorial space is lazy and capped" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let mods = bdtcg.JsonObject.with_capacity(64)
+        let order: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(64)
+        for i in 0u64..64 {
+            mods.insert("m$i", jparse(r#"{"default":"a","contexts":{"a":[],"b":[]}}"#)?)
+            let r = bdtcg.JsonObject.with_capacity(1)
+            r.insert(r"$ref", bdtcg.json_str("#/modifiers/m$i"))
+            order.push(r.into_value())
+        }
+        let doc = bdtcg.JsonObject.new()
+        doc.insert("version", bdtcg.json_str("2025.10"))
+        doc.insert("modifiers", mods.into_value())
+        doc.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+        let rt = bdtcg.DtcgRuntime.from_json("r.json", bdtcg.json_encode_value(doc.into_value()))?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        assert sp.axes_view().len() == 64
+        assert sp.combinations().is_none()
+        let it = sp.iter()
+        let _ = it.next()
+        let _ = it.next()
+        let _ = it.next()
+        let .Some(fourth) = it.next() else { assert false }
+        assert fourth[62] == ("m62", "b")
+        assert fourth[63] == ("m63", "b")
+
+        let first1025: Vec<Vec<(str, str)>> = Vec.with_capacity<Vec<(str, str)>>(1025)
+        let it2 = sp.iter()
+        for _ in 0u64..1025 {
+            let .Some(s) = it2.next() else { assert false }
+            first1025.push(move s)
+        }
+        let hit = try { let _ = rt.check_structure(first1025)?; false } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "selections", limit: 1024 } => true,
+            unexpected => fail unexpected,
+        }
+        assert hit
+    }
+}
+
+test "documents any selection needs are requested" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "r.json",
+            r##"{"version":"2025.10","modifiers":{"theme":{"default":"light","contexts":{"light":[{"$ref":"light.json"}],"dark":[{"$ref":"dark.json"}]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme"}]}"##,
+        )?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        let .Some(reqs) = rt.check_structure(sp.collect())?.missing_cloned() else { assert false }
+        let ids: Vec<str> = []
+        for r in reqs { ids.push(r.resource_id.as_str()) }
+        assert ids == ["dark.json", "light.json"]
+        rt.provide_json("light.json", r#"{"bg":{"$type":"number","$value":0}}"#)?
+        rt.provide_json("dark.json", r#"{"bg":{"$type":"number","$value":1}}"#)?
+        let .Some(rep) = rt.check_structure(sp.collect())?.ready() else { assert false }
+        assert rep.is_consistent()
+    }
+}
+
+test "nested resolvers follow shared inputs and their defaults" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "r.json",
+            r##"{"version":"2025.10","sets":{"brand":{"sources":[{"$ref":"brand.resolver.json"}]}},"modifiers":{"theme":{"default":"light","contexts":{"light":[],"dark":[]}}},"resolutionOrder":[{"$ref":"#/sets/brand"},{"$ref":"#/modifiers/theme"}]}"##,
+        )?
+        rt.provide_json(
+            "brand.resolver.json",
+            r##"{"version":"2025.10","modifiers":{"theme":{"default":"light","contexts":{"light":[],"dark":[{"accent":{"$type":"number","$value":2}}]}},"contrast":{"default":"normal","contexts":{"normal":[],"high":[{"outline":{"$type":"number","$value":1}}]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme"},{"$ref":"#/modifiers/contrast"}]}"##,
+        )?
+        let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+        assert sp.combinations() == .Some(2)
+        let .Some(rep) = rt.check_structure(sp.collect())?.ready() else { assert false }
+        assert rep.failures.is_empty()
+        assert rep.differences.len() == 1
+        assert rep.differences[0].path == "accent"
+        assert rep.differences[0].missing_in() == [0]
+    }
+}

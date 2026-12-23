@@ -1,0 +1,103 @@
+namespace bdtcg.tests
+
+test "a whole value reference takes its targets type before the group type" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r##"{"dims":{"$type":"dimension","small":{"$value":{"value":4,"unit":"px"}}},"colors":{"$type":"color","red":{"$value":{"colorSpace":"srgb","components":[1,0,0]}},"alias":{"$value":"{dims.small}"},"pointer":{"$value":{"$ref":"#/dims/small/$value"}},"token-ref":{"$ref":"#/dims/small/$value"}}}"##
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?.resolve([])?.ready() else { assert false }
+        let .Some(red) = tokens.get_view("colors.red") else { assert false }
+        assert red.token_type == .Some("color")
+        let paths: [str; 3] = ["colors.alias", "colors.pointer", "colors.token-ref"]
+        for p in paths {
+            let .Some(tok) = tokens.get_view(p) else { assert false }
+            assert tok.token_type == .Some("dimension")
+            assert bdtcg.json_eq(tok.value, jparse(r#"{"value":4,"unit":"px"}"#)?)
+        }
+    }
+}
+
+test "an own type comes first and the group type applies otherwise" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r#"{"g":{"$type":"color","count":{"$type":"number","$value":3},"literal":{"$value":{"colorSpace":"srgb","components":[0,0,1]}}}}"#
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?.resolve([])?.ready() else { assert false }
+        let .Some(c) = tokens.get_view("g.count") else { assert false }
+        let .Some(l) = tokens.get_view("g.literal") else { assert false }
+        assert c.token_type == .Some("number")
+        assert l.token_type == .Some("color")
+
+        let bad = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"g":{"x":{"$value":1}}}"#)?
+        let ok = try { let _ = bad.resolve([])?; false } catch {
+            bdtcg.DtcgError.TokenType { path, message, .. } => path == "g.x" && message == "token requires a DTCG type",
+            unexpected => fail unexpected,
+        }
+        assert ok
+    }
+}
+
+test "the group type after extends applies to untyped tokens" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r#"{"base":{"$type":"number","one":{"$value":1}},"derived":{"$extends":"{base}","two":{"$value":2},"alias":{"$value":"{dims.small}"}},"dims":{"$type":"dimension","small":{"$value":{"value":4,"unit":"px"}}}}"#
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?.resolve([])?.ready() else { assert false }
+        let .Some(t2) = tokens.get_view("derived.two") else { assert false }
+        let .Some(t1) = tokens.get_view("derived.one") else { assert false }
+        let .Some(ta) = tokens.get_view("derived.alias") else { assert false }
+        assert t2.token_type == .Some("number")
+        assert t1.token_type == .Some("number")
+        assert ta.token_type == .Some("dimension")
+    }
+}
+
+test "a token level ref outside a token value inherits the group type" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r##"{"$extensions":{"x":7},"numbers":{"$type":"number","from-extension":{"$ref":"#/$extensions/x"}}}"##
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?.resolve([])?.ready() else { assert false }
+        let .Some(t) = tokens.get_view("numbers.from-extension") else { assert false }
+        assert t.token_type == .Some("number")
+        assert bdtcg.json_eq(t.value, bdtcg.json_i64(7))
+    }
+}
+
+test "a value pointer whose prefix is not a token reads the document" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r##"{"$extensions":{"palette":{"$value":3}},"numbers":{"$type":"number","pointer":{"$value":{"$ref":"#/$extensions/palette/$value"}},"token-ref":{"$ref":"#/$extensions/palette/$value"}}}"##
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?.resolve([])?.ready() else { assert false }
+        let paths: [str; 2] = ["numbers.pointer", "numbers.token-ref"]
+        for p in paths {
+            let .Some(t) = tokens.get_view(p) else { assert false }
+            assert bdtcg.json_eq(t.value, bdtcg.json_i64(3))
+            assert t.token_type == .Some("number")
+        }
+    }
+}
+
+test "an own type that differs from reference target type is a mismatch" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let bads: [str; 3] = [
+            r#"{"weights":{"regular":{"$type":"number","$value":400}},"heading":{"$type":"fontWeight","$value":"{weights.regular}"}}"#,
+            r##"{"weights":{"regular":{"$type":"number","$value":400}},"heading":{"$type":"fontWeight","$value":{"$ref":"#/weights/regular/$value"}}}"##,
+            r##"{"weights":{"regular":{"$type":"number","$value":400}},"heading":{"$type":"fontWeight","$ref":"#/weights/regular/$value"}}"##,
+        ]
+        for raw in bads {
+            let ok = try { let _ = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?.resolve([])?; false } catch {
+                bdtcg.DtcgError.TokenType { path, message, .. } => {
+                    path == "heading" && message == "reference type mismatch: expected fontWeight, found number"
+                }
+                unexpected => fail unexpected,
+            }
+            assert ok
+        }
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"weights":{"regular":{"$type":"fontWeight","$value":400}},"heading":{"$type":"fontWeight","$value":"{weights.regular}"}}"#)?.resolve([])?.ready() else { assert false }
+        let .Some(h) = tokens.get_view("heading") else { assert false }
+        assert bdtcg.json_eq(h.value, bdtcg.json_i64(400))
+    }
+}
+
+test "reference types follow chains" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r#"{"a":{"$type":"duration","$value":{"value":100,"unit":"ms"}},"group":{"$type":"number","b":{"$value":"{a}"},"c":{"$value":"{group.b}"}}}"#
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json("tokens.json", raw)?.resolve([])?.ready() else { assert false }
+        let .Some(b) = tokens.get_view("group.b") else { assert false }
+        let .Some(c) = tokens.get_view("group.c") else { assert false }
+        assert b.token_type == .Some("duration")
+        assert c.token_type == .Some("duration")
+    }
+}

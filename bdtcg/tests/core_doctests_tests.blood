@@ -1,0 +1,66 @@
+namespace bdtcg.tests
+
+// All 4 core doctests (`runtime.rs:60`, `selection.rs:86`, `selection.rs:121`,
+// `token_type.rs:15`) plus `benches/resolver.rs` smoke test.
+
+test "doctest runtime.rs:60" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"spacing":{"small":{"$type":"number","$value":4}}}"#,
+        )?
+        assert rt.resolve([])?.is_ready()
+    }
+}
+
+test "doctest selection.rs:86" {
+    let inputs = bdtcg.selection_from_json(jparse(r#"{"theme":"dark"}"#)?)?
+    assert bdtcg.selection_refs(inputs) == [("theme", "dark")]
+}
+
+test "doctest selection.rs:121" {
+    let rt = bdtcg.DtcgRuntime.from_json(
+        "r.json",
+        r##"{"version":"2025.10","modifiers":{"theme":{"default":"light","contexts":{"light":[],"dark":[]}},"density":{"default":"comfortable","contexts":{"comfortable":[],"compact":[]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme"},{"$ref":"#/modifiers/density"}]}"##,
+    )?
+    let .Some(sp) = rt.selection_space()?.ready() else { assert false }
+    assert sp.combinations() == .Some(4)
+    let it = sp.iter()
+    let .Some(first) = it.next() else { assert false }
+    assert first == [("theme", "light"), ("density", "comfortable")]
+}
+
+test "doctest token_type.rs:15" {
+    assert bdtcg.TokenType.from_name("cubicBezier") == .Some(.CubicBezier)
+    assert bdtcg.TokenType.Blur.name() == "dxn.dtcg.blur"
+    assert bdtcg.TokenType.from_name("colour").is_none()
+}
+
+test "bench resolver smoke records cold repeat context switch and invalidation" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio, bdtcg.ExprHook.Disabled } {
+        let root = r##"{"version":"2025.10","resolutionOrder":[{"$ref":"#/sets/base"},{"$ref":"#/modifiers/theme"}],"sets":{"base":{"sources":[{"$ref":"base.json"}]}},"modifiers":{"theme":{"default":"light","contexts":{"light":[{"$ref":"light.json"}],"dark":[{"$ref":"dark.json"}]}}}}"##
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", root)?
+        rt.provide_json("base.json", r#"{"color":{"$type":"fontFamily","$value":"red"}}"#)?
+        rt.provide_json("light.json", r#"{"color":{"$type":"fontFamily","$value":"white"}}"#)?
+        rt.provide_json("dark.json", r#"{"color":{"$type":"fontFamily","$value":"black"}}"#)?
+
+        let s1 = Stopwatch.start()
+        assert rt.resolve([])?.is_ready()
+        let cold = s1.elapsed_ns()
+
+        let s2 = Stopwatch.start()
+        assert rt.resolve([])?.is_ready()
+        let repeat = s2.elapsed_ns()
+
+        let s3 = Stopwatch.start()
+        assert rt.resolve([("theme", "dark")])?.is_ready()
+        let switch = s3.elapsed_ns()
+
+        rt.replace_json("dark.json", r#"{"color":{"$type":"fontFamily","$value":"gray"}}"#)?
+        let s4 = Stopwatch.start()
+        assert rt.resolve([("theme", "dark")])?.is_ready()
+        let inv = s4.elapsed_ns()
+
+        std.sys.Stdio.eprintln("bench resolver: cold=${cold}ns repeat=${repeat}ns switch=${switch}ns invalidation=${inv}ns")
+    }
+}

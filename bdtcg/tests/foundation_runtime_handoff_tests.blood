@@ -1,0 +1,313 @@
+namespace bdtcg.tests
+
+// Closes ALL remaining runtime-dependent test cases handed off by
+// `core-foundation` in board #12 (items #1, #2, #3, #4, #5, #7; #6 is in
+// `typed_values_corpus_tests.blood` and #8 is in `derive_runtime_tests.blood`).
+
+priv fn hr_sample(tt: bdtcg.TokenType) -> std.json.Value fails { std.json.Bad } {
+    match tt {
+        .Color => jparse(r#"{"colorSpace":"srgb","components":[0,0,0]}"#)?,
+        .Dimension => jparse(r#"{"value":4,"unit":"px"}"#)?,
+        .FontFamily => jparse(r#"["Inter","sans-serif"]"#)?,
+        .FontWeight => bdtcg.json_str("bold"),
+        .Duration => jparse(r#"{"value":100,"unit":"ms"}"#)?,
+        .CubicBezier => jparse("[0.4,0,0.2,1]")?,
+        .Number => bdtcg.json_f64(1.5),
+        .StrokeStyle => bdtcg.json_str("dashed"),
+        .Border => jparse(r#"{"color":{"colorSpace":"srgb","components":[0,0,0]},"width":{"value":1,"unit":"px"},"style":"solid"}"#)?,
+        .Transition => jparse(r#"{"duration":{"value":100,"unit":"ms"},"delay":{"value":0,"unit":"ms"},"timingFunction":[0,0,1,1]}"#)?,
+        .Shadow => jparse(r#"{"color":{"colorSpace":"srgb","components":[0,0,0]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}}"#)?,
+        .Gradient => jparse(r#"[{"color":{"colorSpace":"srgb","components":[0,0,0]},"position":0}]"#)?,
+        .Typography => jparse(r#"{"fontFamily":"Inter","fontSize":{"value":16,"unit":"px"},"fontWeight":400,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":1.5}"#)?,
+        .Blur => jparse(r#"{"kind":"layer","radius":{"value":4,"unit":"px"}}"#)?,
+        .String => bdtcg.json_str("Sign in"),
+        .Boolean => bdtcg.json_bool(true),
+    }
+}
+
+priv fn hr_ext_doc() -> std.json.Value fails { std.json.Bad } {
+    jparse(r#"{"line":{"$type":"dimension","$value":{"value":40,"unit":"px"}},"heading":{"$type":"typography","$value":{"fontFamily":"Inter","fontSize":{"value":32,"unit":"px"},"fontWeight":700,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":"{line}"}},"literal":{"$type":"typography","$value":{"fontFamily":"Inter","fontSize":{"value":32,"unit":"px"},"fontWeight":700,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":{"value":2,"unit":"rem"}}},"overlay":{"$type":"dxn.dtcg.blur","$value":{"kind":"layer","radius":{"value":4,"unit":"px"}}}}"#)?
+}
+
+priv fn hr_typography(move lh: std.json.Value) -> std.json.Value {
+    let o = bdtcg.JsonObject.new()
+    o.insert("fontFamily", bdtcg.json_str("Inter"))
+    o.insert("fontSize", jparse(r#"{"value":32,"unit":"px"}"#) ?? bdtcg.json_null())
+    o.insert("fontWeight", bdtcg.json_i64(700))
+    o.insert("letterSpacing", jparse(r#"{"value":0,"unit":"px"}"#) ?? bdtcg.json_null())
+    o.insert("lineHeight", move lh)
+    o.into_value()
+}
+
+priv struct HrForm {
+    pub submit: str
+    pub visible: bool
+    pub compact: Option<bool>
+}
+
+impl bdtcg.DtcgTokens for HrForm {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> HrForm fails { bdtcg.DtcgError } {
+        let sp = bdtcg.join_token_path(root, "label.submit")
+        let .Some(st) = tokens.get_view(sp) else { fail .Projection { path: sp, message: "required token is missing" } }
+        let vp = bdtcg.join_token_path(root, "visible")
+        let .Some(vt) = tokens.get_view(vp) else { fail .Projection { path: vp, message: "required token is missing" } }
+        let compact: Option<bool> = match tokens.get_view(bdtcg.join_token_path(root, "flags.compact")) {
+            .Some(ct) => .Some(registry.convert<bool>(ct)?),
+            .None => .None,
+        }
+        HrForm { submit: registry.convert<str>(st)?, visible: registry.convert<bool>(vt)?, compact }
+    }
+}
+
+test "handoff 1: drive prefix in resolver source and modifier context fails" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt1 = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r##"{"version":"2025.10","sets":{"base":{"sources":[{"$ref":"C:/Windows/win.ini"}]}},"resolutionOrder":[{"$ref":"#/sets/base"}]}"##,
+        )?
+        let o1 = try { let _ = rt1.resolve([])?; false } catch {
+            bdtcg.DtcgError.InvalidResourceId { id } => id == "C:/Windows/win.ini",
+            unexpected => fail unexpected,
+        }
+        let o2 = try { let _ = rt1.validate_complete()?; false } catch {
+            bdtcg.DtcgError.InvalidResourceId { id } => id == "C:/Windows/win.ini",
+            unexpected => fail unexpected,
+        }
+        assert o1 && o2
+
+        let rt2 = bdtcg.DtcgRuntime.from_json(
+            "themes/root.json",
+            r##"{"version":"2025.10","modifiers":{"theme":{"default":"light","contexts":{"light":[{"$ref":"light.json"}],"dark":[{"$ref":"../C:/Windows/win.ini"}]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme"}]}"##,
+        )?
+        let o3 = try { let _ = rt2.resolve([("theme", "dark")])?; false } catch {
+            bdtcg.DtcgError.InvalidResourceId { id } => id == "../C:/Windows/win.ini",
+            unexpected => fail unexpected,
+        }
+        let o4 = try { let _ = rt2.validate_complete()?; false } catch {
+            bdtcg.DtcgError.InvalidResourceId { id } => id == "../C:/Windows/win.ini",
+            unexpected => fail unexpected,
+        }
+        assert o3 && o4
+    }
+}
+
+test "handoff 2: ids with fragments rejected everywhere in runtime" {
+    let ids: [str; 3] = ["tokens.json#/colors", "tokens.json#", "#/colors"]
+    for id in ids {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", "{}")?
+        let f1 = try { rt.set_root(id)?; false } catch { bdtcg.DtcgError.InvalidResourceId { .. } => true, unexpected => fail unexpected }
+        let f2 = try { rt.provide_json(id, "{}")?; false } catch { bdtcg.DtcgError.InvalidResourceId { .. } => true, unexpected => fail unexpected }
+        let f3 = try { let _ = rt.contains_document(id)?; false } catch { bdtcg.DtcgError.InvalidResourceId { .. } => true, unexpected => fail unexpected }
+        let f4 = try { rt.replace_json(id, "{}")?; false } catch { bdtcg.DtcgError.InvalidResourceId { .. } => true, unexpected => fail unexpected }
+        let f5 = try { rt.remove_document(id)?; false } catch { bdtcg.DtcgError.InvalidResourceId { .. } => true, unexpected => fail unexpected }
+        let f6 = try { let _ = bdtcg.DtcgRuntime.from_json(id, "{}")?; false } catch { bdtcg.DtcgError.InvalidResourceId { .. } => true, unexpected => fail unexpected }
+        assert f1 && f2 && f3 && f4 && f5 && f6
+    }
+    let ok_rt = bdtcg.DtcgRuntime.from_json("tokens.json", "{}")?
+    assert ok_rt.contains_document("tokens.json")?
+}
+
+test "handoff 3: resolved tokens and typed values report their type" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = bdtcg.JsonObject.new()
+        for tt in bdtcg.ALL_TOKEN_TYPES {
+            let key = tt.name().replace(".", "-")
+            let tok = bdtcg.JsonObject.with_capacity(2)
+            tok.insert(r"$type", bdtcg.json_str(tt.name()))
+            tok.insert(r"$value", hr_sample(tt)?)
+            doc.insert(move key, tok.into_value())
+        }
+        doc.insert("alias", jparse(r#"{"$value":"{dimension}"}"#)?)
+        doc.insert("group", jparse(r#"{"$type":"duration","fast":{"$value":{"value":50,"unit":"ms"}}}"#)?)
+        let rt = bdtcg.DtcgRuntime.from_json_with_options(
+            "tokens.json",
+            bdtcg.json_encode_value(doc.into_value()),
+            bdtcg.RuntimeOptions.default().with_extensions(bdtcg.ValueExtensions.all()),
+        )?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        for tt in bdtcg.ALL_TOKEN_TYPES {
+            let .Some(tok) = tokens.get_view(tt.name().replace(".", "-")) else { assert false }
+            assert tok.dtcg_type() == .Some(tt)
+            let tv = tok.typed(bdtcg.ValueExtensions.all())?
+            assert tv.token_type() == tt
+        }
+        let .Some(al) = tokens.get_view("alias") else { assert false }
+        assert al.dtcg_type() == .Some(.Dimension)
+        let .Some(gf) = tokens.get_view("group.fast") else { assert false }
+        assert gf.dtcg_type() == .Some(.Duration)
+    }
+}
+
+test "handoff 4: string and boolean extensions end to end runtime" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let both = bdtcg.ValueExtensions.default().with_string(true).with_boolean(true)
+        let opts_both = bdtcg.RuntimeOptions.default().with_extensions(both)
+
+        let pairs: [(str, std.json.Value); 2] = [
+            (bdtcg.STRING_TYPE, bdtcg.json_str("Sign in")),
+            (bdtcg.BOOLEAN_TYPE, bdtcg.json_bool(true)),
+        ]
+        for pair in pairs {
+            let tok = bdtcg.JsonObject.with_capacity(2)
+            tok.insert(r"$type", bdtcg.json_str(pair.0.clone()))
+            tok.insert(r"$value", pair.1.clone())
+            let doc = bdtcg.JsonObject.with_capacity(1)
+            doc.insert("x", tok.into_value())
+            let err_msg = try {
+                let _ = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc.into_value()))?.resolve([])?
+                ""
+            } catch {
+                e => e.to_str(),
+            }
+            assert err_msg == "token `x` in `tokens.json`: unsupported DTCG type `${pair.0}` for final 2025.10"
+        }
+
+        let full_raw = r#"{"label":{"$type":"dxn.dtcg.string","submit":{"$value":"Sign in"},"empty":{"$value":""},"braces":{"$value":"Hello {name}"},"cancel":{"$value":"{label.submit}"}},"visible":{"$type":"dxn.dtcg.boolean","$value":true},"hidden":{"$value":"{visible}"},"flags":{"$type":"dxn.dtcg.boolean","compact":{"$value":false}}}"#
+        let .Some(tokens) = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", full_raw, opts_both)?.resolve([])?.ready() else { assert false }
+        assert tokens.get_as<str>("label.submit")? == "Sign in"
+        assert tokens.get_as<str>("label.empty")? == ""
+        assert tokens.get_as<str>("label.braces")? == "Hello {name}"
+        assert tokens.get_as<str>("label.cancel")? == "Sign in"
+        assert tokens.get_as<bool>("visible")?
+        assert tokens.get_as<bool>("hidden")?
+        assert !(tokens.get_as<bool>("flags.compact")?)
+        let .Some(hid) = tokens.get_view("hidden") else { assert false }
+        assert hid.dtcg_type() == .Some(.Boolean)
+
+        let form = bdtcg.DtcgTokens.project<HrForm>(tokens, bdtcg.TypeRegistry.default())?
+        assert form.submit == "Sign in" && form.visible && form.compact == .Some(false)
+
+        let exported = tokens.to_document()
+        let .Some(again) = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", bdtcg.json_encode_value(exported), opts_both)?.resolve([])?.ready() else { assert false }
+        for t in tokens.items_view() {
+            let .Some(o) = again.get_view(t.path) else { assert false }
+            assert o.token_type == t.token_type && bdtcg.json_eq(o.value, t.value)
+        }
+        let fail_strict = try {
+            let _ = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(exported))?.resolve([])?
+            false
+        } catch {
+            err => !err.to_str().is_empty(),
+        }
+        assert fail_strict
+
+        let bads: [(str, str); 3] = [
+            (r#"{"n":{"$type":"number","$value":1},"s":{"$type":"dxn.dtcg.string","$value":"{n}"}}"#, "reference type mismatch: expected dxn.dtcg.string, found number"),
+            (r#"{"s":{"$type":"dxn.dtcg.string","$value":"on"},"b":{"$type":"dxn.dtcg.boolean","$value":"{s}"}}"#, "reference type mismatch: expected dxn.dtcg.boolean, found dxn.dtcg.string"),
+            (r#"{"s":{"$type":"dxn.dtcg.string","$value":"{missing}"}}"#, "missing"),
+        ]
+        for b in bads {
+            let ok = try {
+                let _ = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", b.0, opts_both)?.resolve([])?
+                false
+            } catch {
+                bdtcg.DtcgError.TokenType { message, .. } => message == b.1,
+                bdtcg.DtcgError.UnresolvedReference { target, .. } => target == b.1,
+                unexpected => fail unexpected,
+            }
+            assert ok
+        }
+        let typo_bad = try {
+            let _ = bdtcg.DtcgRuntime.from_json_with_options(
+                "tokens.json",
+                r#"{"family":{"$type":"dxn.dtcg.string","$value":"Inter"},"body":{"$type":"typography","$value":{"fontFamily":"{family}","fontSize":{"value":16,"unit":"px"},"fontWeight":400,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":1.5}}}"#,
+                opts_both,
+            )?.resolve([])?
+            false
+        } catch {
+            bdtcg.DtcgError.TokenType { path, .. } => path == "body",
+            unexpected => fail unexpected,
+        }
+        assert typo_bad
+    }
+}
+
+test "handoff 5: children follow merged structure of a resolver" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "r.json",
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"base","sources":[{"size":{"$type":"number","sm":{"$value":1},"lg":{"$value":3}}}]},{"type":"set","name":"more","sources":[{"size":{"md":{"$value":2},"sm":{"$value":0}}}]}]}"#,
+        )?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        let .Some(ch) = tokens.children("size") else { assert false }
+        let names: Vec<str> = []
+        for c in ch { names.push(c.name()) }
+        assert names == ["lg", "md", "sm"]
+        assert tokens.get_as<f64>("size.sm")? == 0.0
+    }
+}
+
+test "handoff 7: value extensions through default and full runtime profiles" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let ext_doc = bdtcg.json_encode_value(hr_ext_doc()?)
+        let h_default = try {
+            let _ = bdtcg.DtcgRuntime.from_json("tokens.json", ext_doc)?.resolve([])?
+            false
+        } catch {
+            bdtcg.DtcgError.TokenType { path, message, .. } => {
+                path == "heading" && message == "reference type mismatch: expected number, found dimension"
+            }
+            unexpected => fail unexpected,
+        }
+        assert h_default
+
+        let lit_err = try {
+            let doc = bdtcg.JsonObject.with_capacity(1)
+            let tok = bdtcg.JsonObject.with_capacity(2)
+            tok.insert(r"$type", bdtcg.json_str("typography"))
+            tok.insert(r"$value", hr_typography(jparse(r#"{"value":2,"unit":"rem"}"#)?))
+            doc.insert("literal", tok.into_value())
+            let _ = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc.into_value()))?.resolve([])?
+            false
+        } catch {
+            bdtcg.DtcgError.TokenType { path, .. } => path == "literal",
+            unexpected => fail unexpected,
+        }
+        let ov_err = try {
+            let _ = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"overlay":{"$type":"dxn.dtcg.blur","$value":{"kind":"layer","radius":{"value":4,"unit":"px"}}}}"#)?.resolve([])?
+            false
+        } catch {
+            bdtcg.DtcgError.TokenType { path, .. } => path == "overlay",
+            unexpected => fail unexpected,
+        }
+        assert lit_err && ov_err
+
+        let opts = bdtcg.RuntimeOptions.default().with_extensions(bdtcg.ValueExtensions.all())
+        let rt1 = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", ext_doc, opts)?
+        assert rt1.options() == opts
+        let .Some(t1) = rt1.resolve([])?.ready() else { assert false }
+        let .Some(h1) = t1.get_view("heading") else { assert false }
+        let .Some(o1) = t1.get_view("overlay") else { assert false }
+        assert bdtcg.json_eq(h1.value.get_view("lineHeight") ?? bdtcg.json_null(), jparse(r#"{"value":40,"unit":"px"}"#)?)
+        assert o1.token_type == .Some(bdtcg.BLUR_TYPE)
+
+        let rt2 = bdtcg.DtcgRuntime.with_options(opts)
+        rt2.provide_json("tokens.json", ext_doc)?
+        rt2.set_root("tokens.json")?
+        let .Some(t2) = rt2.resolve([])?.ready() else { assert false }
+        assert t2.eq_semantic(t1)
+
+        let lim = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default().with_max_tokens(7))
+        assert lim.options().extensions == bdtcg.ValueExtensions.default()
+        assert lim.limits().max_tokens == 7
+
+        let strict_cases: [(str, str); 5] = [
+            (r#"{"line":{"$type":"duration","$value":{"value":1,"unit":"s"}},"heading":{"$type":"typography","$value":{"fontFamily":"Inter","fontSize":{"value":32,"unit":"px"},"fontWeight":700,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":"{line}"}}}"#, "heading"),
+            (r#"{"heading":{"$type":"typography","$value":{"fontFamily":"Inter","fontSize":{"value":32,"unit":"px"},"fontWeight":700,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":{"value":40,"unit":"em"}}}}"#, "heading"),
+            (r#"{"overlay":{"$type":"dxn.dtcg.blur","$value":{"kind":"motion","radius":{"value":4,"unit":"px"}}}}"#, "overlay"),
+            (r#"{"other":{"$type":"dxn.dtcg.other","$value":1}}"#, "other"),
+            (r#"{"c":{"$type":"color","$value":{"colorSpace":"srgb","components":[0,0,0],"alpha":"{n}"}},"n":{"$type":"number","$value":1}}"#, "c"),
+        ]
+        for sc in strict_cases {
+            let reported = try {
+                let _ = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", sc.0, opts)?.resolve([])?
+                ""
+            } catch {
+                bdtcg.DtcgError.TokenType { path, .. } => path,
+                bdtcg.DtcgError.Token { path, .. } => path,
+                unexpected => unexpected.to_str(),
+            }
+            assert reported == sc.1
+        }
+    }
+}

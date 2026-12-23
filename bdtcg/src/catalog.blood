@@ -1,0 +1,314 @@
+namespace bdtcg
+
+// Document catalog storing JSON token/resolver documents and JS/TS module
+// source texts by normalized `ResourceId`, with atomic batch validation and
+// monotonic revision tracking.
+
+/// What a catalog document holds.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum DocumentKind {
+    /// A JSON document: a token document or a resolver.
+    Json
+    /// Source text of a JS (`.js`/`.mjs`) or TS (`.ts`/`.mts`) ES module that
+    /// token expressions import.
+    Module
+}
+
+pub fn DocumentKind.describe(me: DocumentKind) -> str {
+    match me {
+        .Json => "a JSON document",
+        .Module => "a module",
+    }
+}
+
+/// A document the caller must load before resolution can continue.
+@derive(std.Eq, std.Show)
+pub struct DocumentRequest {
+    pub resource_id: ResourceId
+    pub referenced_from: ResourceId
+    pub original_reference: str
+    pub kind: DocumentKind
+}
+
+/// The result of an operation that may need documents the catalog lacks.
+@derive(std.Eq, std.Show)
+pub enum Resolution<T> {
+    Ready(T)
+    Missing(Vec<DocumentRequest>)
+}
+
+/// Returns the ready value, or `.None` when documents are missing.
+pub fn Resolution.ready<T>(move me: Resolution<T>) -> Option<T> {
+    match move me {
+        .Ready(value) => .Some(move value),
+        .Missing(_) => .None,
+    }
+}
+
+/// Converts a ready value while keeping missing-document requests unchanged.
+pub fn Resolution.map<T, U>(move me: Resolution<T>, f: (move T) -> U) -> Resolution<U> {
+    match move me {
+        .Ready(value) => .Ready(f(move value)),
+        .Missing(requests) => .Missing(move requests),
+    }
+}
+
+/// Whether every required document was available and the value is ready.
+pub fn Resolution.is_ready<T>(me: Resolution<T>) -> bool {
+    match me {
+        .Ready(_) => true,
+        .Missing(_) => false,
+    }
+}
+
+/// Whether the caller must load documents before the value is ready.
+pub fn Resolution.is_missing<T>(me: Resolution<T>) -> bool {
+    match me {
+        .Ready(_) => false,
+        .Missing(_) => true,
+    }
+}
+
+/// Borrows the missing document requests, or `.None` when ready.
+pub fn Resolution.missing<T>(me: Resolution<T>) -> Option<view Vec<DocumentRequest>> {
+    match me {
+        .Ready(_) => .None,
+        .Missing(requests) => .Some(requests),
+    }
+}
+
+/// Clones the missing document requests, or `.None` when ready.
+pub fn Resolution.missing_cloned<T>(me: Resolution<T>) -> Option<Vec<DocumentRequest>> {
+    match me {
+        .Ready(_) => .None,
+        .Missing(requests) => .Some(requests.clone()),
+    }
+}
+
+/// One catalog entry: a JSON document or a module's source text.
+@derive(std.Eq)
+priv struct CatalogEntry {
+    pub kind: DocumentKind
+    pub text: str
+}
+
+/// In-memory catalog of logical documents keyed by normalized `ResourceId`.
+@derive(std.Eq)
+pub struct DocumentCatalog {
+    priv documents: Map<ResourceId, CatalogEntry>
+    priv revision: u64
+}
+
+pub fn DocumentCatalog.new() -> DocumentCatalog {
+    DocumentCatalog {
+        documents: Map.new(),
+        revision: 0,
+    }
+}
+
+pub fn DocumentCatalog.default() -> DocumentCatalog {
+    DocumentCatalog.new()
+}
+
+pub fn DocumentCatalog.is_empty(me: DocumentCatalog) -> bool {
+    me.documents.is_empty()
+}
+
+pub fn DocumentCatalog.len(me: DocumentCatalog) -> u64 {
+    me.documents.len()
+}
+
+/// Stores `text` as a document of `kind`; JSON is validated before insertion.
+/// An entry of the other kind at `id` is a kind mismatch and leaves the catalog
+/// unchanged.
+pub fn DocumentCatalog.provide(mut me: DocumentCatalog, id: ResourceId, kind: DocumentKind, text: str) fails { DtcgError } {
+    me.check_kind(id, kind)?
+    if kind == .Json {
+        validate_json_doc(id, text)?
+    }
+    me.documents.insert(id.clone(), CatalogEntry { kind, text: text.clone() })
+    me.revision = sat_add_u64(me.revision, 1)
+}
+
+/// Atomically validates and stores a batch of JSON documents. Duplicate IDs,
+/// kind mismatches, or invalid JSON reject the entire batch without mutation.
+pub fn DocumentCatalog.provide_batch(mut me: DocumentCatalog, documents: [(ResourceId, str)]) fails { DtcgError } {
+    let seen: Set<ResourceId> = Set.new()
+    for entry in documents {
+        if !seen.insert(entry.0.clone()) {
+            fail .DuplicateDocument { resource: entry.0.clone() }
+        }
+        me.check_kind(entry.0, .Json)?
+        validate_json_doc(entry.0, entry.1)?
+    }
+    for entry in documents {
+        me.documents.insert(entry.0.clone(), CatalogEntry { kind: .Json, text: entry.1.clone() })
+    }
+    me.revision = sat_add_u64(me.revision, 1)
+}
+
+/// Replaces the document of `kind` at `id`, which must already exist.
+pub fn DocumentCatalog.replace(mut me: DocumentCatalog, id: ResourceId, kind: DocumentKind, text: str) fails { DtcgError } {
+    if !me.documents.contains(id) {
+        fail .UnknownDocument { resource: id.clone() }
+    }
+    me.provide(id, kind, text)?
+}
+
+/// Removes the document at `id`, failing if absent.
+pub fn DocumentCatalog.remove(mut me: DocumentCatalog, id: ResourceId) fails { DtcgError } {
+    match me.documents.remove(id) {
+        .Some(_) => {
+            me.revision = sat_add_u64(me.revision, 1)
+        }
+        .None => fail .UnknownDocument { resource: id.clone() },
+    }
+}
+
+/// Returns the JSON text at `id`, or `.None` if absent or holding a module.
+pub fn DocumentCatalog.get(me: DocumentCatalog, id: ResourceId) -> Option<str> {
+    match me.documents.get_view(id) {
+        .Some(entry) if entry.kind == .Json => .Some(entry.text.clone()),
+        _ => .None,
+    }
+}
+
+/// Returns the JSON text at `id`, failing when `id` holds a module.
+pub fn DocumentCatalog.json(me: DocumentCatalog, id: ResourceId) -> Option<str> fails { DtcgError } {
+    match me.documents.get_view(id) {
+        .Some(entry) => {
+            if entry.kind == .Module {
+                fail .InvalidDocument {
+                    resource: id.clone(),
+                    message: "the catalog holds it as a module, not a JSON document",
+                }
+            }
+            .Some(entry.text.clone())
+        }
+        .None => .None,
+    }
+}
+
+/// Returns the module source text at `id`, or `.None` if absent or holding JSON.
+pub fn DocumentCatalog.module(me: DocumentCatalog, id: ResourceId) -> Option<str> {
+    match me.documents.get_view(id) {
+        .Some(entry) if entry.kind == .Module => .Some(entry.text.clone()),
+        _ => .None,
+    }
+}
+
+/// Returns the kind of the entry at `id`, if present.
+pub fn DocumentCatalog.kind(me: DocumentCatalog, id: ResourceId) -> Option<DocumentKind> {
+    match me.documents.get_view(id) {
+        .Some(entry) => .Some(entry.kind),
+        .None => .None,
+    }
+}
+
+/// Returns all document IDs in sorted POSIX path order.
+pub fn DocumentCatalog.ids(me: DocumentCatalog) -> Vec<ResourceId> {
+    let out: Vec<ResourceId> = Vec.with_capacity<ResourceId>(me.documents.len())
+    for k in me.documents.keys_view() {
+        out.push(k.clone())
+    }
+    out.sort_by { a, b => std.text.cmp(a.as_str(), b.as_str()) }
+    out
+}
+
+pub fn DocumentCatalog.contains(me: DocumentCatalog, id: ResourceId) -> bool {
+    me.documents.contains(id)
+}
+
+pub fn DocumentCatalog.revision(me: DocumentCatalog) -> u64 {
+    me.revision
+}
+
+priv fn DocumentCatalog.check_kind(me: DocumentCatalog, id: ResourceId, kind: DocumentKind) fails { DtcgError } {
+    match me.kind(id) {
+        .Some(existing) if existing != kind => {
+            fail .InvalidDocument {
+                resource: id.clone(),
+                message: "the catalog holds it as ${existing.describe()}, not ${kind.describe()}",
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parses a JSON document with `serde_json` `preserve_order` last-key-wins semantics.
+pub fn parse_document(id: ResourceId, json: str) -> std.json.Value fails { DtcgError } {
+    parse_json_last_wins(json) catch {
+        std.json.Bad { at, expected, .. } => fail .InvalidJson {
+            resource: id.clone(),
+            message: "expected $expected at byte $at",
+        },
+    }
+}
+
+priv fn validate_json_doc(id: ResourceId, json: str) fails { DtcgError } {
+    let _ = parse_document(id, json)?
+}
+
+/// Saturating `u64` addition.
+pub fn sat_add_u64(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b {
+        std.u64.MAX
+    } else {
+        a + b
+    }
+}
+
+/// Checked `u64` multiplication returning `.None` on overflow.
+pub fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
+    if a == 0 || b == 0 {
+        return .Some(0)
+    }
+    if a > std.u64.MAX / b {
+        return .None
+    }
+    .Some(a * b)
+}
+
+/// Checks whether a JSON value is an object with string key `key`.
+pub fn json_object_has_key(value: std.json.Value, key: str) -> bool {
+    match value {
+        .Object { .. } => value.get_view(key).is_some(),
+        _ => false,
+    }
+}
+
+/// Collects object keys in insertion order (after collapsing duplicates last-key-wins).
+pub fn json_object_keys(value: std.json.Value) -> Vec<str> {
+    match value {
+        .Object { keys, .. } => {
+            let n = std.buf.len<str>(keys)
+            let out: Vec<str> = Vec.with_capacity<str>(n)
+            let pos: Map<str, u64> = Map.new()
+            for i in 0u64..n {
+                let k = std.buf.get<str>(keys, i)
+                if !pos.contains(k) {
+                    let idx = out.len()
+                    pos.insert(k.clone(), idx)
+                    out.push(k.clone())
+                }
+            }
+            out
+        }
+        _ => [],
+    }
+}
+
+/// Sorts `DocumentRequest` values by `resource_id` (matching Rust `BTreeMap` order).
+pub fn sort_requests(move requests: Vec<DocumentRequest>) -> Vec<DocumentRequest> {
+    let out = requests
+    out.sort_by { a, b => std.text.cmp(a.resource_id.as_str(), b.resource_id.as_str()) }
+    out
+}
+
+/// Builds a canonical `str` key for a `Map<str, u64>` or `Set<str>` from length-prefixed parts.
+pub fn push_len_prefixed(mut out: std.bytes.Bytes, s: str) {
+    out.push_u64(s.len())
+    out.push_byte(':')
+    out.push_str(s)
+    out.push_byte(';')
+}

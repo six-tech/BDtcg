@@ -1,0 +1,317 @@
+namespace bdtcg.tests
+
+// Official DTCG 2025.10 conformance corpus (220 format + 30 resolver = 250
+// fixtures). KNOWN_GAPS MUST remain empty.
+
+priv const FORMAT_FIXTURES: u64 = 220
+priv const RESOLVER_FIXTURES: u64 = 30
+
+@derive(Copy, std.Eq)
+priv enum CorpusSuite {
+    Format
+    Resolver
+}
+
+priv struct CorpusFixture {
+    pub suite: CorpusSuite
+    pub id: str
+    pub purpose: str
+    pub input: str
+    pub positive: bool
+}
+
+priv enum CorpusOutcome {
+    Accepted
+    Rejected { error: str }
+    Missing { docs: str }
+}
+
+priv fn CorpusOutcome.to_str(me: CorpusOutcome) -> str {
+    match me {
+        .Accepted => "accepted",
+        .Rejected { error } => "rejected: $error",
+        .Missing { docs } => "missing documents: $docs",
+    }
+}
+
+priv fn load_corpus_fixtures() -> Vec<CorpusFixture> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let root = find_dtcg_suite_root()?
+    let index = jparse(read_to_string(std.path.join(root, "manifest.json"))?)?
+    let fixtures: Vec<CorpusFixture> = []
+    let .Some(manifests_v) = index.get_view("manifests") else {
+        assert false
+    }
+    let .List { items: manifests } = manifests_v else {
+        assert false
+    }
+    for i in 0u64..std.buf.len<std.json.Value>(manifests) {
+        let m = std.buf.get<std.json.Value>(manifests, i)
+        let suite_id = bdtcg.json_get_str(m, "id") ?? ""
+        let suite: CorpusSuite = if suite_id == "format" {
+            .Format
+        } else if suite_id == "resolver" {
+            .Resolver
+        } else {
+            assert false
+        }
+        let rel_file = bdtcg.json_get_str(m, "file") ?? ""
+        let file = std.path.join(root, rel_file)
+        let dir = std.path.parent(file) catch { std.NotFound { .. } => root }
+        let manifest_doc = jparse(read_to_string(file)?)?
+        let .Some(tests_v) = manifest_doc.get_view("tests") else {
+            assert false
+        }
+        let .List { items: tests } = tests_v else {
+            assert false
+        }
+        for j in 0u64..std.buf.len<std.json.Value>(tests) {
+            let t = std.buf.get<std.json.Value>(tests, j)
+            let kind = bdtcg.json_get_str(t, "type") ?? ""
+            let positive = if kind == "PositiveEvaluationTest" {
+                true
+            } else if kind == "NegativeEvaluationTest" {
+                false
+            } else {
+                assert false
+            }
+            fixtures.push(CorpusFixture {
+                suite,
+                id: bdtcg.json_get_str(t, "id") ?? "",
+                purpose: bdtcg.json_get_str(t, "purpose") ?? "",
+                input: std.path.join(dir, bdtcg.json_get_str(t, "input") ?? ""),
+                positive,
+            })
+        }
+    }
+    fixtures
+}
+
+priv fn describe_tokens_res(res: bdtcg.Resolution<bdtcg.ResolvedTokens>) -> CorpusOutcome {
+    match res {
+        .Ready(_) => .Accepted,
+        .Missing(reqs) => {
+            let names: Vec<str> = []
+            for r in reqs {
+                names.push(r.resource_id.as_str())
+            }
+            .Missing { docs: std.text.join(names, ", ") }
+        }
+    }
+}
+
+priv fn describe_unit_res(res: bdtcg.Resolution<()>) -> CorpusOutcome {
+    match res {
+        .Ready(_) => .Accepted,
+        .Missing(reqs) => {
+            let names: Vec<str> = []
+            for r in reqs {
+                names.push(r.resource_id.as_str())
+            }
+            .Missing { docs: std.text.join(names, ", ") }
+        }
+    }
+}
+
+priv fn evaluate_fixture(fixture: CorpusFixture) -> CorpusOutcome needs { std.sys.Fs, bdtcg.ExprHook } fails { std.sys.IoError, std.Malformed } {
+    let json = read_to_string(fixture.input)?
+    let rt_opt: Option<bdtcg.DtcgRuntime> = try {
+        Option.Some(bdtcg.DtcgRuntime.from_json("fixture.json", json)?)
+    } catch {
+        err => return .Rejected { error: err.to_str() },
+    }
+    let .Some(runtime) = rt_opt else {
+        return .Rejected { error: "failed to construct runtime" }
+    }
+    match fixture.suite {
+        .Format => {
+            try {
+                describe_tokens_res(runtime.resolve([])?)
+            } catch {
+                err => .Rejected { error: err.to_str() },
+            }
+        }
+        .Resolver => {
+            let complete = try {
+                describe_unit_res(runtime.validate_complete()?)
+            } catch {
+                err => return .Rejected { error: err.to_str() },
+            }
+            match complete {
+                .Accepted => {}
+                other => return other,
+            }
+            let axes_res = try {
+                runtime.modifiers()?
+            } catch {
+                err => return .Rejected { error: err.to_str() },
+            }
+            let axes = match axes_res {
+                .Ready(a) => a,
+                .Missing(reqs) => {
+                    let names: Vec<str> = []
+                    for r in reqs {
+                        names.push(r.resource_id.as_str())
+                    }
+                    return .Missing { docs: std.text.join(names, ", ") }
+                }
+            }
+            let selection: Vec<(str, str)> = []
+            for axis in axes {
+                let ctx_opt: Option<str> = match axis.default {
+                    .Some(d) => .Some(d.clone()),
+                    .None => if !axis.contexts.is_empty() { .Some(axis.contexts[0].clone()) } else { .None },
+                }
+                match ctx_opt {
+                    .Some(ctx) => selection.push((axis.name.clone(), move ctx)),
+                    .None => {}
+                }
+            }
+            try {
+                describe_tokens_res(runtime.resolve(selection)?)
+            } catch {
+                err => .Rejected { error: err.to_str() },
+            }
+        }
+    }
+}
+
+priv fn meets_expectation(fixture: CorpusFixture, outcome: CorpusOutcome) -> bool {
+    match outcome {
+        .Accepted => fixture.positive,
+        .Rejected { .. } => !fixture.positive,
+        .Missing { .. } => false,
+    }
+}
+
+test "official corpus matches empty KNOWN_GAPS exactly (250/250)" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, bdtcg.ExprHook.Disabled } {
+        let fixtures = load_corpus_fixtures()?
+        let format_count: u64 = 0
+        let resolver_count: u64 = 0
+        for f in fixtures {
+            if f.suite == .Format {
+                format_count += 1
+            } else {
+                resolver_count += 1
+            }
+        }
+        assert format_count == FORMAT_FIXTURES
+        assert resolver_count == RESOLVER_FIXTURES
+
+        let passed: u64 = 0
+        let mismatches: Vec<str> = []
+        for f in fixtures {
+            let outcome = evaluate_fixture(f)?
+            if meets_expectation(f, outcome) {
+                passed += 1
+            } else {
+                let expect = if f.positive { "accept" } else { "reject" }
+                mismatches.push("- ${f.id} (expected $expect): ${f.purpose}\n  observed: ${outcome.to_str()}")
+            }
+        }
+        if !mismatches.is_empty() {
+            std.sys.Stdio.eprintln(std.text.join(mismatches, "\n"))
+        }
+        std.sys.Stdio.eprintln("official corpus: $passed passed, 0 known gaps")
+        assert mismatches.is_empty()
+        assert passed == 250
+    }
+}
+
+test "vendored fixtures keep upstream LF line endings" {
+    provide { std.sys.SystemFs } {
+        let root = find_dtcg_suite_root()?
+        let files = collect_files_recursive(root)?
+        assert files.len() == 3 + FORMAT_FIXTURES + RESOLVER_FIXTURES
+        for path in files {
+            assert_lf_only(path, read_bytes(path)?)
+        }
+    }
+}
+
+test "string schema is accepted and ignored at document root" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = bdtcg.json_encode_value(jparse(r#"{"$schema":"https://www.designtokens.org/schemas/2025.10/format.json","size":{"$type":"number","$value":4}}"#)?)
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+        assert tokens.len() == 1
+        let .Some(tok) = tokens.get("size") else { assert false }
+        assert bdtcg.json_eq(tok.value, bdtcg.json_i64(4))
+
+        let layered = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"base","sources":[{"$ref":"base.json"}]}]}"#,
+        )?
+        layered.provide_json("base.json", r#"{"$schema":"format.json","size":{"$type":"number","$value":8}}"#)?
+        let .Some(ltokens) = layered.resolve([])?.ready() else { assert false }
+        let .Some(ltok) = ltokens.get("size") else { assert false }
+        assert bdtcg.json_eq(ltok.value, bdtcg.json_i64(8))
+    }
+}
+
+test "schema is rejected off document root or when not a string" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let e1 = try {
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"$schema":1,"size":{"$type":"number","$value":4}}"#)?
+            let _ = rt.resolve([])?
+            ""
+        } catch {
+            bdtcg.DtcgError.Token { path, message, .. } => "$path|$message",
+            unexpected => unexpected.to_str(),
+        }
+        assert e1 == "|`$$schema` must be a string"
+
+        let e2 = try {
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"size":{"$schema":"x","small":{"$type":"number","$value":4}}}"#)?
+            let _ = rt.resolve([])?
+            ""
+        } catch {
+            bdtcg.DtcgError.Token { path, message, .. } => "$path|$message",
+            unexpected => unexpected.to_str(),
+        }
+        assert e2 == "size|unknown reserved property `$$schema`"
+
+        let e3 = try {
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"size":{"$schema":"x","$type":"number","$value":4}}"#)?
+            let _ = rt.resolve([])?
+            ""
+        } catch {
+            bdtcg.DtcgError.Token { path, message, .. } => "$path|$message",
+            unexpected => unexpected.to_str(),
+        }
+        assert e3 == "size|unknown reserved property `$$schema`"
+    }
+}
+
+test "schema in fragment and inline sources is not a document root" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let frag = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"base","sources":[{"$ref":"library.json#/palette"}]}]}"#,
+        )?
+        frag.provide_json("library.json", r#"{"palette":{"$schema":"x","red":{"$type":"number","$value":1}}}"#)?
+        let e1 = try { let _ = frag.resolve([])?; "" } catch {
+            bdtcg.DtcgError.Token { message, .. } => message,
+            unexpected => unexpected.to_str(),
+        }
+        assert e1 == "unknown reserved property `$$schema`"
+
+        let inline = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"base","sources":[{"$schema":"x","red":{"$type":"number","$value":1}}]}]}"#,
+        )?
+        let e2 = try { let _ = inline.resolve([])?; "" } catch {
+            bdtcg.DtcgError.Token { message, .. } => message,
+            unexpected => unexpected.to_str(),
+        }
+        assert e2 == "unknown reserved property `$$schema`"
+
+        let tokens = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"a":{"$type":"number","$value":1}}"#)?
+        let src = jparse(r#"{"$schema":"x","b":{"$type":"number","$value":2}}"#)?
+        let e3 = try { let _ = tokens.preview_source(src, [])?; "" } catch {
+            bdtcg.DtcgError.Token { message, .. } => message,
+            unexpected => unexpected.to_str(),
+        }
+        assert e3 == "unknown reserved property `$$schema`"
+    }
+}

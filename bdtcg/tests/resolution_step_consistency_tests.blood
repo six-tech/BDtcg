@@ -1,0 +1,113 @@
+namespace bdtcg.tests
+
+priv fn rsc_assert_invalid_everywhere(doc_raw: str, expected: str) needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json("root.json", doc_raw)?
+    let ok1 = try { let _ = rt.modifiers()?; false } catch {
+        bdtcg.DtcgError.InvalidDocument { message, .. } => message == expected,
+        unexpected => fail unexpected,
+    }
+    let ok2 = try { let _ = rt.normalize_selection([])?; false } catch {
+        bdtcg.DtcgError.InvalidDocument { message, .. } => message == expected,
+        unexpected => fail unexpected,
+    }
+    let ok3 = try { let _ = rt.resolve([])?; false } catch {
+        bdtcg.DtcgError.InvalidDocument { message, .. } => message == expected,
+        unexpected => fail unexpected,
+    }
+    let ok4 = try { let _ = rt.validate_complete()?; false } catch {
+        bdtcg.DtcgError.InvalidDocument { message, .. } => message == expected,
+        unexpected => fail unexpected,
+    }
+    assert ok1 && ok2 && ok3 && ok4
+}
+
+test "a ref step override defines the modifier for every api" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let docs: [str; 2] = [
+            r##"{"version":"2025.10","modifiers":{"theme":{"contexts":{"light":[{"value":{"$type":"number","$value":1}}],"dark":[{"value":{"$type":"number","$value":2}}]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme","default":"dark"}]}"##,
+            r##"{"version":"2025.10","modifiers":{"theme":{"default":"light","contexts":{"light":[{"value":{"$type":"number","$value":1}}],"dark":[{"value":{"$type":"number","$value":2}}]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme","default":"dark"}]}"##,
+        ]
+        for raw in docs {
+            let rt = bdtcg.DtcgRuntime.from_json("root.json", raw)?
+            let .Some(tokens) = rt.resolve([])?.ready() else { assert false }
+            let .Some(v) = tokens.get_view("value") else { assert false }
+            assert bdtcg.json_eq(v.value, bdtcg.json_i64(2))
+            let .Some(norm) = rt.normalize_selection([])?.ready() else { assert false }
+            assert norm == [("theme", "dark")]
+            let .Some(axes) = rt.modifiers()?.ready() else { assert false }
+            assert axes.len() == 1
+            assert axes[0].default == .Some("dark")
+            assert rt.validate_complete()?.is_ready()
+            let .Some(light) = rt.resolve([("theme", "light")])?.ready() else { assert false }
+            let .Some(lv) = light.get_view("value") else { assert false }
+            assert bdtcg.json_eq(lv.value, bdtcg.json_i64(1))
+            assert rt.inspect_source(jparse(r#"{"value":{"$type":"number","$value":9}}"#)?, [])?.is_ready()
+        }
+
+        let ov = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r##"{"version":"2025.10","modifiers":{"theme":{"contexts":{"light":[],"dark":[]},"default":"light"}},"resolutionOrder":[{"$ref":"#/modifiers/theme","contexts":{"a":[{"value":{"$type":"number","$value":1}}],"b":[{"value":{"$type":"number","$value":2}}]},"default":"b"}]}"##,
+        )?
+        let .Some(axes) = ov.modifiers()?.ready() else { assert false }
+        assert axes[0].contexts == ["a", "b"]
+        let .Some(norm) = ov.normalize_selection([("theme", "a")])?.ready() else { assert false }
+        assert norm == [("theme", "a")]
+        let .Some(toks) = ov.resolve([("theme", "a")])?.ready() else { assert false }
+        let .Some(va) = toks.get_view("value") else { assert false }
+        assert bdtcg.json_eq(va.value, bdtcg.json_i64(1))
+    }
+}
+
+test "duplicate and unnamed modifiers are rejected everywhere" {
+    provide { bdtcg.ExprHook.Disabled } {
+        rsc_assert_invalid_everywhere(
+            r##"{"version":"2025.10","modifiers":{"theme":{"contexts":{"light":[],"dark":[]},"default":"light"}},"resolutionOrder":[{"$ref":"#/modifiers/theme"},{"type":"modifier","name":"theme","contexts":{"a":[],"b":[]},"default":"a"}]}"##,
+            "resolutionOrder defines modifier `theme` more than once",
+        )?
+        rsc_assert_invalid_everywhere(
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"modifier","contexts":{"a":[],"b":[]},"default":"a"}]}"#,
+            "inline resolution step requires `name`",
+        )?
+    }
+}
+
+test "a token document with a modifiers group has no axes" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", r#"{"modifiers":{"$type":"number","scale":{"$value":2}}}"#)?
+        let .Some(axes) = rt.modifiers()?.ready() else { assert false }
+        assert axes.is_empty()
+        let .Some(norm) = rt.normalize_selection([])?.ready() else { assert false }
+        assert norm.is_empty()
+        assert rt.resolve([])?.is_ready()
+    }
+}
+
+test "reference sites follow overrides of referenced resolvers" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "root.json",
+            r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"brand","sources":[{"$ref":"brand.resolver.json","sets":{"base":{"sources":[{"$ref":"override.json"}]}}}]}]}"#,
+        )?
+        rt.provide_json(
+            "brand.resolver.json",
+            r##"{"version":"2025.10","sets":{"base":{"sources":[{"$ref":"original.json"}]}},"resolutionOrder":[{"$ref":"#/sets/base"}]}"##,
+        )?
+        rt.provide_json("override.json", r#"{"value":{"$type":"number","$value":3}}"#)?
+        let .Some(refs) = rt.source_references()?.ready() else { assert false }
+        let found_override = false
+        for r in refs {
+            let tgt = r.reference().resource_id().as_str()
+            assert tgt != "original.json"
+            if tgt == "override.json"
+                && (r.origin().resource().map { move id => id.as_str() }) == .Some("root.json")
+                && r.origin().pointer() == r"/resolutionOrder/0/sources/0/sets/base/sources/0/$ref"
+            {
+                found_override = true
+            }
+        }
+        assert found_override
+        let .Some(toks) = rt.resolve([])?.ready() else { assert false }
+        let .Some(v) = toks.get_view("value") else { assert false }
+        assert bdtcg.json_eq(v.value, bdtcg.json_i64(3))
+    }
+}

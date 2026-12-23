@@ -1,0 +1,124 @@
+namespace bdtcg.tests
+
+priv fn tm_single(doc: std.json.Value) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let .Some(t) = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(doc))?.resolve([])?.ready() else { assert false }
+    t
+}
+
+priv fn tm_layered(sources: [std.json.Value]) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let refs: Vec<std.json.Value> = []
+    for i in 0u64..sources.len() {
+        let o = bdtcg.JsonObject.with_capacity(1)
+        o.insert(r"$ref", bdtcg.json_str("s$i.json"))
+        refs.push(o.into_value())
+    }
+    let step = bdtcg.JsonObject.new()
+    step.insert("type", bdtcg.json_str("set"))
+    step.insert("name", bdtcg.json_str("all"))
+    step.insert("sources", bdtcg.json_list_from_vec(move refs))
+    let root = bdtcg.JsonObject.new()
+    root.insert("version", bdtcg.json_str("2025.10"))
+    root.insert("resolutionOrder", bdtcg.json_list_from_vec([step.into_value()]))
+    let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(root.into_value()))?
+    for i in 0u64..sources.len() {
+        rt.provide_json("s$i.json", bdtcg.json_encode_value(sources[i]))?
+    }
+    let .Some(t) = rt.resolve([])?.ready() else { assert false }
+    t
+}
+
+test "tokens expose their own description deprecation and extensions" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = tm_single(jparse(r#"{"g":{"$type":"number","$description":"group text","$extensions":{"group":true},"plain":{"$value":1},"described":{"$value":2,"$description":"token text","$extensions":{"k":1}},"flagged":{"$value":3,"$deprecated":true},"reasoned":{"$value":4,"$deprecated":"Use {g.plain}"},"kept":{"$value":5,"$deprecated":false}}}"#)?)?
+        let .Some(plain) = tokens.get_view("g.plain") else { assert false }
+        assert plain.description.is_none()
+        assert plain.extensions.is_null()
+        assert plain.deprecated == .NotDeprecated
+
+        let .Some(desc) = tokens.get_view("g.described") else { assert false }
+        assert desc.description == .Some("token text")
+        assert bdtcg.json_eq(desc.extensions, jparse(r#"{"k":1}"#)?)
+
+        let .Some(flag) = tokens.get_view("g.flagged") else { assert false }
+        let .Some(reas) = tokens.get_view("g.reasoned") else { assert false }
+        let .Some(kept) = tokens.get_view("g.kept") else { assert false }
+        assert flag.deprecated == .Deprecated
+        assert reas.deprecated == .DeprecatedWithReason { reason: "Use {g.plain}" }
+        assert reas.deprecated.reason() == .Some("Use {g.plain}")
+        assert reas.deprecated.is_deprecated()
+        assert !kept.deprecated.is_deprecated()
+    }
+}
+
+test "group deprecation is inherited until a nearer value overrides it" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = tm_single(jparse(r#"{"legacy":{"$type":"number","$deprecated":"Use the new scale","a":{"$value":1},"b":{"$value":2,"$deprecated":false},"c":{"$value":3,"$deprecated":true},"inner":{"$deprecated":false,"d":{"$value":4},"deeper":{"$deprecated":true,"e":{"$value":5}}}}}"#)?)?
+        let .Some(a) = tokens.get_view("legacy.a") else { assert false }
+        let .Some(b) = tokens.get_view("legacy.b") else { assert false }
+        let .Some(c) = tokens.get_view("legacy.c") else { assert false }
+        let .Some(d) = tokens.get_view("legacy.inner.d") else { assert false }
+        let .Some(e) = tokens.get_view("legacy.inner.deeper.e") else { assert false }
+        assert a.deprecated == .DeprecatedWithReason { reason: "Use the new scale" }
+        assert b.deprecated == .NotDeprecated
+        assert c.deprecated == .Deprecated
+        assert d.deprecated == .NotDeprecated
+        assert e.deprecated == .Deprecated
+    }
+}
+
+test "deprecation is evaluated on merged structure and through extends" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = tm_layered([
+            jparse(r#"{"old":{"$type":"number","a":{"$value":1}}}"#)?,
+            jparse(r#"{"old":{"$deprecated":true,"b":{"$value":2}}}"#)?,
+            jparse(r#"{"base":{"$type":"number","$deprecated":"base is retired","$description":"base","x":{"$value":1}},"derived":{"$extends":"{base}","y":{"$value":2}},"revived":{"$extends":"{base}","$deprecated":false,"z":{"$value":3}}}"#)?,
+        ])?
+        let .Some(oa) = tokens.get_view("old.a") else { assert false }
+        let .Some(ob) = tokens.get_view("old.b") else { assert false }
+        let .Some(dx) = tokens.get_view("derived.x") else { assert false }
+        let .Some(dy) = tokens.get_view("derived.y") else { assert false }
+        let .Some(rx) = tokens.get_view("revived.x") else { assert false }
+        let retired: bdtcg.Deprecation = .DeprecatedWithReason { reason: "base is retired" }
+        assert oa.deprecated == .Deprecated
+        assert ob.deprecated == .Deprecated
+        assert dx.deprecated == retired
+        assert dy.deprecated == retired
+        assert rx.deprecated == .NotDeprecated
+        let .Some(dg) = tokens.group_view("derived") else { assert false }
+        assert dg.description == .Some("base")
+        assert dg.deprecated == .Some(retired)
+        assert dg.token_type == .Some("number")
+        let .Some(rg) = tokens.group_view("revived") else { assert false }
+        assert rg.deprecated == .Some(.NotDeprecated)
+    }
+}
+
+test "groups with resolved tokens are listed in path order" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let tokens = tm_single(jparse(r#"{"$description":"root","$extensions":{"vendor":{"x":1}},"z":{"$type":"number","t":{"$value":1}},"a":{"$type":"color","$description":"colors","nested":{"t":{"$value":{"colorSpace":"srgb","components":[0,0,0]}}},"empty":{}},"unused":{"$description":"no tokens"}}"#)?)?
+        let gpaths: Vec<str> = []
+        for g in tokens.groups_view() { gpaths.push(g.path.clone()) }
+        assert gpaths == ["", "a", "a.nested", "z"]
+        let .Some(root) = tokens.group_view("") else { assert false }
+        assert root.description == .Some("root")
+        assert bdtcg.json_eq(root.extensions, jparse(r#"{"vendor":{"x":1}}"#)?)
+        assert root.token_type.is_none()
+        assert root.deprecated.is_none()
+        let .Some(nested) = tokens.group_view("a.nested") else { assert false }
+        assert nested.token_type == .Some("color")
+        assert nested.description.is_none()
+        assert nested.extensions.is_null()
+        assert tokens.group_view("a.empty").is_none()
+        assert tokens.group_view("unused").is_none()
+        assert tokens.group_view("missing").is_none()
+    }
+}
+
+test "metadata does not change the fingerprint" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let plain = tm_single(jparse(r#"{"g":{"$type":"number","t":{"$value":1}}}"#)?)?
+        let annotated = tm_single(jparse(r#"{"g":{"$type":"number","$description":"g","$deprecated":true,"$extensions":{"k":1},"t":{"$value":1,"$description":"t","$deprecated":"x","$extensions":{"k":2}}}}"#)?)?
+        assert plain.fingerprint() == annotated.fingerprint()
+        assert !plain.eq_semantic(annotated)
+    }
+}

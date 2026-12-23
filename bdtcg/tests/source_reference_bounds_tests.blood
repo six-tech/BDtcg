@@ -1,0 +1,313 @@
+namespace bdtcg.tests
+
+// Wall-clock and bound checks for `DtcgRuntime.source_references()`.
+// Upstream thresholds (< 2s / < 5s) are enforced verbatim.
+
+priv fn bounds_root(m: u64) -> str {
+    let sources: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(m)
+    for i in 0u64..m {
+        let obj = bdtcg.JsonObject.with_capacity(2)
+        obj.insert(r"$ref", bdtcg.json_str("nested.json"))
+        obj.insert("description", bdtcg.json_str("copy $i"))
+        sources.push(obj.into_value())
+    }
+    let base = bdtcg.JsonObject.with_capacity(1)
+    base.insert("sources", bdtcg.json_list_from_vec(move sources))
+    let sets = bdtcg.JsonObject.with_capacity(1)
+    sets.insert("base", base.into_value())
+    let step = bdtcg.JsonObject.with_capacity(1)
+    step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+    let order: Vec<std.json.Value> = [step.into_value()]
+    let doc = bdtcg.JsonObject.new()
+    doc.insert("version", bdtcg.json_str("2025.10"))
+    doc.insert("sets", sets.into_value())
+    doc.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+    bdtcg.json_encode_value(doc.into_value())
+}
+
+priv fn bounds_nested(n: u64) -> std.json.Value {
+    let sources: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+    let defs = bdtcg.JsonObject.with_capacity(n)
+    for j in 0u64..n {
+        let ref_obj = bdtcg.JsonObject.with_capacity(1)
+        ref_obj.insert(r"$ref", bdtcg.json_str("#/$$defs/t$j"))
+        sources.push(ref_obj.into_value())
+        let tok = bdtcg.JsonObject.with_capacity(2)
+        tok.insert(r"$type", bdtcg.json_str("number"))
+        tok.insert(r"$value", bdtcg.json_u64(j))
+        let wrap = bdtcg.JsonObject.with_capacity(1)
+        wrap.insert("n$j", tok.into_value())
+        defs.insert("t$j", wrap.into_value())
+    }
+    let base = bdtcg.JsonObject.with_capacity(1)
+    base.insert("sources", bdtcg.json_list_from_vec(move sources))
+    let sets = bdtcg.JsonObject.with_capacity(1)
+    sets.insert("base", base.into_value())
+    let step = bdtcg.JsonObject.with_capacity(1)
+    step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+    let order: Vec<std.json.Value> = [step.into_value()]
+    let doc = bdtcg.JsonObject.new()
+    doc.insert("version", bdtcg.json_str("2025.10"))
+    doc.insert(r"$defs", defs.into_value())
+    doc.insert("sets", sets.into_value())
+    doc.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+    doc.into_value()
+}
+
+priv fn bounds_runtime(limits: bdtcg.RuntimeLimits, m: u64, n: u64) -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.with_limits(limits)
+    rt.provide_json("root.json", bounds_root(m))?
+    rt.provide_json("nested.json", bdtcg.json_encode_value(bounds_nested(n)))?
+    rt.set_root("root.json")?
+    rt
+}
+
+priv fn inline_resolver_json(n: u64) -> str {
+    let sources: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+    for j in 0u64..n {
+        let tok = bdtcg.JsonObject.with_capacity(2)
+        tok.insert(r"$type", bdtcg.json_str("number"))
+        tok.insert(r"$value", bdtcg.json_u64(j))
+        let wrap = bdtcg.JsonObject.with_capacity(1)
+        wrap.insert("n$j", tok.into_value())
+        sources.push(wrap.into_value())
+    }
+    let base = bdtcg.JsonObject.with_capacity(1)
+    base.insert("sources", bdtcg.json_list_from_vec(move sources))
+    let sets = bdtcg.JsonObject.with_capacity(1)
+    sets.insert("base", base.into_value())
+    let step = bdtcg.JsonObject.with_capacity(1)
+    step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+    let order: Vec<std.json.Value> = [step.into_value()]
+    let doc = bdtcg.JsonObject.new()
+    doc.insert("version", bdtcg.json_str("2025.10"))
+    doc.insert("sets", sets.into_value())
+    doc.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+    bdtcg.json_encode_value(doc.into_value())
+}
+
+test "every authored site is listed once" {
+    let rt = bounds_runtime(bdtcg.RuntimeLimits.default(), 4, 3)?
+    let .Some(sites) = rt.source_references()?.ready() else { assert false }
+    assert sites.len() == 7
+    let keys: Vec<str> = []
+    for s in sites {
+        let .Some(res) = s.origin().resource() else { assert false }
+        keys.push("${res.as_str()}|${s.origin().pointer()}")
+    }
+    keys.sort_by { a, b => std.text.cmp(a, b) }
+    let expected: Vec<str> = [
+        "nested.json|/sets/base/sources/0/$$ref",
+        "nested.json|/sets/base/sources/1/$$ref",
+        "nested.json|/sets/base/sources/2/$$ref",
+        "root.json|/sets/base/sources/0/$$ref",
+        "root.json|/sets/base/sources/1/$$ref",
+        "root.json|/sets/base/sources/2/$$ref",
+        "root.json|/sets/base/sources/3/$$ref",
+    ]
+    assert keys == expected
+}
+
+test "a large fan out fails with the documents limit quickly" {
+    provide { std.sys.Clock.Live } {
+        let rt = bounds_runtime(bdtcg.RuntimeLimits.default(), 400, 400)?
+        let sw = Stopwatch.start()
+        let hit = try {
+            let _ = rt.source_references()?
+            false
+        } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "documents", limit: 256 } => true,
+            unexpected => fail unexpected,
+        }
+        let elapsed = sw.elapsed_ms()
+        assert hit
+        assert elapsed < 2000
+
+        let disc_hit = try {
+            let _ = rt.validate_complete()?
+            false
+        } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "documents", .. } => true,
+            unexpected => fail unexpected,
+        }
+        assert disc_hit
+    }
+}
+
+test "the limit setter bounds the walk" {
+    let at_limit = bounds_runtime(bdtcg.RuntimeLimits.default().with_max_documents(12), 4, 3)?
+    let .Some(sites) = at_limit.source_references()?.ready() else { assert false }
+    assert sites.len() == 7
+
+    let below = bounds_runtime(bdtcg.RuntimeLimits.default().with_max_documents(11), 4, 3)?
+    let hit = try {
+        let _ = below.source_references()?
+        false
+    } catch {
+        bdtcg.DtcgError.LimitExceeded { kind: "documents", limit: 11 } => true,
+        unexpected => fail unexpected,
+    }
+    assert hit
+}
+
+test "overrides still decide which sites are walked" {
+    let rt = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default())
+    rt.provide_json(
+        "root.json",
+        r##"{"version":"2025.10","sets":{"base":{"sources":[{"$ref":"nested.json","sets":{"base":{"sources":[]}}}]}},"resolutionOrder":[{"$ref":"#/sets/base"}]}"##,
+    )?
+    rt.provide_json("nested.json", bdtcg.json_encode_value(bounds_nested(3)))?
+    rt.set_root("root.json")?
+    let .Some(sites) = rt.source_references()?.ready() else { assert false }
+    for s in sites {
+        let .Some(res) = s.origin().resource() else { assert false }
+        let is_replaced = res.as_str() == "nested.json" && s.origin().pointer().starts_with("/sets/base/sources/")
+        assert !is_replaced
+    }
+}
+
+test "inline sources are walked in linear time" {
+    provide { std.sys.Clock.Live } {
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", inline_resolver_json(20_000))?
+        let sw = Stopwatch.start()
+        let .Some(sites) = rt.source_references()?.ready() else { assert false }
+        let elapsed = sw.elapsed_ms()
+        assert sites.is_empty()
+        assert elapsed < 5000
+    }
+}
+
+test "repeated references without overrides are walked once" {
+    provide { std.sys.Clock.Live } {
+        let sources: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(300)
+        for _ in 0u64..300 {
+            let ref_obj = bdtcg.JsonObject.with_capacity(1)
+            ref_obj.insert(r"$ref", bdtcg.json_str("nested.json"))
+            sources.push(ref_obj.into_value())
+        }
+        let base = bdtcg.JsonObject.with_capacity(1)
+        base.insert("sources", bdtcg.json_list_from_vec(move sources))
+        let sets = bdtcg.JsonObject.with_capacity(1)
+        sets.insert("base", base.into_value())
+        let step = bdtcg.JsonObject.with_capacity(1)
+        step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+        let order: Vec<std.json.Value> = [step.into_value()]
+        let doc = bdtcg.JsonObject.new()
+        doc.insert("version", bdtcg.json_str("2025.10"))
+        doc.insert("sets", sets.into_value())
+        doc.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+
+        let rt = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default())
+        rt.provide_json("root.json", bdtcg.json_encode_value(doc.into_value()))?
+        rt.provide_json("nested.json", inline_resolver_json(5_000))?
+        rt.set_root("root.json")?
+        let sw = Stopwatch.start()
+        let .Some(sites) = rt.source_references()?.ready() else { assert false }
+        let elapsed = sw.elapsed_ms()
+        assert sites.len() == 300
+        assert elapsed < 5000
+    }
+}
+
+test "overridden references to a large inline resolver reach the limit quickly" {
+    provide { std.sys.Clock.Live } {
+        let rt = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default())
+        rt.provide_json("root.json", bounds_root(300))?
+        rt.provide_json("nested.json", inline_resolver_json(2_000))?
+        rt.set_root("root.json")?
+        let sw = Stopwatch.start()
+        let hit = try {
+            let _ = rt.source_references()?
+            false
+        } catch {
+            bdtcg.DtcgError.LimitExceeded { kind: "documents", limit: 256 } => true,
+            unexpected => fail unexpected,
+        }
+        let elapsed = sw.elapsed_ms()
+        assert hit
+        assert elapsed < 5000
+    }
+}
+
+test "a large dormant set is listed as discovery accepts it" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let sources: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(300)
+        for j in 0u64..300 {
+            let ref_obj = bdtcg.JsonObject.with_capacity(1)
+            ref_obj.insert(r"$ref", bdtcg.json_str("#/$$defs/t$j"))
+            sources.push(ref_obj.into_value())
+        }
+        let doc = bounds_nested(300)
+        let doc_obj = bdtcg.JsonObject.from_value(doc) ?? bdtcg.JsonObject.new()
+        let sets_obj = bdtcg.JsonObject.from_value(doc_obj.get_cloned("sets") ?? bdtcg.json_null()) ?? bdtcg.JsonObject.new()
+        let dormant = bdtcg.JsonObject.with_capacity(1)
+        dormant.insert("sources", bdtcg.json_list_from_vec(move sources))
+        sets_obj.insert("dormant", dormant.into_value())
+        let ref0 = bdtcg.JsonObject.with_capacity(1)
+        ref0.insert(r"$ref", bdtcg.json_str("#/$$defs/t0"))
+        let base_sources: Vec<std.json.Value> = [ref0.into_value()]
+        let base = bdtcg.JsonObject.with_capacity(1)
+        base.insert("sources", bdtcg.json_list_from_vec(move base_sources))
+        sets_obj.insert("base", base.into_value())
+        doc_obj.insert("sets", sets_obj.into_value())
+
+        let rt = bdtcg.DtcgRuntime.from_json("root.json", bdtcg.json_encode_value(doc_obj.into_value()))?
+        assert rt.validate_complete()?.is_ready()
+        assert rt.resolve([])?.is_ready()
+        let .Some(sites) = rt.source_references()?.ready() else { assert false }
+        assert sites.len() == 301
+    }
+}
+
+test "many overridden references to one large token document are cheap" {
+    provide { std.sys.Clock.Live } {
+        let big = bdtcg.JsonObject.with_capacity(20_000)
+        for j in 0u64..20_000 {
+            let tok = bdtcg.JsonObject.with_capacity(2)
+            tok.insert(r"$type", bdtcg.json_str("number"))
+            tok.insert(r"$value", bdtcg.json_u64(j))
+            big.insert("n$j", tok.into_value())
+        }
+        let big_val = big.into_value()
+        let sources: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(2_000)
+        for i in 0u64..1_000 {
+            let r = bdtcg.JsonObject.with_capacity(2)
+            r.insert(r"$ref", bdtcg.json_str("big.json"))
+            r.insert("description", bdtcg.json_str("copy $i"))
+            sources.push(r.into_value())
+        }
+        for i in 0u64..1_000 {
+            let r = bdtcg.JsonObject.with_capacity(2)
+            r.insert(r"$ref", bdtcg.json_str("#/$$defs/big"))
+            r.insert("description", bdtcg.json_str("local $i"))
+            sources.push(r.into_value())
+        }
+        let defs = bdtcg.JsonObject.with_capacity(1)
+        defs.insert("big", big_val.clone())
+        let dormant = bdtcg.JsonObject.with_capacity(1)
+        dormant.insert("sources", bdtcg.json_list_from_vec(move sources))
+        let base = bdtcg.JsonObject.with_capacity(1)
+        base.insert("sources", bdtcg.json_list_from_vec([]))
+        let sets = bdtcg.JsonObject.with_capacity(2)
+        sets.insert("dormant", dormant.into_value())
+        sets.insert("base", base.into_value())
+        let step = bdtcg.JsonObject.with_capacity(1)
+        step.insert(r"$ref", bdtcg.json_str("#/sets/base"))
+        let order: Vec<std.json.Value> = [step.into_value()]
+        let root_doc = bdtcg.JsonObject.new()
+        root_doc.insert("version", bdtcg.json_str("2025.10"))
+        root_doc.insert(r"$defs", defs.into_value())
+        root_doc.insert("sets", sets.into_value())
+        root_doc.insert("resolutionOrder", bdtcg.json_list_from_vec(move order))
+
+        let rt = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default())
+        rt.provide_json("root.json", bdtcg.json_encode_value(root_doc.into_value()))?
+        rt.provide_json("big.json", bdtcg.json_encode_value(big_val))?
+        rt.set_root("root.json")?
+        let sw = Stopwatch.start()
+        let .Some(sites) = rt.source_references()?.ready() else { assert false }
+        let elapsed = sw.elapsed_ms()
+        assert sites.len() == 2_000
+        assert elapsed < 5000
+    }
+}

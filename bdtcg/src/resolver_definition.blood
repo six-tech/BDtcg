@@ -1,0 +1,433 @@
+namespace bdtcg
+
+// The single owner of resolver structure (Resolver §4): allowed members,
+// `resolutionOrder` and context-count rules, and the effective definition of
+// every `resolutionOrder` step.
+
+priv const ROOT_MEMBERS: [str; 9] = [
+    "name",
+    "version",
+    "description",
+    "sets",
+    "modifiers",
+    "resolutionOrder",
+    r"$schema",
+    r"$defs",
+    r"$extensions",
+]
+priv const SET_MEMBERS: [str; 3] = ["description", "sources", r"$extensions"]
+priv const MODIFIER_MEMBERS: [str; 4] = ["description", "contexts", "default", r"$extensions"]
+priv const INLINE_SET_MEMBERS: [str; 5] = ["type", "name", "description", "sources", r"$extensions"]
+priv const INLINE_MODIFIER_MEMBERS: [str; 6] = [
+    "type",
+    "name",
+    "description",
+    "contexts",
+    "default",
+    r"$extensions",
+]
+
+priv fn member_allowed(name: str, allowed: [str]) -> bool {
+    for a in allowed {
+        if a == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a document is a resolver: an object with `resolutionOrder`.
+pub fn is_resolver(value: std.json.Value) -> bool {
+    json_object_has_key(value, "resolutionOrder")
+}
+
+/// Validates a resolver document's structure: version `2025.10`, allowed
+/// members of root, sets, modifiers and inline steps, non-empty
+/// `resolutionOrder`, and modifier contexts (`>= 2`). Reference objects are
+/// unrestricted because extra members are overrides.
+pub fn validate_resolver(resource: ResourceId, value: std.json.Value) fails { DtcgError } {
+    let obj = match JsonObject.from_value(value) {
+        .Some(o) => o,
+        .None => fail invalid_document(resource, "expected resolver object"),
+    }
+    let version_ok = match obj.get_view("version") {
+        .Some(v) => match v.as_str_view() {
+            .Some(s) => s == "2025.10",
+            .None => false,
+        },
+        .None => false,
+    }
+    if !version_ok {
+        fail invalid_document(resource, "resolver version must be `2025.10`")
+    }
+    check_members(resource, obj, ROOT_MEMBERS, "the resolver root")?
+    let _ = optional_object(resource, obj, r"$extensions")?
+    match optional_object(resource, obj, "sets")? {
+        .Some(sets) => {
+            for i in 0u64..sets.keys.len() {
+                let name = sets.keys[i]
+                let set_val = sets.values[i]
+                let set_obj = match JsonObject.from_value(set_val) {
+                    .Some(o) => o,
+                    .None => fail invalid_document(resource, "set must be an object"),
+                }
+                check_members(resource, set_obj, SET_MEMBERS, "set `$name`")?
+                let _ = set_sources(resource, set_val)?
+            }
+        }
+        .None => {}
+    }
+    match optional_object(resource, obj, "modifiers")? {
+        .Some(modifiers) => {
+            for i in 0u64..modifiers.keys.len() {
+                let name = modifiers.keys[i]
+                let mod_val = modifiers.values[i]
+                let mod_obj = match JsonObject.from_value(mod_val) {
+                    .Some(o) => o,
+                    .None => fail invalid_document(resource, "modifier must be an object"),
+                }
+                check_members(resource, mod_obj, MODIFIER_MEMBERS, "modifier `$name`")?
+                let _ = modifier_contexts(resource, mod_val)?
+            }
+        }
+        .None => {}
+    }
+    let order = match obj.get_view("resolutionOrder") {
+        .Some(v) => match v {
+            .List { items } => items,
+            _ => fail invalid_document(resource, "resolutionOrder is required"),
+        },
+        .None => fail invalid_document(resource, "resolutionOrder is required"),
+    }
+    let order_len = std.buf.len<std.json.Value>(order)
+    if order_len == 0 {
+        fail invalid_document(resource, "resolutionOrder must not be empty")
+    }
+    for index in 0u64..order_len {
+        let step_val = std.buf.get<std.json.Value>(order, index)
+        let step = match JsonObject.from_value(step_val) {
+            .Some(o) => o,
+            .None => fail invalid_document(resource, "resolution step must be an object"),
+        }
+        match step.get_view(r"$ref") {
+            .Some(reference) => {
+                if !reference.is_str() {
+                    fail invalid_document(resource, "reference object `$$ref` must be a string")
+                }
+                continue
+            }
+            .None => {}
+        }
+        let step_name_opt: Option<str> = match step.get_view("name") {
+            .Some(nv) => nv.as_str(),
+            .None => .None,
+        }
+        match step.get_view("type") {
+            .Some(tv) => match tv.as_str_view() {
+                .Some("set") => {
+                    let loc = match step_name_opt {
+                        .Some(nm) => "inline set step `$nm`",
+                        .None => "inline set step $index",
+                    }
+                    check_members(resource, step, INLINE_SET_MEMBERS, loc)?
+                    let _ = set_sources(resource, step_val)?
+                }
+                .Some("modifier") => {
+                    let loc = match step_name_opt {
+                        .Some(nm) => "inline modifier step `$nm`",
+                        .None => "inline modifier step $index",
+                    }
+                    check_members(resource, step, INLINE_MODIFIER_MEMBERS, loc)?
+                    let _ = modifier_contexts(resource, step_val)?
+                }
+                .Some(_) => fail invalid_document(resource, "resolution step type must be `set` or `modifier`"),
+                .None => fail invalid_document(resource, "inline resolution step requires `type`"),
+            },
+            .None => fail invalid_document(resource, "inline resolution step requires `type`"),
+        }
+        let name_ok = match step_name_opt {
+            .Some(nm) => !nm.is_empty(),
+            .None => false,
+        }
+        if !name_ok {
+            fail invalid_document(resource, "inline resolution step requires `name`")
+        }
+    }
+}
+
+priv fn check_members(resource: ResourceId, obj: JsonObject, allowed: [str], location: str) fails { DtcgError } {
+    for key in obj.keys {
+        if !member_allowed(key, allowed) {
+            fail invalid_document(resource, "unknown resolver member `$key` in $location")
+        }
+    }
+}
+
+pub fn optional_object(parent: ResourceId, obj: JsonObject, key: str) -> Option<JsonObject> fails { DtcgError } {
+    match obj.get_view(key) {
+        .Some(v) => match JsonObject.from_value(v) {
+            .Some(inner) => .Some(move inner),
+            .None => fail invalid_document(parent, "resolver $key must be an object"),
+        },
+        .None => .None,
+    }
+}
+
+/// Whether a `resolutionOrder` step contributes a set or a modifier.
+@derive(Copy, std.Eq, std.Show)
+pub enum StepKind {
+    Set
+    Modifier
+}
+
+/// One `resolutionOrder` step with its effective definition (target overlaid
+/// with sibling members, or inline step itself).
+pub struct Step {
+    pub kind: StepKind
+    pub name: str
+    pub definition: SourceOccurrence
+}
+
+/// The effective steps of a validated resolver, in order. Inline steps must
+/// have distinct names, and no two steps may define a modifier of the same
+/// name.
+pub fn effective_steps(document: SourceOccurrence) -> Vec<Step> fails { DtcgError } {
+    let resource = document.resource
+    let order = document.child("resolutionOrder")?
+    let length = match order.value {
+        .List { items } => std.buf.len<std.json.Value>(items),
+        _ => 0,
+    }
+    let steps: Vec<Step> = Vec.with_capacity<Step>(length)
+    let inline_names: Set<str> = Set.new()
+    let modifier_names: Set<str> = Set.new()
+    for index in 0u64..length {
+        let step = order.child("$index")?
+        let is_inline = !json_object_has_key(step.value, r"$ref")
+        let resolved = resolution_step(document, step)?
+        if is_inline && !inline_names.insert(resolved.name.clone()) {
+            fail invalid_document(resource, "duplicate inline resolution name `${resolved.name}`")
+        }
+        if resolved.kind == .Modifier && !modifier_names.insert(resolved.name.clone()) {
+            fail invalid_document(resource, "resolutionOrder defines modifier `${resolved.name}` more than once")
+        }
+        steps.push(move resolved)
+    }
+    steps
+}
+
+/// A modifier a resolver declares, with its effective definition.
+pub struct DeclaredModifier {
+    pub name: str
+    pub contexts: Vec<str>
+    pub default: Option<str>
+}
+
+priv fn push_declared_modifier(resource: ResourceId, name: str, definition: std.json.Value, mut out: Vec<DeclaredModifier>) fails { DtcgError } {
+    let contexts = modifier_contexts(resource, definition)?
+    let default_val = json_get_str(definition, "default")
+    out.push(DeclaredModifier {
+        name: name.clone(),
+        contexts: contexts.keys,
+        default: default_val,
+    })
+}
+
+/// The modifiers a validated resolver declares: those in `resolutionOrder`
+/// (with step overrides applied), then the remaining root modifiers in
+/// authored order.
+pub fn declared_modifiers(document: SourceOccurrence, steps: [Step]) -> Vec<DeclaredModifier> fails { DtcgError } {
+    let resource = document.resource
+    let modifiers: Vec<DeclaredModifier> = []
+    let defined: Set<str> = Set.new()
+    for step in steps {
+        if step.kind == .Modifier {
+            push_declared_modifier(resource, step.name, step.definition.value, mut modifiers)?
+            let _ = defined.insert(step.name.clone())
+        }
+    }
+    match document.value.get_view("modifiers") {
+        .Some(root_mods) => match JsonObject.from_value(root_mods) {
+            .Some(obj) => {
+                for i in 0u64..obj.keys.len() {
+                    let name = obj.keys[i]
+                    if !defined.contains(name) {
+                        push_declared_modifier(resource, name, obj.values[i], mut modifiers)?
+                    }
+                }
+            }
+            .None => {}
+        },
+        .None => {}
+    }
+    modifiers
+}
+
+priv fn resolution_step(document: SourceOccurrence, step: SourceOccurrence) -> Step fails { DtcgError } {
+    let parent = document.resource
+    let obj = match JsonObject.from_value(step.value) {
+        .Some(o) => o,
+        .None => fail invalid_document(parent, "resolution step must be an object"),
+    }
+    match obj.get_view(r"$ref") {
+        .Some(pv) => match pv.as_str() {
+            .Some(pointer) => {
+                let parts = pointer_parts(pointer)?
+                let (kind, name): (StepKind, str) = if parts.len() == 2 && parts[0] == "sets" {
+                    (.Set, parts[1].clone())
+                } else if parts.len() == 2 && parts[0] == "modifiers" {
+                    (.Modifier, parts[1].clone())
+                } else {
+                    fail invalid_document(parent, "unknown resolver source `$pointer`")
+                }
+                let definition = resolve_local_reference(document, step)?
+                match kind {
+                    .Set => {
+                        let _ = set_sources(parent, definition.value)?
+                    }
+                    .Modifier => {
+                        let _ = modifier_contexts(parent, definition.value)?
+                    }
+                }
+                return Step { kind, name, definition }
+            }
+            .None => {}
+        },
+        .None => {}
+    }
+    let kind: StepKind = match obj.get_view("type") {
+        .Some(tv) => match tv.as_str_view() {
+            .Some("set") => .Set,
+            .Some("modifier") => .Modifier,
+            .Some(_) => fail invalid_document(parent, "resolution step type must be `set` or `modifier`"),
+            .None => fail invalid_document(parent, "inline resolution step requires `type`"),
+        },
+        .None => fail invalid_document(parent, "inline resolution step requires `type`"),
+    }
+    let name = match obj.get_view("name") {
+        .Some(nv) => match nv.as_str() {
+            .Some(nm) if !nm.is_empty() => nm,
+            _ => fail invalid_document(parent, "inline resolution step requires `name`"),
+        },
+        .None => fail invalid_document(parent, "inline resolution step requires `name`"),
+    }
+    Step {
+        kind,
+        name,
+        definition: step.clone(),
+    }
+}
+
+pub fn resolve_local_reference(document: SourceOccurrence, reference: SourceOccurrence) -> SourceOccurrence fails { DtcgError } {
+    let pointer = match json_get_str(reference.value, r"$ref") {
+        .Some(p) => p,
+        .None => fail invalid_document(document.resource, "reference object requires a string `$$ref`"),
+    }
+    if !pointer.starts_with("#") {
+        fail invalid_document(document.resource, "resolver structure reference must be local")
+    }
+    let parts = pointer_parts(pointer)?
+    if !parts.is_empty() && parts[0] == "resolutionOrder" {
+        fail invalid_document(document.resource, "references into resolutionOrder are forbidden")
+    }
+    document.select(pointer)?.overlay(reference)?
+}
+
+/// Reads the optional `$extensions` object declared on a resolver, set, or
+/// modifier definition without stripping or mutating its members.
+pub fn resolver_extensions(definition: std.json.Value) -> Option<std.json.Value> {
+    match definition.get_view(r"$extensions") {
+        .Some(v) if v.is_object() => .Some(v.to_owned()),
+        _ => .None,
+    }
+}
+
+/// Reads a set's ordered source array, validating its DTCG shape.
+pub fn set_sources(resource: ResourceId, definition: std.json.Value) -> Vec<std.json.Value> fails { DtcgError } {
+    match definition.get_view("sources") {
+        .Some(v) => match v {
+            .List { items } => {
+                let n = std.buf.len<std.json.Value>(items)
+                let out: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+                for i in 0u64..n {
+                    out.push(std.buf.get<std.json.Value>(items, i).clone())
+                }
+                out
+            }
+            _ => fail invalid_document(resource, "set sources are required"),
+        },
+        .None => fail invalid_document(resource, "set sources are required"),
+    }
+}
+
+/// Reads a modifier's contexts (requiring at least two contexts, each an array
+/// of sources) and validates its optional `default`.
+pub fn modifier_contexts(resource: ResourceId, definition: std.json.Value) -> JsonObject fails { DtcgError } {
+    let modifier = match JsonObject.from_value(definition) {
+        .Some(o) => o,
+        .None => fail invalid_document(resource, "modifier must be an object"),
+    }
+    let contexts = match modifier.get_view("contexts") {
+        .Some(cv) => match JsonObject.from_value(cv) {
+            .Some(o) if !o.is_empty() => o,
+            _ => fail invalid_document(resource, "modifier requires contexts"),
+        },
+        .None => fail invalid_document(resource, "modifier requires contexts"),
+    }
+    if contexts.len() == 1 {
+        fail invalid_document(resource, "modifier requires at least two contexts")
+    }
+    for v in contexts.values {
+        if !v.is_array() {
+            fail invalid_document(resource, "modifier context must be an array")
+        }
+    }
+    match modifier.get_view("default") {
+        .Some(dv) => match dv.as_str_view() {
+            .Some(default_name) => {
+                if !contexts.contains(default_name) {
+                    fail invalid_document(resource, "modifier default context is unknown")
+                }
+            }
+            .None => fail invalid_document(resource, "modifier default must be a string"),
+        },
+        .None => {}
+    }
+    contexts
+}
+
+pub fn set_documents(set_occ: SourceOccurrence) -> Vec<SourceOccurrence> fails { DtcgError } {
+    let _ = set_sources(set_occ.resource, set_occ.value)?
+    array_members(set_occ.child("sources")?)?
+}
+
+/// The sources of every context of a modifier.
+pub fn all_context_documents(modifier: SourceOccurrence) -> Vec<SourceOccurrence> fails { DtcgError } {
+    let contexts = modifier_contexts(modifier.resource, modifier.value)?
+    let contexts_source = modifier.child("contexts")?
+    let docs: Vec<SourceOccurrence> = []
+    for name in contexts.keys {
+        let items = array_members(contexts_source.child(name)?)?
+        for item in items {
+            docs.push(item.clone())
+        }
+    }
+    docs
+}
+
+/// The sources of one declared context of a modifier.
+pub fn context_documents(modifier: SourceOccurrence, context: str) -> Vec<SourceOccurrence> fails { DtcgError } {
+    array_members(modifier.child("contexts")?.child(context)?)?
+}
+
+priv fn array_members(source: SourceOccurrence) -> Vec<SourceOccurrence> fails { DtcgError } {
+    let n = match source.value {
+        .List { items } => std.buf.len<std.json.Value>(items),
+        _ => fail invalid_document(source.resource, "modifier context must be an array"),
+    }
+    let out: Vec<SourceOccurrence> = Vec.with_capacity<SourceOccurrence>(n)
+    for index in 0u64..n {
+        out.push(source.child("$index")?)
+    }
+    out
+}

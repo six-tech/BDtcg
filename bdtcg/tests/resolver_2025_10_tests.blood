@@ -1,0 +1,87 @@
+namespace bdtcg.tests
+
+test "resolver requires the final version" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let bads: [str; 2] = [
+            r#"{"sets":{},"resolutionOrder":[]}"#,
+            r#"{"version":"2026.01","sets":{},"resolutionOrder":[]}"#,
+        ]
+        for raw in bads {
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", raw)?
+            let failed = try { let _ = rt.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+            assert failed
+        }
+    }
+}
+
+test "resolver validates modifier inputs and accepts inline sources" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r##"{"version":"2025.10","modifiers":{"theme":{"contexts":{"light":[{"color":{"$type":"fontFamily","$value":"white"}}],"dark":[{"color":{"$type":"fontFamily","$value":"black"}}]}}},"resolutionOrder":[{"$ref":"#/modifiers/theme"}]}"##
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", raw)?
+        let f1 = try { let _ = rt.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+        let f2 = try { let _ = rt.resolve([("theme", "blue")])?; false } catch {
+            bdtcg.DtcgError.UnknownContext { modifier, message, .. } => modifier == "theme" && message == "selected modifier context is unknown",
+            unexpected => fail unexpected,
+        }
+        let f3 = try { let _ = rt.resolve([("unknown", "dark")])?; false } catch { err => !err.to_str().is_empty() }
+        let f4 = try { let _ = rt.resolve([("theme", "dark"), ("theme", "light")])?; false } catch { err => !err.to_str().is_empty() }
+        assert f1 && f2 && f3 && f4
+        let .Some(resolved) = rt.resolve([("theme", "dark")])?.ready() else { assert false }
+        let .Some(col) = resolved.get_view("color") else { assert false }
+        assert bdtcg.json_eq(col.value, bdtcg.json_str("black"))
+    }
+}
+
+test "inline sets and local reference overrides respect array order" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r##"{"version":"2025.10","$defs":{"tokens":{"value":{"$type":"number","$value":1}}},"resolutionOrder":[{"type":"set","name":"foundation","sources":[{"$ref":"#/$defs/tokens"},{"$ref":"#/$defs/tokens","value":{"$type":"number","$value":2}}]},{"type":"set","name":"final","sources":[{"value":{"$type":"number","$value":3}}]}]}"##
+        let .Some(resolved) = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", raw)?.resolve([])?.ready() else { assert false }
+        let .Some(v) = resolved.get_view("value") else { assert false }
+        assert bdtcg.json_eq(v.value, bdtcg.json_i64(3))
+    }
+}
+
+test "overriding set moves token to its last definition in resolution order" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"foundation","sources":[{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":2}}]},{"type":"set","name":"brand","sources":[{"a":{"$type":"number","$value":3}}]}]}"#
+        let .Some(resolved) = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", raw)?.resolve([])?.ready() else { assert false }
+        assert resolved.len() == 2
+        let items = resolved.items_view()
+        assert items[0].path == "b"
+        assert bdtcg.json_eq(items[0].value, bdtcg.json_i64(2))
+        assert items[1].path == "a"
+        assert bdtcg.json_eq(items[1].value, bdtcg.json_i64(3))
+    }
+}
+
+test "modifier contexts may reference sets" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r##"{"version":"2025.10","sets":{"base":{"sources":[{"value":{"$type":"number","$value":7}}]}},"modifiers":{"mode":{"default":"on","contexts":{"on":[{"$ref":"#/sets/base"}],"off":[]}}},"resolutionOrder":[{"$ref":"#/modifiers/mode"}]}"##
+        let .Some(resolved) = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", raw)?.resolve([])?.ready() else { assert false }
+        let .Some(v) = resolved.get_view("value") else { assert false }
+        assert bdtcg.json_eq(v.value, bdtcg.json_i64(7))
+    }
+}
+
+test "duplicate inline names and forbidden references are rejected" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let dup = r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"same","sources":[]},{"type":"modifier","name":"same","default":"on","contexts":{"on":[],"off":[]}}]}"#
+        let f1 = try { let _ = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", dup)?.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+        let forb = r##"{"version":"2025.10","sets":{"bad":{"sources":[{"$ref":"#/resolutionOrder/0"}]}},"resolutionOrder":[{"$ref":"#/sets/bad"}]}"##
+        let f2 = try { let _ = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", forb)?.resolve([])?; false } catch { err => !err.to_str().is_empty() }
+        assert f1 && f2
+    }
+}
+
+test "external reference objects apply shallow local overrides" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let raw = r##"{"version":"2025.10","sets":{"base":{"sources":[{"$ref":"library.json#/tokens","value":{"$type":"number","$value":2}}]}},"resolutionOrder":[{"$ref":"#/sets/base"}]}"##
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.resolver.json", raw)?
+        rt.provide_json("library.json", r#"{"tokens":{"value":{"$type":"number","$value":1},"kept":{"$type":"number","$value":4}}}"#)?
+        let .Some(resolved) = rt.resolve([])?.ready() else { assert false }
+        let .Some(v) = resolved.get_view("value") else { assert false }
+        let .Some(k) = resolved.get_view("kept") else { assert false }
+        assert bdtcg.json_eq(v.value, bdtcg.json_i64(2))
+        assert bdtcg.json_eq(k.value, bdtcg.json_i64(4))
+    }
+}

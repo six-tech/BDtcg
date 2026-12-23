@@ -1,0 +1,176 @@
+namespace bdtcg.tests
+
+priv fn ic_number(v: i64) -> std.json.Value {
+    let o = bdtcg.JsonObject.with_capacity(2)
+    o.insert(r"$type", bdtcg.json_str("number"))
+    o.insert(r"$value", bdtcg.json_i64(v))
+    o.into_value()
+}
+
+priv fn ic_resolve(rt: bdtcg.DtcgRuntime) -> bdtcg.ResolvedTokens needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let .Some(t) = rt.resolve([])?.ready() else { assert false }
+    t
+}
+
+priv fn ic_edit(
+    mut rt: bdtcg.DtcgRuntime,
+    resource: str,
+    edited: std.json.Value,
+    changed: [str],
+) -> bdtcg.AffectedResolution needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let snapshot = ic_resolve(rt)?
+    let .Some(affected) = rt.replace_json_and_resolve_affected(resource, bdtcg.json_encode_value(edited), [], changed)?.ready() else { assert false }
+    snapshot.apply_affected(affected)
+    let full = ic_resolve(rt)?
+    assert snapshot.eq_semantic(full)
+    assert snapshot.fingerprint() == full.fingerprint()
+    let full_order: Vec<str> = []
+    for t in full.items_view() {
+        full_order.push(t.path.clone())
+    }
+    assert affected.order == full_order
+    affected
+}
+
+priv fn ic_paths(aff: bdtcg.AffectedResolution) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in aff.items_view() {
+        out.push(t.path.clone())
+    }
+    out
+}
+
+priv fn ic_layered(base: std.json.Value, overrides: std.json.Value) -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json(
+        "root.json",
+        r#"{"version":"2025.10","resolutionOrder":[{"type":"set","name":"all","sources":[{"$ref":"base.json"},{"$ref":"overrides.json"}]}]}"#,
+    )?
+    rt.provide_json("base.json", bdtcg.json_encode_value(base))?
+    rt.provide_json("overrides.json", bdtcg.json_encode_value(overrides))?
+    rt
+}
+
+test "deleting an aliased token is rejected and rolled back" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let initial = jparse(r#"{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":"{a}"}}"#)?
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(initial))?
+        let before = ic_resolve(rt)?
+        let ok1 = try {
+            let _ = rt.replace_json_and_resolve_affected("tokens.json", r#"{"b":{"$type":"number","$value":"{a}"}}"#, [], ["a"])?
+            false
+        } catch {
+            bdtcg.DtcgError.UnresolvedReference { path, target, .. } => path == "b" && target == "a",
+            unexpected => fail unexpected,
+        }
+        assert ok1
+        assert ic_resolve(rt)?.eq_semantic(before)
+
+        let ok2 = try {
+            let _ = rt.replace_json_and_resolve_affected("tokens.json", r#"{"b":{"$type":"number","$value":"{a}"}}"#, [], [])?
+            false
+        } catch {
+            bdtcg.DtcgError.UnresolvedReference { .. } => true,
+            unexpected => fail unexpected,
+        }
+        assert ok2
+        assert ic_resolve(rt)?.eq_semantic(before)
+    }
+}
+
+test "every single document edit patches to the full resolution" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"a":{"$type":"number","$value":1},"b":{"$type":"number","$value":"{a}"},"c":{"$type":"number","$value":3},"d":{"$type":"number","$value":4}}"#,
+        )?
+        let a1 = ic_edit(mut rt, "tokens.json", jparse(r#"{"a":{"$type":"number","$value":2},"b":{"$type":"number","$value":"{a}"},"c":{"$type":"number","$value":3},"d":{"$type":"number","$value":4}}"#)?, ["a"])?
+        assert ic_paths(a1) == ["a", "b"]
+
+        let a2 = ic_edit(mut rt, "tokens.json", jparse(r#"{"a":{"$type":"number","$value":2},"b":{"$type":"number","$value":"{a}"},"c":{"$type":"number","$value":3},"d":{"$type":"number","$value":4},"e":{"$type":"number","$value":5}}"#)?, ["e"])?
+        assert ic_paths(a2) == ["e"]
+
+        let a3 = ic_edit(mut rt, "tokens.json", jparse(r#"{"a":{"$type":"number","$value":2},"b":{"$type":"number","$value":"{a}"},"d":{"$type":"number","$value":4},"e":{"$type":"number","$value":5}}"#)?, ["c"])?
+        assert a3.removed == ["c"]
+        assert ic_paths(a3).is_empty()
+
+        let a4 = ic_edit(mut rt, "tokens.json", jparse(r#"{"e":{"$type":"number","$value":5},"a":{"$type":"number","$value":2},"b":{"$type":"number","$value":"{a}"},"d":{"$type":"number","$value":4}}"#)?, [])?
+        assert a4.order == ["e", "a", "b", "d"]
+    }
+}
+
+test "overrides in another document patch to the full resolution" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let base = jparse(r#"{"size":{"$type":"number","sm":{"$value":4},"lg":{"$value":16}},"alias":{"$type":"number","$value":"{size.lg}"}}"#)?
+        let rt = ic_layered(base, jparse("{}")?)?
+        let a1 = ic_edit(mut rt, "overrides.json", jparse(r#"{"size":{"lg":{"$value":12}}}"#)?, ["size.lg"])?
+        assert ic_paths(a1) == ["alias", "size.lg"]
+        let .Some(lg) = ic_resolve(rt)?.get("size.lg") else { assert false }
+        assert lg.source.as_str() == "overrides.json"
+
+        let a2 = ic_edit(mut rt, "overrides.json", jparse("{}")?, ["size.lg"])?
+        assert a2.removed.is_empty()
+        let .Some(lg2) = ic_resolve(rt)?.get("size.lg") else { assert false }
+        assert bdtcg.json_eq(lg2.value, bdtcg.json_i64(16))
+    }
+}
+
+test "naming a group selects every token under it" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"g":{"$type":"number","t":{"$value":400},"inner":{"u":{"$value":500}}},"other":{"$type":"number","$value":1}}"#,
+        )?
+        let a1 = ic_edit(mut rt, "tokens.json", jparse(r#"{"g":{"$type":"fontWeight","$deprecated":true,"t":{"$value":400},"inner":{"u":{"$value":500}}},"other":{"$type":"number","$value":1}}"#)?, ["g"])?
+        assert ic_paths(a1) == ["g.t", "g.inner.u"]
+        let toks = ic_resolve(rt)?
+        let .Some(gt) = toks.get("g.t") else { assert false }
+        let .Some(gu) = toks.get("g.inner.u") else { assert false }
+        assert gt.token_type == .Some("fontWeight")
+        assert gu.deprecated.is_deprecated()
+
+        let rt2 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"base":{"$type":"number","x":{"$value":1}},"alt":{"$type":"number","x":{"$value":2}},"theme":{"$extends":"{base}"}}"#,
+        )?
+        let _ = ic_edit(mut rt2, "tokens.json", jparse(r#"{"base":{"$type":"number","x":{"$value":1}},"alt":{"$type":"number","x":{"$value":2}},"theme":{"$extends":"{alt}"}}"#)?, ["theme"])?
+        let .Some(tx) = ic_resolve(rt2)?.get("theme.x") else { assert false }
+        assert bdtcg.json_eq(tx.value, bdtcg.json_i64(2))
+    }
+}
+
+test "readers of document pointers are always affected" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r##"{"$extensions":{"palette":{"x":1}},"reader":{"$type":"number","$value":{"$ref":"#/$extensions/palette/x"}},"plain":{"$type":"number","$value":1}}"##,
+        )?
+        let aff = ic_edit(mut rt, "tokens.json", jparse(r##"{"$extensions":{"palette":{"x":2}},"reader":{"$type":"number","$value":{"$ref":"#/$extensions/palette/x"}},"plain":{"$type":"number","$value":1}}"##)?, [])?
+        assert ic_paths(aff) == ["reader"]
+        let .Some(r) = ic_resolve(rt)?.get("reader") else { assert false }
+        assert bdtcg.json_eq(r.value, bdtcg.json_i64(2))
+    }
+}
+
+priv fn ic_make_ext_doc(v: i64) -> std.json.Value {
+    let doc = bdtcg.JsonObject.new()
+    doc.insert(r"$extensions", jparse(r#"{"vendor":{"$extends":"not a group member"}}"#) ?? bdtcg.json_null())
+    doc.insert("a", ic_number(v))
+    doc.insert("b", ic_number(2))
+    doc.insert("c", jparse(r#"{"$type":"number","$value":3,"$extensions":{"$extends":"{a}"}}"#) ?? bdtcg.json_null())
+    doc.into_value()
+}
+
+test "only real group extends members force a full re resolution" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", bdtcg.json_encode_value(ic_make_ext_doc(1)))?
+        let a1 = ic_edit(mut rt, "tokens.json", ic_make_ext_doc(5), ["a"])?
+        assert ic_paths(a1) == ["a"]
+
+        let rt2 = bdtcg.DtcgRuntime.from_json(
+            "tokens.json",
+            r#"{"base":{"$type":"number","x":{"$value":1}},"theme":{"$extends":"{base}"},"a":{"$type":"number","$value":1}}"#,
+        )?
+        let a2 = ic_edit(mut rt2, "tokens.json", jparse(r#"{"base":{"$type":"number","x":{"$value":1}},"theme":{"$extends":"{base}"},"a":{"$type":"number","$value":2}}"#)?, ["a"])?
+        assert a2.tokens.len() == 3
+    }
+}

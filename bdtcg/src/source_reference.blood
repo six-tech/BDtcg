@@ -1,0 +1,17 @@
+namespace bdtcg
+
+// An authored resolver-source `$ref`, excluding token aliases and unknown
+// extension data. The origin points to the reference string itself.
+@derive(std.Eq, std.Show)
+pub struct SourceReference {
+    pub origin: SourceOrigin
+    pub reference: DocumentReference
+}
+
+pub fn SourceReference.origin(me: SourceReference) -> SourceOrigin {
+    me.origin.clone()
+}
+
+pub fn SourceReference.reference(me: SourceReference) -> DocumentReference {
+    me.reference.clone()
+}

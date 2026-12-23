@@ -1,0 +1,50 @@
+namespace bdtcg
+
+// An authored JSON location. A `.None` resource identifies an inline source
+// supplied to `DtcgRuntime.inspect_source` rather than a catalog document.
+@derive(std.Eq, std.Ord, std.Hash, std.Show)
+pub struct SourceOrigin {
+    pub resource: Option<ResourceId>
+    pub pointer: str
+}
+
+pub fn SourceOrigin.new(resource: Option<ResourceId>, pointer: str) -> SourceOrigin {
+    SourceOrigin { resource: resource.clone(), pointer: pointer.clone() }
+}
+
+pub fn SourceOrigin.resource(me: SourceOrigin) -> Option<ResourceId> {
+    me.resource.clone()
+}
+
+/// JSON Pointer within the originating document (empty for its root).
+pub fn SourceOrigin.pointer(me: SourceOrigin) -> str {
+    me.pointer.clone()
+}
+
+pub fn SourceOrigin.child(me: SourceOrigin, name: str) -> SourceOrigin {
+    let escaped = escape_pointer_part(name)
+    SourceOrigin {
+        resource: me.resource.clone(),
+        pointer: "${me.pointer}/$escaped",
+    }
+}
+
+/// Injective string encoding used for memo/cycle keys.
+pub fn SourceOrigin.write_key(me: SourceOrigin, mut out: std.bytes.Bytes) {
+    match me.resource {
+        .Some(res) => {
+            out.push_byte('1')
+            push_len_prefixed(mut out, res.as_str())
+        }
+        .None => {
+            out.push_byte('0')
+        }
+    }
+    push_len_prefixed(mut out, me.pointer)
+}
+
+pub fn SourceOrigin.key_str(me: SourceOrigin) -> str {
+    let out = std.bytes.Bytes.new()
+    me.write_key(mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
