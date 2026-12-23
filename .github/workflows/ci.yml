@@ -114,8 +114,7 @@ jobs:
             echo "Found backend-specific reference inside bdtcg_expressions/src" >&2
             exit 1
           fi
-          cr_count="$(grep -rl $'\r' bdtcg/tests/fixtures/dtcg-test-suite/2025.10/ | wc -l | tr -d ' ')"
-          if [ "${cr_count}" != "0" ]; then
-            echo "Found CRLF bytes in ${cr_count} vendored DTCG fixture files" >&2
+          if grep -rl $'\r' bdtcg/tests/fixtures/dtcg-test-suite/2025.10/; then
+            echo "Found CRLF bytes in vendored DTCG fixture files" >&2
             exit 1
           fi
