@@ -89,6 +89,7 @@ pub struct NativeExport {
 pub struct NativeModule {
     priv specifier: str
     priv identity: Option<u64>
+    priv auto_id: u64
     priv docs: Option<str>
     priv exports: Vec<NativeExport>
 }
@@ -99,6 +100,7 @@ pub fn NativeModule.new(specifier: str) -> NativeModule {
     NativeModule {
         specifier: specifier.clone(),
         identity: .None,
+        auto_id: std.sync.next_unique_id(),
         docs: .None,
         exports: [],
     }
@@ -110,6 +112,7 @@ pub fn NativeModule.new_with_id(specifier: str, id: u64) -> NativeModule {
     NativeModule {
         specifier: specifier.clone(),
         identity: .Some(id),
+        auto_id: std.sync.next_unique_id(),
         docs: .None,
         exports: [],
     }
@@ -157,6 +160,7 @@ pub fn NativeModule.try_raw_export(
     NativeModule {
         specifier: move me.specifier,
         identity: me.identity,
+        auto_id: std.sync.next_unique_id(),
         docs: move me.docs,
         exports: move next_exports,
     }
@@ -178,6 +182,7 @@ pub fn NativeModule.raw_export_unchecked(
     NativeModule {
         specifier: move me.specifier,
         identity: me.identity,
+        auto_id: std.sync.next_unique_id(),
         docs: move me.docs,
         exports: move next_exports,
     }
@@ -293,6 +298,7 @@ pub fn NativeModule.describe(
     NativeModule {
         specifier: move me.specifier,
         identity: me.identity,
+        auto_id: std.sync.next_unique_id(),
         docs: move me.docs,
         exports: move next_exports,
     }
@@ -304,6 +310,7 @@ pub fn NativeModule.with_docs(move me: NativeModule, docs: str) -> NativeModule 
     NativeModule {
         specifier: move me.specifier,
         identity: me.identity,
+        auto_id: std.sync.next_unique_id(),
         docs: move opt_docs,
         exports: move me.exports,
     }
@@ -319,47 +326,22 @@ pub fn NativeModule.debug_summary(me: NativeModule) -> str {
     "NativeModule { specifier: \"${me.specifier}\", exports: [$joined] }"
 }
 
-/// Compares two native modules by identity (when both carry `new_with_id`) or
-/// by specifier, docs, and export shape.
+/// Compares two native modules by identity (matching upstream `Arc::ptr_eq`):
+/// clones compare equal, while distinct `NativeModule.new` or mutated builders
+/// compare unequal.
 pub fn NativeModule.equals(a: NativeModule, b: NativeModule) -> bool {
     match (a.identity, b.identity) {
-        (.Some(ia), .Some(ib)) => return ia == ib,
-        (.Some(_), .None) => return false,
-        (.None, .Some(_)) => return false,
-        (.None, .None) => {}
+        (.Some(ia), .Some(ib)) => ia == ib,
+        (.Some(_), .None) => false,
+        (.None, .Some(_)) => false,
+        (.None, .None) => a.auto_id == b.auto_id,
     }
-    if a.specifier != b.specifier || a.docs != b.docs || a.exports.len() != b.exports.len() {
-        return false
+}
+
+impl std.Eq for NativeModule {
+    fn eq(a: NativeModule, b: NativeModule) -> bool {
+        NativeModule.equals(a, b)
     }
-    for i in 0u64..a.exports.len() {
-        let ea = a.exports[i]
-        let eb = b.exports[i]
-        if ea.name != eb.name || ea.typescript != eb.typescript || ea.docs != eb.docs {
-            return false
-        }
-        let kind_eq = match ea.kind {
-            .Constant { value: va } => match eb.kind {
-                .Constant { value: vb } => bdtcg.json_eq(va, vb),
-                _ => false,
-            },
-            .Builtin { op: oa } => match eb.kind {
-                .Builtin { op: ob } => oa == ob,
-                _ => false,
-            },
-            .Hook { hook_id: ha } => match eb.kind {
-                .Hook { hook_id: hb } => ha == hb,
-                _ => false,
-            },
-            .Function { handler: _fa } => match eb.kind {
-                .Function { handler: _fb } => false,
-                _ => false,
-            },
-        }
-        if !kind_eq {
-            return false
-        }
-    }
-    true
 }
 
 /// Helper for typed argument extraction inside native function adapters.

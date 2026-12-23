@@ -108,20 +108,28 @@ pub fn ExpressionOptions.with_native_module(
     }
 }
 
-/// Returns a cloned copy of all registered host ES modules.
+/// Returns a cloned copy of all registered host ES modules, sorted by specifier.
 pub fn ExpressionOptions.modules(me: ExpressionOptions) -> Vec<(str, ExpressionModule)> {
     let out: Vec<(str, ExpressionModule)> = []
     me.modules.for_each { spec, m => out.push((spec.clone(), m.clone())) }
+    out.sort_by { a, b => std.text.cmp(a.0, b.0) }
     out
 }
 
-/// Returns a cloned copy of all registered native modules.
+/// Returns a cloned copy of all registered native modules, sorted by specifier.
 pub fn ExpressionOptions.native_modules(me: ExpressionOptions) -> Vec<NativeModule> {
     let out: Vec<NativeModule> = Vec.with_capacity(me.native_modules.len())
     for i in 0u64..me.native_modules.len() {
         out.push(me.native_modules[i].clone())
     }
+    out.sort_by { a, b => std.text.cmp(a.specifier(), b.specifier()) }
     out
+}
+
+impl std.Eq for ExpressionOptions {
+    fn eq(a: ExpressionOptions, b: ExpressionOptions) -> bool {
+        ExpressionOptions.equals(a, b)
+    }
 }
 
 /// Structural/identity equality helper for `ExpressionOptions`.
@@ -173,11 +181,11 @@ pub fn ExpressionOptions.equals(a: ExpressionOptions, b: ExpressionOptions) -> b
 /// Redacted summary listing limits, module specifiers, and native export names.
 pub fn ExpressionOptions.debug_summary(me: ExpressionOptions) -> str {
     let mod_parts: Vec<str> = []
-    me.modules.for_each { spec, m =>
-        mod_parts.push("\"$spec\": ${m.debug_summary()}")
+    for pair in me.modules() {
+        mod_parts.push("\"${pair.0}\": ${pair.1.debug_summary()}")
     }
     let nat_parts: Vec<str> = []
-    for m in me.native_modules {
+    for m in me.native_modules() {
         nat_parts.push(m.debug_summary())
     }
     let ms = std.text.join(mod_parts, ", ")
@@ -269,10 +277,17 @@ priv fn uninstrumented_pos(insertions: [bjs.TextInsertion], generated: CompilePo
     CompilePosition { line: generated.line, column: col }
 }
 
-priv fn source_position(compiled: bjs.CompiledOutput, generated: CompilePosition) -> CompilePosition {
+priv fn source_position(
+    compiled: bjs.CompiledOutput,
+    generated: CompilePosition,
+    is_typescript: bool,
+) -> CompilePosition {
     let u = uninstrumented_pos(compiled.insertions.view_of(), generated)
-    if compiled.mappings.is_empty() {
+    if !is_typescript {
         return u
+    }
+    if compiled.mappings.is_empty() {
+        return CompilePosition { line: 1, column: 1 }
     }
     let target_line: u32 = if u.line > 0 { u.line - 1 } else { 0 }
     let target_col: u32 = if u.column > 0 { u.column - 1 } else { 0 }
@@ -324,6 +339,7 @@ priv fn frame_position_from_stack(
     mod_name: str,
     compiled: bjs.CompiledOutput,
     span: ExprSpan,
+    is_typescript: bool,
 ) -> Option<CompilePosition> {
     let framed = "($mod_name:"
     let bare = "at $mod_name:"
@@ -366,7 +382,7 @@ priv fn frame_position_from_stack(
             continue
         }
         let ch_col = char_column(compiled.code, ln, byte_col)
-        let mapped = source_position(compiled, CompilePosition { line: ln, column: ch_col })
+        let mapped = source_position(compiled, CompilePosition { line: ln, column: ch_col }, is_typescript)
         match span.authored(mapped) {
             .Some(pos) => return .Some(pos),
             .None => {}
@@ -380,72 +396,48 @@ priv fn format_js_diag_message(
     mod_name: str,
     compiled: Option<bjs.CompiledOutput>,
     span: ExprSpan,
+    is_typescript: bool,
 ) -> str {
     let base = diag.message.clone()
-    let pos_opt: Option<CompilePosition> = match compiled {
-        .Some(c) => match diag.stack {
-            .Some(st) => match frame_position_from_stack(st, mod_name, c, span) {
-                .Some(p) => .Some(p),
-                .None => match (diag.line, diag.column) {
-                    (.Some(ln), .Some(col)) => {
-                        let ch_col = char_column(c.code, ln, col)
-                        let mapped = source_position(c, CompilePosition { line: ln, column: ch_col })
-                        span.authored(mapped)
-                    }
-                    _ => .None,
-                },
-            },
-            .None => match (diag.line, diag.column) {
-                (.Some(ln), .Some(col)) => {
-                    let ch_col = char_column(c.code, ln, col)
-                    let mapped = source_position(c, CompilePosition { line: ln, column: ch_col })
-                    span.authored(mapped)
-                }
-                _ => .None,
-            },
-        },
-        .None => match (diag.line, diag.column) {
-            (.Some(ln), .Some(col)) => span.authored(CompilePosition { line: ln, column: col }),
-            _ => .None,
-        },
+    let spec_matches = match diag.specifier {
+        .Some(sp) => sp == mod_name,
+        .None => false,
     }
-    let msg_out = if diag.kind == .RuntimeThrow && !is_known_expr_message_shape(base) {
-        "uncaught exception: $base"
-    } else {
-        base
+    let pos_opt: Option<CompilePosition> = match compiled {
+        .Some(c) => {
+            let from_stack: Option<CompilePosition> = match diag.stack {
+                .Some(st) => frame_position_from_stack(st, mod_name, c, span, is_typescript),
+                .None => .None,
+            }
+            match from_stack {
+                .Some(p) => .Some(p),
+                .None => if spec_matches {
+                    match (diag.line, diag.column) {
+                        (.Some(ln), .Some(col)) => {
+                            let ch_col = char_column(c.code, ln, col)
+                            let mapped = source_position(c, CompilePosition { line: ln, column: ch_col }, is_typescript)
+                            span.authored(mapped)
+                        }
+                        _ => .None,
+                    }
+                } else {
+                    .None
+                },
+            }
+        }
+        .None => if spec_matches {
+            match (diag.line, diag.column) {
+                (.Some(ln), .Some(col)) => span.authored(CompilePosition { line: ln, column: col }),
+                _ => .None,
+            }
+        } else {
+            .None
+        },
     }
     match pos_opt {
-        .Some(pos) => "$msg_out ${format_at(pos)}",
-        .None => msg_out,
+        .Some(pos) => "$base ${format_at(pos)}",
+        .None => base,
     }
-}
-
-priv fn is_known_expr_message_shape(message: str) -> bool {
-    if message.starts_with("uncaught exception")
-        || message.starts_with("stack overflow")
-        || message.contains("not a JSON value")
-        || message.starts_with("the source nests too deeply")
-        || message.starts_with("dynamic `import()`")
-        || message.starts_with("top-level `await`")
-        || message.starts_with("module `")
-        || message.starts_with("unknown module")
-        || message.starts_with("import `")
-    {
-        return true
-    }
-    let head = match try { Option.Some(std.text.split_once(message, ":")?.before) } catch { std.NotFound { .. } => .None } {
-        .Some(h) => h,
-        .None => message.clone(),
-    }
-    if !head.ends_with("Error") {
-        return false
-    }
-    for i in 0u64..head.len() {
-        if !std.text.is_ascii_alnum(head.byte(i)) {
-            return false
-        }
-    }
-    true
 }
 
 priv fn local_fresh_name(taken: [str], base: str) -> str {
@@ -755,6 +747,7 @@ priv enum NativeDispatchTarget {
 
 priv struct CompiledExpr {
     pub name: str
+    pub language: ExpressionLanguage
     pub wrapper_src: str
     pub compiled: bjs.CompiledOutput
     pub span: ExprSpan
@@ -767,6 +760,7 @@ pub linear struct Session {
     priv table: ModuleTable
     priv natives: Map<str, NativeDispatchTarget>
     priv precision: Option<u32>
+    priv terminal_trip: Option<Trip>
 }
 
 priv fn short_hex16(source: str) -> str {
@@ -794,19 +788,143 @@ priv fn is_js_ident_part(b: u8) -> bool {
     is_js_ident_start(b) || (b >= '0' && b <= '9')
 }
 
-priv fn export_clause_has_default(clause: str) -> bool {
-    for raw in clause.split(",") {
-        let item = raw.trim()
-        if item.is_empty() {
+priv fn is_regex_preceding_keyword(word: str) -> bool {
+    word == "return"
+        || word == "throw"
+        || word == "case"
+        || word == "delete"
+        || word == "void"
+        || word == "typeof"
+        || word == "yield"
+        || word == "await"
+        || word == "in"
+        || word == "instanceof"
+        || word == "of"
+        || word == "new"
+        || word == "else"
+        || word == "do"
+        || word == "export"
+        || word == "default"
+}
+
+priv fn skip_js_string(code: str, start: u64) -> u64 {
+    let n = code.len()
+    let quote = code.byte(start)
+    let i = start + 1
+    while i < n {
+        let c = code.byte(i)
+        if c == '\\' {
+            i = if i + 2 <= n { i + 2 } else { n }
             continue
         }
-        let exported = match try { Option.Some(std.text.rsplit_once(item, " as ")?.after) } catch { std.NotFound { .. } => .None } {
-            .Some(rhs) => rhs.trim(),
-            .None => item,
+        i += 1
+        if c == quote {
+            return i
         }
-        if exported == "default" {
-            return true
+    }
+    n
+}
+
+priv fn skip_js_ws_and_comments(code: str, start: u64) -> u64 {
+    let n = code.len()
+    let i = start
+    while i < n {
+        let b = code.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            i += 1
+        } else if b == '/' && i + 1 < n && code.byte(i + 1) == '/' {
+            i += 2
+            while i < n && code.byte(i) != '\n' {
+                i += 1
+            }
+        } else if b == '/' && i + 1 < n && code.byte(i + 1) == '*' {
+            i += 2
+            while i + 1 < n && !(code.byte(i) == '*' && code.byte(i + 1) == '/') {
+                i += 1
+            }
+            i = if i + 2 <= n { i + 2 } else { n }
+        } else {
+            break
         }
+    }
+    i
+}
+
+priv fn try_skip_js_regex(code: str, start: u64) -> Option<u64> {
+    let n = code.len()
+    let i = start + 1
+    let in_class = false
+    while i < n {
+        let c = code.byte(i)
+        if c == '\\' {
+            if i + 1 >= n || code.byte(i + 1) == '\n' || code.byte(i + 1) == '\r' {
+                return .None
+            }
+            i += 2
+            continue
+        }
+        if c == '\n' || c == '\r' {
+            return .None
+        }
+        if c == '[' {
+            in_class = true
+            i += 1
+            continue
+        }
+        if c == ']' {
+            in_class = false
+            i += 1
+            continue
+        }
+        if c == '/' && !in_class {
+            i += 1
+            while i < n && is_js_ident_part(code.byte(i)) {
+                i += 1
+            }
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn export_clause_has_default(code: str, open_brace: u64) -> bool {
+    let n = code.len()
+    let i = open_brace + 1
+    let last_token = ""
+    while i < n {
+        i = skip_js_ws_and_comments(code, i)
+        if i >= n {
+            break
+        }
+        let b = code.byte(i)
+        if b == '}' {
+            return last_token == "default" || last_token == "\"default\"" || last_token == "'default'"
+        }
+        if b == ',' {
+            if last_token == "default" || last_token == "\"default\"" || last_token == "'default'" {
+                return true
+            }
+            last_token = ""
+            i += 1
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let end = skip_js_string(code, i)
+            last_token = code[i..end].clone()
+            i = end
+            continue
+        }
+        if is_js_ident_start(b) {
+            let start = i
+            i += 1
+            while i < n && is_js_ident_part(code.byte(i)) {
+                i += 1
+            }
+            last_token = code[start..i].clone()
+            continue
+        }
+        i += 1
     }
     false
 }
@@ -816,6 +934,9 @@ priv fn module_has_default_export(code: str) -> bool {
     let i: u64 = 0
     let depth: u64 = 0
     let prev_dot = false
+    let allow_regex = true
+    let head_pending = false
+    let paren_heads: Vec<bool> = []
     while i < n {
         let b = code.byte(i)
         if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
@@ -837,27 +958,31 @@ priv fn module_has_default_export(code: str) -> bool {
             i = if i + 2 <= n { i + 2 } else { n }
             continue
         }
-        if b == '\'' || b == '"' || b == '`' {
-            let quote = b
-            i += 1
-            while i < n {
-                let c = code.byte(i)
-                if c == '\\' {
-                    i = if i + 2 <= n { i + 2 } else { n }
+        if b == '/' && allow_regex {
+            match try_skip_js_regex(code, i) {
+                .Some(end) => {
+                    i = end
+                    allow_regex = false
+                    prev_dot = false
+                    head_pending = false
                     continue
                 }
-                i += 1
-                if c == quote {
-                    break
-                }
+                .None => {}
             }
+        }
+        if b == '\'' || b == '"' || b == '`' {
+            i = skip_js_string(code, i)
             prev_dot = false
+            allow_regex = false
+            head_pending = false
             continue
         }
         if b == '{' {
             depth += 1
             i += 1
             prev_dot = false
+            allow_regex = true
+            head_pending = false
             continue
         }
         if b == '}' {
@@ -866,6 +991,24 @@ priv fn module_has_default_export(code: str) -> bool {
             }
             i += 1
             prev_dot = false
+            allow_regex = true
+            head_pending = false
+            continue
+        }
+        if b == '(' {
+            paren_heads.push(head_pending)
+            head_pending = false
+            allow_regex = true
+            prev_dot = false
+            i += 1
+            continue
+        }
+        if b == ')' {
+            let was_head = paren_heads.pop() catch { std.NotFound { .. } => false }
+            allow_regex = was_head
+            head_pending = false
+            prev_dot = false
+            i += 1
             continue
         }
         if is_js_ident_start(b) {
@@ -876,18 +1019,9 @@ priv fn module_has_default_export(code: str) -> bool {
             }
             let word: view str = code[start..i]
             if depth == 0 && !prev_dot && word == "export" {
-                let j = i
-                while j < n && (code.byte(j) == ' ' || code.byte(j) == '\t' || code.byte(j) == '\r' || code.byte(j) == '\n') {
-                    j += 1
-                }
+                let j = skip_js_ws_and_comments(code, i)
                 if j < n && code.byte(j) == '{' {
-                    let cs = j + 1
-                    let ce = cs
-                    while ce < n && code.byte(ce) != '}' {
-                        ce += 1
-                    }
-                    let clause: view str = code[cs..ce]
-                    if export_clause_has_default(clause) {
+                    if export_clause_has_default(code, j) {
                         return true
                     }
                 } else if j < n && is_js_ident_start(code.byte(j)) {
@@ -902,10 +1036,24 @@ priv fn module_has_default_export(code: str) -> bool {
                     }
                 }
             }
+            head_pending = !prev_dot && (word == "if" || word == "while" || word == "for" || word == "with")
+            allow_regex = !prev_dot && is_regex_preceding_keyword(word)
             prev_dot = false
             continue
         }
+        if b >= '0' && b <= '9' {
+            i += 1
+            while i < n && (is_js_ident_part(code.byte(i)) || code.byte(i) == '.') {
+                i += 1
+            }
+            allow_regex = false
+            prev_dot = false
+            head_pending = false
+            continue
+        }
         prev_dot = b == '.'
+        allow_regex = b != ']' && b != '.'
+        head_pending = false
         i += 1
     }
     false
@@ -1042,6 +1190,7 @@ pub fn Session.new(
         stack_limit,
         step_budget,
         harden: true,
+        max_result_nodes: bdtcg.RuntimeLimits.default().max_value_nodes,
     }
     let handle = bjs.JsEngine.create(cfg) catch {
         diag => match map_engine_diag_limit(diag) {
@@ -1057,6 +1206,7 @@ pub fn Session.new(
         table,
         natives: dispatch_map,
         precision: options.precision,
+        terminal_trip: .None,
     }
 }
 
@@ -1141,25 +1291,163 @@ priv fn number_is_float_text(text: str) -> bool {
     text.contains(".") || text.contains("e") || text.contains("E")
 }
 
+priv fn u256_bit_at(limbs: [u64; 8], bit: u64) -> bool {
+    let w = bit / 32
+    if w >= 8 {
+        return false
+    }
+    ((limbs[w] >> (bit % 32)) & 1) != 0
+}
+
+priv fn u256_any_low_bits(limbs: [u64; 8], count: u64) -> bool {
+    let full = count / 32
+    let rem = count % 32
+    let limit = std.num.min<u64>(full, 8)
+    for i in 0u64..limit {
+        if limbs[i] != 0 {
+            return true
+        }
+    }
+    if full < 8 && rem > 0 {
+        let mask = (1u64 << rem) - 1
+        if (limbs[full] & mask) != 0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn u256_shr(limbs: [u64; 8], shift: u64) -> [u64; 8] {
+    let out: [u64; 8] = [0u64; 8]
+    let ws = shift / 32
+    let bs = shift % 32
+    for i in 0u64..8 {
+        let src = i + ws
+        let lo = if src < 8 { limbs[src] >> bs } else { 0 }
+        let hi = if bs > 0 && src + 1 < 8 { (limbs[src + 1] << (32 - bs)) & 0xFFFF_FFFF } else { 0 }
+        out[i] = lo | hi
+    }
+    out
+}
+
+priv fn u256_to_decimal_digits(mut limbs: [u64; 8]) -> str {
+    let chunks: Vec<u64> = []
+    loop {
+        let nonzero = for i in 0u64..8 {
+            if limbs[i] != 0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !nonzero {
+            break
+        }
+        let rem: u64 = 0
+        let idx: u64 = 8
+        while idx > 0 {
+            idx -= 1
+            let cur = (rem << 32) | limbs[idx]
+            limbs[idx] = cur / 1_000_000_000
+            rem = cur % 1_000_000_000
+        }
+        chunks.push(rem)
+    }
+    if chunks.is_empty() {
+        return "0"
+    }
+    let buf = std.bytes.Bytes.new()
+    let ci = chunks.len() - 1
+    buf.push_u64(chunks[ci])
+    while ci > 0 {
+        ci -= 1
+        let c = chunks[ci]
+        let div: u64 = 100_000_000
+        for _ in 0u64..9 {
+            let d = (c / div) % 10
+            buf.push_byte('0' + d.to_u8())
+            div /= 10
+        }
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Exact IEEE round-half-even decimal rounding supporting up to 64 decimal
+/// places, matching Rust `format!("{value:.places$}").parse::<f64>()`
+/// digit-for-digit for every finite binary64 float.
 priv fn round_float_to_places(value: f64, places: u32) -> f64 {
     if !std.f64.is_finite(value) || std.f64.fract(value) == 0.0 {
         return value
     }
     if places == 0 {
-        return std.f64.round(value)
+        return std.f64.round_ties_even(value)
     }
-    if places > 15 || std.f64.abs(value) > 1e15 {
+    let p: u64 = if places > 64 { 64 } else { places.to_u64() }
+    let bits = std.f64.to_bits(value)
+    let neg = (bits >> 63) != 0
+    let exp_bits = (bits >> 52) & 0x7FF
+    let frac_bits = bits & 0x000F_FFFF_FFFF_FFFF
+    let mant: u64 = if exp_bits == 0 { frac_bits } else { (1u64 << 52) | frac_bits }
+    let k: u64 = if exp_bits == 0 { 1074 } else { 1075 - exp_bits }
+    if p >= k {
         return value
     }
-    let scale = std.f64.pow(10.0, places.to_f64())
-    if !std.f64.is_finite(scale) || scale == 0.0 {
-        return value
+    let s = k - p
+    if s >= 256 {
+        return if neg { -0.0 } else { 0.0 }
     }
-    let scaled = value * scale
-    if !std.f64.is_finite(scaled) {
-        return value
+    let limbs: [u64; 8] = [
+        mant & 0xFFFF_FFFF,
+        mant >> 32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    for _ in 0u64..p {
+        let carry: u64 = 0
+        for i in 0u64..8 {
+            let prod = limbs[i] * 5 + carry
+            limbs[i] = prod & 0xFFFF_FFFF
+            carry = prod >> 32
+        }
     }
-    std.f64.round(scaled) / scale
+    let half = u256_bit_at(limbs, s - 1)
+    let sticky = u256_any_low_bits(limbs, s - 1)
+    let q_odd = u256_bit_at(limbs, s)
+    let q = u256_shr(limbs, s)
+    if half && (sticky || q_odd) {
+        let carry: u64 = 1
+        for i in 0u64..8 {
+            let sum = q[i] + carry
+            q[i] = sum & 0xFFFF_FFFF
+            carry = sum >> 32
+        }
+    }
+    let digits = u256_to_decimal_digits(mut q)
+    let out = std.bytes.Bytes.new()
+    if neg {
+        out.push_byte('-')
+    }
+    if digits.len() > p {
+        let split = digits.len() - p
+        out.push_str(digits[0..split])
+        out.push_byte('.')
+        out.push_str(digits[split..digits.len()])
+    } else {
+        out.push_str("0.")
+        let zeros = p - digits.len()
+        for _ in 0u64..zeros {
+            out.push_byte('0')
+        }
+        out.push_str(digits)
+    }
+    let formatted = std.text.from_utf8_lossy(out.view_of())
+    std.num.parse_f64(formatted) catch {
+        std.Malformed { .. } => value,
+    }
 }
 
 priv fn convert_result_number(num: std.json.Number, precision: Option<u32>) -> std.json.Value {
@@ -1607,7 +1895,11 @@ priv fn load_modules_in_table(
                     .Some(te) => te.compiled,
                     .None => .None,
                 }
-                let formatted = format_js_diag_message(diag, thrower, compiled_opt, ExprSpan.whole())
+                let is_ts: bool = match t_entry {
+                    .Some(te) => te.language == .TypeScript,
+                    .None => false,
+                }
+                let formatted = format_js_diag_message(diag, thrower, compiled_opt, ExprSpan.whole(), is_ts)
                 let spec_label = walk.specifiers.get_view(thrower).map { move s => s.to_owned() } ?? thrower.clone()
                 match t_entry {
                     .Some(te) => fail module_failure(te.origin, spec_label, formatted),
@@ -1654,9 +1946,26 @@ priv fn compile_expression_with_handle(
     load_modules_in_table(mut table, natives, h, name, compiled.imports.view_of())?
     CompiledExpr {
         name,
+        language: expr.language,
         wrapper_src: wrapper_src.clone(),
         compiled,
         span,
+    }
+}
+
+priv fn record_terminal_trip(mut slot: Option<Trip>, failure: Failure) {
+    match failure {
+        .Limit { trip: .Memory } => {
+            if slot.is_none() {
+                slot = .Some(.Memory)
+            }
+        }
+        .Limit { trip: .Stack } => {
+            if slot.is_none() {
+                slot = .Some(.Stack)
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1668,6 +1977,10 @@ pub fn Session.evaluate(
     input_values: [std.json.Value],
     max_nodes: u64,
 ) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { Failure } {
+    match me.terminal_trip {
+        .Some(trip) => fail .Limit { trip },
+        .None => {}
+    }
     let (wrapper_src, span) = expr_wrapper(expr)
     let .Some(h) = me.handle else {
         fail .Message { message: "JS session is closed" }
@@ -1682,7 +1995,12 @@ pub fn Session.evaluate(
                 wrapper_src,
                 expr,
                 span,
-            )?
+            ) catch {
+                f => {
+                    record_terminal_trip(mut me.terminal_trip, f)
+                    fail f
+                }
+            }
             me.expressions.insert(wrapper_src.clone(), ce.clone())
             ce
         }
@@ -1708,17 +2026,24 @@ pub fn Session.evaluate(
         .Ok(s) => s,
         .Err(diag) => {
             match map_engine_diag_limit(diag) {
-                .Some(lim) => fail lim,
+                .Some(lim) => {
+                    record_terminal_trip(mut me.terminal_trip, lim)
+                    fail lim
+                }
                 .None => {}
             }
-            if diag.message.contains("maximum value depth") {
+            if diag.kind == .RuntimeThrow && diag.message == "result exceeds maximum value depth" {
                 fail .ValueDepth
+            }
+            if diag.kind == .RuntimeThrow && diag.message == "result exceeds maximum value nodes" {
+                fail .ValueNodes
             }
             let msg = format_js_diag_message(
                 diag,
                 compiled_expr.name,
                 .Some(compiled_expr.compiled),
                 compiled_expr.span,
+                compiled_expr.language == .TypeScript,
             )
             fail .Message { message: msg }
         }
@@ -1805,6 +2130,7 @@ pub linear struct ExprHookState {
     pub initialized: bool
     pub expressions: Map<str, CompiledExpr>
     pub table: ModuleTable
+    pub terminal_trip: Option<Trip>
 }
 
 priv fn close_expr_hook_state_inner(move st: ExprHookState) needs { bjs.JsEngine } {
@@ -1834,6 +2160,14 @@ pub layer ExprHook.Live(
 
     fn is_enabled() -> bool {
         true
+    }
+
+    fn validate_extension(
+        path: str,
+        resource: bdtcg.ResourceId,
+        ext_json: str,
+    ) -> () fails { bdtcg.DtcgError } {
+        let _ = parse_token_expression_json(resource, path, ext_json)?
     }
 
     fn evaluate_token(
@@ -1874,10 +2208,11 @@ pub layer ExprHook.Live(
             let exprs = std.mem.replace(mut st.expressions, Map.new())
             let tbl = std.mem.replace(mut st.table, ModuleTable.new())
             let init = st.initialized
+            let trip = st.terminal_trip
             st.initialized = true
-            (init, move h, move exprs, move tbl)
+            (init, trip, move h, move exprs, move tbl)
         }
-        let (was_init, opt_h, exprs, tbl) = move taken
+        let (was_init, prior_trip, opt_h, exprs, tbl) = move taken
         let handle = match move opt_h {
             .Some(existing) => existing,
             .None => {
@@ -1896,6 +2231,7 @@ pub layer ExprHook.Live(
                     stack_limit,
                     step_budget,
                     harden: true,
+                    max_result_nodes: max_nodes,
                 }
                 let created = bjs.JsEngine.create(cfg) catch {
                     diag => {
@@ -1921,13 +2257,14 @@ pub layer ExprHook.Live(
             table: move tbl,
             natives: move dispatch_map,
             precision: options.precision,
+            terminal_trip: prior_trip,
         }
         let out: Result<std.json.Value, Failure> = try {
             .Ok(sess.evaluate(expr, input_values.view_of(), max_nodes)?)
         } catch {
             f => .Err(f)
         }
-        let Session { handle: back_h, expressions: back_exprs, table: back_tbl, .. } = move sess
+        let Session { handle: back_h, expressions: back_exprs, table: back_tbl, terminal_trip: back_trip, .. } = move sess
         std.sync.Shared.with_mutex(state) { mut st =>
             let prev_h = std.mem.replace(mut st.handle, move back_h)
             match move prev_h {
@@ -1936,6 +2273,7 @@ pub layer ExprHook.Live(
             }
             st.expressions = move back_exprs
             st.table = move back_tbl
+            st.terminal_trip = back_trip
         }
         match move out {
             .Ok(val) => val,
@@ -1951,7 +2289,170 @@ pub fn make_expr_hook_state() -> std.sync.Shared<std.sync.Mutex<ExprHookState>> 
         initialized: false,
         expressions: Map.new(),
         table: ModuleTable.new(),
+        terminal_trip: .None,
     })
+}
+
+priv enum ExprSeenType {
+    Run { token_type: bdtcg.TokenType, first: u64, count: u64 }
+    Each { types: Vec<Option<bdtcg.TokenType>> }
+}
+
+priv fn expr_seen_into_each(move seen: ExprSeenType, len: u64) -> Vec<Option<bdtcg.TokenType>> {
+    match move seen {
+        .Run { token_type, first, count } => {
+            let types: Vec<Option<bdtcg.TokenType>> = Vec.with_capacity<Option<bdtcg.TokenType>>(len)
+            for i in 0u64..len {
+                if i >= first && i < first + count {
+                    types.push(.Some(token_type))
+                } else {
+                    types.push(.None)
+                }
+            }
+            types
+        }
+        .Each { types } => {
+            let out = types
+            if len > out.len() {
+                let extra = len - out.len()
+                out.reserve(extra)
+                for _ in 0u64..extra {
+                    out.push(.None)
+                }
+            }
+            out
+        }
+    }
+}
+
+priv fn expr_seen_record(move seen: ExprSeenType, index: u64, token_type: bdtcg.TokenType) -> ExprSeenType {
+    match seen {
+        .Run { token_type: run_type, first, count } if run_type == token_type && first + count == index => {
+            .Run { token_type: run_type, first, count: count + 1 }
+        }
+        other => {
+            let types = expr_seen_into_each(move other, index)
+            types.push(.Some(token_type))
+            .Each { types: move types }
+        }
+    }
+}
+
+/// Resolves every selection with `expr_options` enabled (per-selection
+/// `document_modules` loading and a fresh `ExprHook.Live` session per
+/// selection) and reports presence/type differences across them.
+pub fn check_structure_with_expressions(
+    runtime: bdtcg.DtcgRuntime,
+    selections: [Vec<(str, str)>],
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<bdtcg.StructureReport> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let limit = runtime.limits().max_selections
+    if selections.len() > limit {
+        fail .LimitExceeded {
+            kind: "selections",
+            limit,
+        }
+    }
+    let report = bdtcg.StructureReport.default()
+    let missing: Map<bdtcg.ResourceId, bdtcg.DocumentRequest> = Map.new()
+    let seen: Map<str, ExprSeenType> = Map.new()
+    for sel in selections {
+        let sel_copy = bdtcg.selection_refs(sel)
+        let resolved_res = try {
+            Option.Some(resolve_with_expressions(runtime, sel_copy.view_of(), expr_options)?)
+        } catch {
+            err => {
+                report.failures.push(bdtcg.SelectionFailure {
+                    selection: sel_copy.clone(),
+                    error: err,
+                })
+                .None
+            }
+        }
+        let .Some(res) = resolved_res else {
+            continue
+        }
+        let tokens = match move res {
+            .Ready(t) => t,
+            .Missing(requests) => {
+                for req in requests {
+                    if !missing.contains(req.resource_id) {
+                        missing.insert(req.resource_id.clone(), req.clone())
+                    }
+                }
+                continue
+            }
+        }
+        let index = report.selections.len()
+        for token in tokens.items_view() {
+            let .Some(tt) = token.dtcg_type() else {
+                continue
+            }
+            match seen.remove(token.path) {
+                .Some(prev) => seen.insert(token.path.clone(), expr_seen_record(move prev, index, tt)),
+                .None => seen.insert(token.path.clone(), .Run { token_type: tt, first: index, count: 1 }),
+            }
+        }
+        report.selections.push(move sel_copy)
+    }
+    if !missing.is_empty() {
+        let reqs: Vec<bdtcg.DocumentRequest> = Vec.with_capacity<bdtcg.DocumentRequest>(missing.len())
+        missing.for_each { _, req => reqs.push(req.clone()) }
+        reqs.sort_by { a, b => std.text.cmp(a.resource_id.as_str(), b.resource_id.as_str()) }
+        return .Missing(move reqs)
+    }
+    let resolved_count = report.selections.len()
+    let diff_paths: Vec<str> = []
+    seen.for_each { path, s =>
+        let uniform = match s {
+            .Run { first: 0, count, .. } => count == resolved_count,
+            _ => false,
+        }
+        if !uniform {
+            diff_paths.push(path.clone())
+        }
+    }
+    diff_paths.sort_by { a, b => std.text.cmp(a, b) }
+    for path in diff_paths {
+        match seen.remove(path) {
+            .Some(s) => {
+                report.differences.push(bdtcg.StructureDifference {
+                    path: path.clone(),
+                    types: expr_seen_into_each(move s, resolved_count),
+                })
+            }
+            .None => {}
+        }
+    }
+    .Ready(move report)
+}
+
+/// Lazily enumerates `space` up to `limits.max_selections + 1` without
+/// materializing huge Cartesian products, then checks structure with
+/// expressions enabled.
+pub fn check_structure_space_with_expressions(
+    runtime: bdtcg.DtcgRuntime,
+    space: bdtcg.SelectionSpace,
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<bdtcg.StructureReport> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let limit = runtime.limits().max_selections
+    let taken: Vec<Vec<(str, str)>> = []
+    let it = space.iter()
+    loop {
+        match it.next() {
+            .Some(sel) => {
+                if taken.len() >= limit {
+                    fail .LimitExceeded {
+                        kind: "selections",
+                        limit,
+                    }
+                }
+                taken.push(move sel)
+            }
+            .None => break,
+        }
+    }
+    check_structure_with_expressions(runtime, taken.view_of(), expr_options)?
 }
 
 /// Resolves `runtime` with `expr_options` enabled: discovers active sources,
@@ -1994,7 +2495,9 @@ pub fn validate_complete_with_expressions(
 }
 
 /// Replaces one JSON document in `runtime` and runs affected resolution with
-/// expressions enabled and document modules checked.
+/// expressions enabled and document modules checked. Restores the prior
+/// document on either error or `.Missing` (`catalog_revision` advances by `+1`
+/// on `.Ready` and `+2` on rollback, matching upstream `DtcgRuntime`).
 pub fn replace_json_and_resolve_affected_with_expressions(
     mut runtime: bdtcg.DtcgRuntime,
     resource_id: str,
@@ -2004,56 +2507,88 @@ pub fn replace_json_and_resolve_affected_with_expressions(
     expr_options: ExpressionOptions,
 ) -> bdtcg.Resolution<bdtcg.AffectedResolution> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
     let id = bdtcg.ResourceId.parse(resource_id)?
-    let prev = match runtime.catalog_json(id)? {
+    let prev = match runtime.catalog_view().get(id) {
         .Some(p) => p,
         .None => fail .UnknownDocument { resource: id },
     }
-    let flat_res = try {
-        runtime.replace_json(resource_id, json)?
-        let sources = match runtime.discover_active(selection)? {
-            .Ready(s) => s,
-            .Missing(reqs) => return .Missing(move reqs),
-        }
-        let flat = bdtcg.flatten_sources(sources, runtime.limits())?
-        let docs = match document_modules(runtime.catalog_view(), sources, flat.raw, expr_options, runtime.limits())? {
-            .Ready(d) => d,
-            .Missing(reqs) => return .Missing(move reqs),
-        }
-        runtime.replace_json(resource_id, prev)?
-        docs
+    let before: Option<Map<str, bdtcg.RawToken>> = try {
+        bdtcg.flatten_selection(runtime.catalog_view(), runtime.root_id(), runtime.options(), selection)?.ready()
     } catch {
-        err => {
-            runtime.replace_json(resource_id, prev) catch { restore_err => fail restore_err }
+        bdtcg.DtcgError.InvalidResourceId { .. }
+        | bdtcg.DtcgError.InvalidPointer { .. }
+        | bdtcg.DtcgError.InvalidJson { .. }
+        | bdtcg.DtcgError.InvalidDocument { .. }
+        | bdtcg.DtcgError.UnknownDocument { .. }
+        | bdtcg.DtcgError.DuplicateDocument { .. }
+        | bdtcg.DtcgError.LimitExceeded { .. }
+        | bdtcg.DtcgError.DocumentCycle { .. }
+        | bdtcg.DtcgError.Token { .. }
+        | bdtcg.DtcgError.UnresolvedReference { .. }
+        | bdtcg.DtcgError.Projection { .. }
+        | bdtcg.DtcgError.TokenType { .. }
+        | bdtcg.DtcgError.InvalidReference { .. }
+        | bdtcg.DtcgError.Expression { .. }
+        | bdtcg.DtcgError.InvalidInput { .. }
+        | bdtcg.DtcgError.UnknownModifier { .. }
+        | bdtcg.DtcgError.UnknownContext { .. } => .None,
+    }
+    runtime.replace_json(resource_id, json)?
+    let res: Result<bdtcg.Resolution<bdtcg.AffectedResolution>, bdtcg.DtcgError> = try {
+        match runtime.discover_active(selection)? {
+            .Missing(reqs) => Result.Ok(bdtcg.Resolution.Missing(move reqs)),
+            .Ready(sources) => {
+                let flat = bdtcg.flatten_sources(sources, runtime.limits())?
+                match document_modules(runtime.catalog_view(), sources, flat.raw, expr_options, runtime.limits())? {
+                    .Missing(reqs) => Result.Ok(bdtcg.Resolution.Missing(move reqs)),
+                    .Ready(docs) => {
+                        let state = make_expr_hook_state()
+                        let out = provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
+                            bdtcg.resolve_affected(
+                                runtime.catalog_view(),
+                                runtime.root_id(),
+                                runtime.options(),
+                                selection,
+                                changed_paths,
+                                before,
+                            )?
+                        }
+                        Result.Ok(move out)
+                    }
+                }
+            }
+        }
+    } catch {
+        err => .Err(err)
+    }
+    match move res {
+        .Ok(.Ready(affected)) => .Ready(move affected),
+        .Ok(.Missing(reqs)) => {
+            runtime.replace_json(resource_id, prev)?
+            .Missing(move reqs)
+        }
+        .Err(err) => {
+            runtime.replace_json(resource_id, prev)?
             fail err
         }
     }
-    let state = make_expr_hook_state()
-    provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(flat_res), move state) } {
-        runtime.replace_json_and_resolve_affected(resource_id, json, selection, changed_paths)?
-    }
 }
 
-/// Previews an inline source with expressions and document modules enabled.
-pub fn preview_source_with_expressions(
+priv fn preview_merged_with_expressions(
     runtime: bdtcg.DtcgRuntime,
-    source: std.json.Value,
-    selection: [(str, str)],
+    move base: Vec<bdtcg.SourceOccurrence>,
+    preview: [bdtcg.SourceOccurrence],
     expr_options: ExpressionOptions,
 ) -> bdtcg.Resolution<bdtcg.ResolvedTokens> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
-    let base_sources = match runtime.discover_active(selection)? {
-        .Ready(s) => s,
-        .Missing(reqs) => return .Missing(move reqs),
+    let limit = runtime.limits().max_documents
+    if base.len() > limit || preview.len() > limit - base.len() {
+        fail .LimitExceeded {
+            kind: "documents",
+            limit,
+        }
     }
-    let inline_sources = match runtime.inspect_source(source, selection)? {
-        .Ready(s) => s,
-        .Missing(reqs) => return .Missing(move reqs),
-    }
-    let merged: Vec<bdtcg.SourceOccurrence> = []
-    for s in base_sources {
-        merged.push(s.clone())
-    }
-    for s in inline_sources {
-        merged.push(s.clone())
+    let merged = base
+    for occ in preview {
+        merged.push(occ.clone())
     }
     let flat = bdtcg.flatten_sources(merged.view_of(), runtime.limits())?
     let docs = match document_modules(runtime.catalog_view(), merged.view_of(), flat.raw, expr_options, runtime.limits())? {
@@ -2062,8 +2597,44 @@ pub fn preview_source_with_expressions(
     }
     let state = make_expr_hook_state()
     provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
-        runtime.preview_source(source, selection)?
+        bdtcg.resolve_sources(merged.view_of(), runtime.options())?
     }
+}
+
+/// Previews an inline source with expressions and document modules enabled.
+/// Accepts inputs declared by either the root graph or the supplied draft source.
+pub fn preview_source_with_expressions(
+    runtime: bdtcg.DtcgRuntime,
+    source: std.json.Value,
+    selection: [(str, str)],
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<bdtcg.ResolvedTokens> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let root = bdtcg.required_root(runtime.root_id())?
+    let limits = runtime.limits()
+    let inspected = match bdtcg.discover_source_with_inputs(
+        runtime.catalog_view(),
+        root,
+        limits,
+        source,
+        selection,
+        false,
+    )? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let base = match bdtcg.discover_with_inputs(
+        runtime.catalog_view(),
+        root,
+        limits,
+        selection,
+        false,
+    )? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let uses: [bdtcg.InputUse; 2] = [inspected.inputs, base.inputs]
+    bdtcg.check_inputs(selection, uses)?
+    preview_merged_with_expressions(runtime, move base.sources, inspected.sources.view_of(), expr_options)?
 }
 
 /// Previews a single terminal occurrence with expressions and document modules enabled.
@@ -2077,20 +2648,8 @@ pub fn preview_occurrence_with_expressions(
         .Ready(s) => s,
         .Missing(reqs) => return .Missing(move reqs),
     }
-    let merged: Vec<bdtcg.SourceOccurrence> = []
-    for s in base_sources {
-        merged.push(s.clone())
-    }
-    merged.push(occurrence.clone())
-    let flat = bdtcg.flatten_sources(merged.view_of(), runtime.limits())?
-    let docs = match document_modules(runtime.catalog_view(), merged.view_of(), flat.raw, expr_options, runtime.limits())? {
-        .Ready(d) => d,
-        .Missing(reqs) => return .Missing(move reqs),
-    }
-    let state = make_expr_hook_state()
-    provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
-        runtime.preview_occurrence(occurrence, selection)?
-    }
+    let preview: [bdtcg.SourceOccurrence; 1] = [occurrence.clone()]
+    preview_merged_with_expressions(runtime, move base_sources, preview, expr_options)?
 }
 
 /// Resolves and projects `runtime` into `T: bdtcg.DtcgTokens` with expressions enabled.

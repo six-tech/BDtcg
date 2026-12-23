@@ -248,15 +248,72 @@ priv fn lower_standalone(
         lowered_inputs.push((pair.0.clone(), .Null))
         values.push(pair.1.clone())
     }
-    let imp_obj = bdtcg.JsonObject.with_capacity(expr.imports.len())
+    let lowered_imports: Vec<(str, ExpressionImport)> = Vec.with_capacity(expr.imports.len())
     for pair in expr.imports {
-        let imp_val: std.json.Value = match pair.1 {
-            .Namespace { name } => bdtcg.json_str(name.clone()),
-            .Names { names: list } => bdtcg.json_str_list(list),
+        let specifier = pair.0
+        if specifier.is_empty() {
+            fail .Expression {
+                resource,
+                path: STANDALONE_PATH,
+                message: "`imports`: a module specifier must not be empty",
+            }
         }
-        imp_obj.insert(pair.0.clone(), move imp_val)
+        if is_relative(specifier) {
+            fail .Expression {
+                resource,
+                path: STANDALONE_PATH,
+                message: "`imports`: `$specifier` is relative; standalone expressions import modules by bare specifier",
+            }
+        }
+        let member = "`imports` `$specifier`"
+        let lowered: ExpressionImport = match pair.1 {
+            .Namespace { name } => {
+                check_identifier(name) catch {
+                    problem => fail .Expression {
+                        resource,
+                        path: STANDALONE_PATH,
+                        message: "$member: `$name` ${problem.message()}",
+                    }
+                }
+                for existing in names {
+                    if existing == name {
+                        fail .Expression {
+                            resource,
+                            path: STANDALONE_PATH,
+                            message: "$member: duplicate local name `$name`",
+                        }
+                    }
+                }
+                names.push(name.clone())
+                .Namespace { name: name.clone() }
+            }
+            .Names { names: list } => {
+                let out: Vec<str> = Vec.with_capacity(list.len())
+                for name in list {
+                    check_identifier(name) catch {
+                        problem => fail .Expression {
+                            resource,
+                            path: STANDALONE_PATH,
+                            message: "$member: `$name` ${problem.message()}",
+                        }
+                    }
+                    for existing in names {
+                        if existing == name {
+                            fail .Expression {
+                                resource,
+                                path: STANDALONE_PATH,
+                                message: "$member: duplicate local name `$name`",
+                            }
+                        }
+                    }
+                    names.push(name.clone())
+                    out.push(name.clone())
+                }
+                .Names { names: out }
+            }
+        }
+        lowered_imports.push((specifier.clone(), move lowered))
     }
-    let lowered_imports = parse_imports(resource, STANDALONE_PATH, imp_obj, mut names, "standalone expressions")?
     (
         Expression {
             language: expr.language,

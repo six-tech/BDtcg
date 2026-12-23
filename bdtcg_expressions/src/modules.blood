@@ -422,6 +422,7 @@ priv fn walk_modules(
     } else {
         let reqs: Vec<bdtcg.DocumentRequest> = []
         missing.for_each { _k, req => reqs.push(req.clone()) }
+        reqs.sort_by { a, b => std.text.cmp(a.resource_id.as_str(), b.resource_id.as_str()) }
         .Missing(move reqs)
     }
 }
@@ -466,8 +467,13 @@ pub fn document_modules(
             .None => {}
         }
     }
-    let roots: Vec<WalkNext> = []
+    let imported_list: Vec<str> = []
     for spec in imported.items_view() {
+        imported_list.push(spec.clone())
+    }
+    imported_list.sort_by { a, b => std.text.cmp(a, b) }
+    let roots: Vec<WalkNext> = []
+    for spec in imported_list {
         roots.push(.Specifier { name: spec.clone() })
     }
     match walk_modules(catalog, move roots, specifiers, options, limits)? {

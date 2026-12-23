@@ -1,0 +1,977 @@
+namespace bdtcg_expressions
+
+// Comprehensive regression tests covering parity fixes #1-#10 and BJs/bquickjs
+// integration guarantees across `bdtcg_expressions`.
+
+priv fn epr_double(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let v = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok(bdtcg.json_number(v * 2.0))
+}
+
+priv fn epr_triple(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let v = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok(bdtcg.json_number(v * 3.0))
+}
+
+priv fn epr_eval_standalone(
+    expr: StandaloneExpression,
+    move opts: ExpressionOptions,
+) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    try {
+        .Ok(evaluate_expression(expr, move opts, bdtcg.ValueExtensions.default())?)
+    } catch {
+        err => .Err(err)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #1: validate_extension precedence + EngineConfig.max_result_nodes / DAG
+// ---------------------------------------------------------------------------
+
+test "parity_regression: malformed expression fails before resolving broken inputs" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "broken": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "missing": "{does.not.exist}" },
+        "extra_unknown_key": true,
+        "js": "1"
+      }
+    }
+  }
+}
+"""
+        match ets_try_resolve(doc, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+            .Err(.Expression { path, message, .. }) => {
+                assert path == "broken"
+                assert message.contains("unknown expression member `extra_unknown_key`")
+            }
+            _ => assert false,
+        }
+
+        let doc_no_src = """
+{
+  "broken": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "missing": "{does.not.exist}" }
+      }
+    }
+  }
+}
+"""
+        match ets_try_resolve(doc_no_src, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+            .Err(.Expression { path, message, .. }) => {
+                assert path == "broken"
+                assert message.contains("needs `js` or `ts`")
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "parity_regression: depth-25 DAG triggers value nodes or memory limit without OOM" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "dag": {
+    "$$type": "fontFamily",
+    "$$value": "x",
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "js": "(() => { let a = [1]; for (let i = 0; i < 25; i++) a = [a, a]; return a; })()"
+      }
+    }
+  }
+}
+"""
+        let rt_opts = bdtcg.RuntimeOptions.default()
+            .with_limits(bdtcg.RuntimeLimits.default().with_max_value_nodes(500))
+        match ets_try_resolve(doc, ExpressionOptions.default(), rt_opts) {
+            .Err(.LimitExceeded { kind, limit }) => {
+                assert kind == "value nodes"
+                assert limit == 500
+            }
+            _ => assert false,
+        }
+
+        let res = epr_eval_standalone(
+            StandaloneExpression.js("(() => { let a = [1]; for (let i = 0; i < 25; i++) a = [a, a]; return a; })()"),
+            ExpressionOptions.default(),
+        )
+        match move res {
+            .Err(.LimitExceeded { kind, .. }) => {
+                assert kind == "value nodes" || kind == "expression memory"
+            }
+            _ => assert false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// bquickjs integration: getter infinite loop, memory_limit == 0, exceptions,
+// host vs ./ document module non-shadowing
+// ---------------------------------------------------------------------------
+
+test "parity_regression: getter infinite loop during result conversion times out" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default().with_step_budget(5)
+        let expr = StandaloneExpression.js("({ get x() { for (;;) {} } })")
+        match epr_eval_standalone(expr, move opts) {
+            .Err(.LimitExceeded { kind, limit }) => {
+                assert kind == "expression steps"
+                assert limit == 5
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "parity_regression: memory_limit == 0 trips expression memory limit" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default().with_memory_limit(0)
+        match epr_eval_standalone(StandaloneExpression.js("1 + 1"), move opts) {
+            .Err(.LimitExceeded { kind, limit }) => {
+                assert kind == "expression memory"
+                assert limit == 0
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "parity_regression: non-Error throws and custom Error subclasses format accurately" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        match epr_eval_standalone(
+            StandaloneExpression.js("(() => { throw { a: 1 }; })()"),
+            ExpressionOptions.default(),
+        ) {
+            .Err(.Expression { message, .. }) => {
+                assert message.starts_with("uncaught exception: ")
+                assert message.contains("\"a\":1")
+            }
+            _ => assert false,
+        }
+
+        match epr_eval_standalone(
+            StandaloneExpression.js("(() => { throw Symbol('x'); })()"),
+            ExpressionOptions.default(),
+        ) {
+            .Err(.Expression { message, .. }) => {
+                assert message.starts_with("uncaught exception: Symbol")
+            }
+            _ => assert false,
+        }
+
+        match epr_eval_standalone(
+            StandaloneExpression.js("(() => { class DOMException extends Error { constructor(m) { super(m); this.name = 'DOMException'; } } throw new DOMException('blocked'); })()"),
+            ExpressionOptions.default(),
+        ) {
+            .Err(.Expression { message, .. }) => {
+                assert !message.starts_with("uncaught exception:")
+                assert message.starts_with("DOMException: blocked")
+            }
+            _ => assert false,
+        }
+
+        match epr_eval_standalone(
+            StandaloneExpression.js("(() => { class MyFailure extends Error { constructor(m) { super(m); this.name = 'MyFailure'; } } throw new MyFailure('nope'); })()"),
+            ExpressionOptions.default(),
+        ) {
+            .Err(.Expression { message, .. }) => {
+                assert !message.starts_with("uncaught exception:")
+                assert message.starts_with("MyFailure: nope")
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "parity_regression: host module does not shadow ./ document module" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "$$extensions": {
+    "dxn.dtcg.expressions": {
+      "modules": {
+        "docmod": "entry.js"
+      }
+    }
+  },
+  "out": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { "docmod": ["val"], "helper.js": ["hostVal"] },
+        "js": "val + hostVal"
+      }
+    }
+  }
+}
+"""
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        rt.provide_module("entry.js", "import { v } from './helper.js'; export const val = v;")?
+        rt.provide_module("helper.js", "export const v = 40;")?
+        let opts = ExpressionOptions.default()
+            .with_module("helper.js", ExpressionModule.javascript("export const v = 999; export const hostVal = 2;"))
+        let tokens = match resolve_with_expressions(rt, [], opts)? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(tokens, "out"), bdtcg.json_i64(42))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #2: check_structure_with_expressions & check_structure_space_with_expressions
+// ---------------------------------------------------------------------------
+
+test "parity_regression: check_structure_with_expressions per-selection modules, fresh sessions, missing & lazy space" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let resolver = """
+{
+  "version": "2025.10",
+  "modifiers": {
+    "theme": {
+      "default": "light",
+      "contexts": {
+        "light": [{ "$$ref": "light.json" }],
+        "dark": [{ "$$ref": "dark.json" }]
+      }
+    }
+  },
+  "resolutionOrder": [{ "$$ref": "#/modifiers/theme" }]
+}
+"""
+        let light_doc = """
+{
+  "$$extensions": { "dxn.dtcg.expressions": { "modules": { "calc": "light.js" } } },
+  "size": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "calc": ["n"] }, "js": "n()" } }
+  }
+}
+"""
+        let dark_doc = """
+{
+  "$$extensions": { "dxn.dtcg.expressions": { "modules": { "calc": "dark.js" } } },
+  "size": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "calc": ["n"] }, "js": "n()" } }
+  },
+  "extra": { "$$type": "number", "$$value": 1 }
+}
+"""
+        let rt = bdtcg.DtcgRuntime.default()
+        rt.provide_json("root.resolver.json", resolver)?
+        rt.provide_json("light.json", light_doc)?
+        rt.provide_json("dark.json", dark_doc)?
+        rt.set_root("root.resolver.json")?
+        let space = match rt.selection_space()? {
+            .Ready(s) => s,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        // Before modules are loaded, check_structure_space_with_expressions collects both missing modules sorted
+        match check_structure_space_with_expressions(rt, space, ExpressionOptions.default())? {
+            .Missing(reqs) => {
+                assert reqs.len() == 2
+                assert reqs[0].resource_id.as_str() == "dark.js"
+                assert reqs[1].resource_id.as_str() == "light.js"
+                assert reqs[0].kind == .Module
+                assert reqs[1].kind == .Module
+            }
+            .Ready(_) => assert false,
+        }
+        rt.provide_module("light.js", "export const n = () => 1;")?
+        rt.provide_module("dark.js", "export const n = () => 2;")?
+        let report = match check_structure_space_with_expressions(rt, space, ExpressionOptions.default())? {
+            .Ready(r) => r,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert report.selections.len() == 2
+        assert report.failures.is_empty()
+        assert report.differences.len() == 1
+        assert report.differences[0].path == "extra"
+
+        // Huge 2^20 space must fail lazily with LimitExceeded { kind: "selections" } without materializing
+        let huge_axes: Vec<bdtcg.ModifierAxis> = []
+        for i in 0u64..20 {
+            huge_axes.push(bdtcg.ModifierAxis {
+                name: "m$i",
+                contexts: ["a", "b"],
+                default: .Some("a"),
+            })
+        }
+        let huge_space = bdtcg.SelectionSpace.new(move huge_axes)
+        let lim_rt = bdtcg.DtcgRuntime.with_limits(bdtcg.RuntimeLimits.default().with_max_selections(8))
+        lim_rt.provide_json("tokens.json", "{\"a\":{\"$$type\":\"number\",\"$$value\":1}}")?
+        lim_rt.set_root("tokens.json")?
+        let space_res: Result<bdtcg.Resolution<bdtcg.StructureReport>, bdtcg.DtcgError> = try {
+            .Ok(check_structure_space_with_expressions(lim_rt, huge_space, ExpressionOptions.default())?)
+        } catch {
+            err => .Err(err)
+        }
+        match move space_res {
+            .Err(.LimitExceeded { kind, limit }) => {
+                assert kind == "selections"
+                assert limit == 8
+            }
+            _ => assert false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #3: replace_json_and_resolve_affected_with_expressions rollback & revisions
+// ---------------------------------------------------------------------------
+
+test "parity_regression: replace_json_and_resolve_affected_with_expressions revision counts & Missing rollback" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let initial = """
+{
+  "a": { "$$type": "number", "$$value": 2 },
+  "b": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "a": "{a}" },
+        "js": "a * 3"
+      }
+    }
+  }
+}
+"""
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", initial)?
+        rt.provide_module("helper.js", "export const k = 1;")?
+
+        // Unknown document fails with UnknownDocument (rev unchanged)
+        let rev0 = rt.catalog_revision()
+        let unk: Result<bdtcg.Resolution<bdtcg.AffectedResolution>, bdtcg.DtcgError> = try {
+            .Ok(replace_json_and_resolve_affected_with_expressions(
+                mut rt,
+                "absent.json",
+                "{}",
+                [],
+                [],
+                ExpressionOptions.default(),
+            )?)
+        } catch {
+            err => .Err(err)
+        }
+        assert unk is .Err(.UnknownDocument { .. })
+        assert rt.catalog_revision() == rev0
+
+        // Module document also fails with UnknownDocument (matching catalog.get() in runtime.rs)
+        let mod_res: Result<bdtcg.Resolution<bdtcg.AffectedResolution>, bdtcg.DtcgError> = try {
+            .Ok(replace_json_and_resolve_affected_with_expressions(
+                mut rt,
+                "helper.js",
+                "{}",
+                [],
+                [],
+                ExpressionOptions.default(),
+            )?)
+        } catch {
+            err => .Err(err)
+        }
+        assert mod_res is .Err(.UnknownDocument { .. })
+        assert rt.catalog_revision() == rev0
+
+        // Valid replacement advances catalog_revision by +1
+        let updated = """
+{
+  "a": { "$$type": "number", "$$value": 5 },
+  "b": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "a": "{a}" },
+        "js": "a * 3"
+      }
+    }
+  }
+}
+"""
+        let r1 = replace_json_and_resolve_affected_with_expressions(
+            mut rt,
+            "tokens.json",
+            updated,
+            [],
+            ["a"],
+            ExpressionOptions.default(),
+        )?
+        assert r1.is_ready()
+        assert rt.catalog_revision() == rev0 + 1
+
+        // Replacement needing an unloaded module returns .Missing AND rolls back (+2 revisions total)
+        let rev1 = rt.catalog_revision()
+        let needs_missing_mod = """
+{
+  "$$extensions": { "dxn.dtcg.expressions": { "modules": { "m": "unloaded.js" } } },
+  "a": { "$$type": "number", "$$value": 99 },
+  "b": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { "m": ["x"] },
+        "js": "x"
+      }
+    }
+  }
+}
+"""
+        let r2 = replace_json_and_resolve_affected_with_expressions(
+            mut rt,
+            "tokens.json",
+            needs_missing_mod,
+            [],
+            ["b"],
+            ExpressionOptions.default(),
+        )?
+        assert r2.is_missing()
+        assert rt.catalog_revision() == rev1 + 2
+        // Catalog was genuinely rolled back to `updated` (`a == 5`, `b == 15`)
+        let after_missing = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(after_missing, "a"), bdtcg.json_i64(5))
+        assert bdtcg.json_eq(ets_token_value(after_missing, "b"), bdtcg.json_i64(15))
+
+        // Replacement failing during evaluation also rolls back (+2 revisions total)
+        let rev2 = rt.catalog_revision()
+        let failing_expr = """
+{
+  "a": { "$$type": "number", "$$value": 77 },
+  "b": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "js": "(() => { throw new Error('boom'); })()"
+      }
+    }
+  }
+}
+"""
+        let r3: Result<bdtcg.Resolution<bdtcg.AffectedResolution>, bdtcg.DtcgError> = try {
+            .Ok(replace_json_and_resolve_affected_with_expressions(
+                mut rt,
+                "tokens.json",
+                failing_expr,
+                [],
+                ["b"],
+                ExpressionOptions.default(),
+            )?)
+        } catch {
+            err => .Err(err)
+        }
+        assert r3 is .Err(.Expression { .. })
+        assert rt.catalog_revision() == rev2 + 2
+        let after_err = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(after_err, "a"), bdtcg.json_i64(5))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #4: preview_source_with_expressions draft modifier + max_documents limit
+// ---------------------------------------------------------------------------
+
+test "parity_regression: preview_source_with_expressions accepts draft-declared modifiers and enforces max_documents" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let root_resolver = """
+{
+  "version": "2025.10",
+  "modifiers": {
+    "theme": {
+      "default": "light",
+      "contexts": {
+        "light": [{ "base": { "$$type": "number", "$$value": 10 } }],
+        "dark": [{ "base": { "$$type": "number", "$$value": 20 } }]
+      }
+    }
+  },
+  "resolutionOrder": [{ "$$ref": "#/modifiers/theme" }]
+}
+"""
+        let rt = bdtcg.DtcgRuntime.from_json("root.resolver.json", root_resolver)?
+        let draft_resolver = ets_parse("""
+{
+  "version": "2025.10",
+  "resolutionOrder": [
+    {
+      "type": "modifier",
+      "name": "density",
+      "default": "cozy",
+      "contexts": {
+        "cozy": [{
+          "scaled": {
+            "$$type": "number",
+            "$$value": 0,
+            "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "b": "{base}" }, "js": "b * 2" } }
+          }
+        }],
+        "compact": [{
+          "scaled": {
+            "$$type": "number",
+            "$$value": 0,
+            "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "b": "{base}" }, "js": "b * 3" } }
+          }
+        }]
+      }
+    }
+  ]
+}
+""")
+        let tokens = match preview_source_with_expressions(
+            rt,
+            draft_resolver,
+            [("theme", "light"), ("density", "compact")],
+            ExpressionOptions.default(),
+        )? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(tokens, "scaled"), bdtcg.json_i64(30))
+
+        // max_documents == 1 rejects merging base (1) + inline (1) in both preview helpers
+        let tight_rt = bdtcg.DtcgRuntime.from_json_with_options(
+            "tokens.json",
+            "{\"base\":{\"$$type\":\"number\",\"$$value\":1}}",
+            bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_documents(1)),
+        )?
+        let inline_doc = ets_parse("{\"extra\":{\"$$type\":\"number\",\"$$value\":2}}")
+        let p_src: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try {
+            .Ok(preview_source_with_expressions(tight_rt, inline_doc, [], ExpressionOptions.default())?)
+        } catch {
+            err => .Err(err)
+        }
+        match move p_src {
+            .Err(.LimitExceeded { kind, limit }) => {
+                assert kind == "documents"
+                assert limit == 1
+            }
+            _ => assert false,
+        }
+
+        let occ = bdtcg.SourceOccurrence {
+            resource: bdtcg.ResourceId.parse("tokens.json")?,
+            value: inline_doc,
+            origin: bdtcg.SourceOrigin { resource: .None, pointer: "" },
+            member_origins: Map.new(),
+        }
+        let p_occ: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try {
+            .Ok(preview_occurrence_with_expressions(tight_rt, occ, [], ExpressionOptions.default())?)
+        } catch {
+            err => .Err(err)
+        }
+        match move p_occ {
+            .Err(.LimitExceeded { kind, limit }) => {
+                assert kind == "documents"
+                assert limit == 1
+            }
+            _ => assert false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #5: exact IEEE round-half-even decimal rounding up to 64 places
+// ---------------------------------------------------------------------------
+
+test "parity_regression: IEEE round-half-even decimal rounding (0, 2, 20, 64 places)" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let ev0 = ExpressionEvaluator.new(
+            ExpressionOptions.default().with_precision(.Some(0)),
+            bdtcg.ValueExtensions.default(),
+        )?
+        defer ev0.close()
+        assert bdtcg.json_eq(ev0.evaluate(StandaloneExpression.js("0.5"))?, bdtcg.json_i64(0))
+        assert bdtcg.json_eq(ev0.evaluate(StandaloneExpression.js("1.5"))?, bdtcg.json_i64(2))
+        assert bdtcg.json_eq(ev0.evaluate(StandaloneExpression.js("2.5"))?, bdtcg.json_i64(2))
+        assert bdtcg.json_eq(ev0.evaluate(StandaloneExpression.js("3.5"))?, bdtcg.json_i64(4))
+        assert bdtcg.json_eq(ev0.evaluate(StandaloneExpression.js("-0.5"))?, bdtcg.json_i64(0))
+        assert bdtcg.json_eq(ev0.evaluate(StandaloneExpression.js("-2.5"))?, bdtcg.json_i64(-2))
+
+        // Exact binary64 value of 1.005 is 1.00499999999999989... -> 1.0 at 2 places (not 1.01)
+        // Exact binary64 value of 1.015 is 1.01499999999999990... -> 1.01 at 2 places (not 1.02)
+        let ev2 = ExpressionEvaluator.new(
+            ExpressionOptions.default().with_precision(.Some(2)),
+            bdtcg.ValueExtensions.default(),
+        )?
+        defer ev2.close()
+        assert bdtcg.json_eq(ev2.evaluate(StandaloneExpression.js("1.005"))?, bdtcg.json_i64(1))
+        assert bdtcg.json_eq(ev2.evaluate(StandaloneExpression.js("1.015"))?, bdtcg.json_f64(1.01))
+
+        // High precision (>15 places) actually rounds instead of bypassing
+        let ev20 = ExpressionEvaluator.new(
+            ExpressionOptions.default().with_precision(.Some(20)),
+            bdtcg.ValueExtensions.default(),
+        )?
+        defer ev20.close()
+        let v20 = ev20.evaluate(StandaloneExpression.js("1.2345678901234567e-11"))?
+        assert bdtcg.json_eq(v20, bdtcg.json_f64(1.23456789e-11))
+
+        let ev64 = ExpressionEvaluator.new(
+            ExpressionOptions.default().with_precision(.Some(64)),
+            bdtcg.ValueExtensions.default(),
+        )?
+        defer ev64.close()
+        let v64 = ev64.evaluate(StandaloneExpression.js("1e-300"))?
+        assert bdtcg.json_eq(v64, bdtcg.json_i64(0))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #6: terminal-trip short-circuit, empty TS mappings, regex before export default
+// ---------------------------------------------------------------------------
+
+test "parity_regression: terminal Memory/Stack trip short-circuits before syntax error" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        // Memory terminal trip
+        let mem_eval = ExpressionEvaluator.new(
+            ExpressionOptions.default().with_memory_limit(2 * 1024 * 1024),
+            bdtcg.ValueExtensions.default(),
+        )?
+        defer mem_eval.close()
+        let mem_r1: Result<std.json.Value, bdtcg.DtcgError> = try {
+            .Ok(mem_eval.evaluate(StandaloneExpression.js("(() => { const a = []; while (true) a.push(new Array(1024).fill(1)); })()"))?)
+        } catch {
+            err => .Err(err)
+        }
+        assert mem_r1 is .Err(.LimitExceeded { kind: "expression memory", .. })
+
+        // Subsequent expression with syntax error MUST return Memory limit, not SyntaxError
+        let mem_r2: Result<std.json.Value, bdtcg.DtcgError> = try {
+            .Ok(mem_eval.evaluate(StandaloneExpression.js("1 +"))?)
+        } catch {
+            err => .Err(err)
+        }
+        assert mem_r2 is .Err(.LimitExceeded { kind: "expression memory", .. })
+
+        // Stack terminal trip
+        let stk_eval = ExpressionEvaluator.new(
+            ExpressionOptions.default().with_stack_limit(32 * 1024),
+            bdtcg.ValueExtensions.default(),
+        )?
+        defer stk_eval.close()
+        let stk_r1: Result<std.json.Value, bdtcg.DtcgError> = try {
+            .Ok(stk_eval.evaluate(StandaloneExpression.js("(() => { const f = () => f() + 1; return f(); })()"))?)
+        } catch {
+            err => .Err(err)
+        }
+        match move stk_r1 {
+            .Err(.Expression { message, .. }) => assert message.contains("stack overflow"),
+            _ => assert false,
+        }
+
+        // Subsequent expression with syntax error MUST return stack overflow, not SyntaxError
+        let stk_r2: Result<std.json.Value, bdtcg.DtcgError> = try {
+            .Ok(stk_eval.evaluate(StandaloneExpression.js("1 +"))?)
+        } catch {
+            err => .Err(err)
+        }
+        match move stk_r2 {
+            .Err(.Expression { message, .. }) => assert message.contains("stack overflow"),
+            _ => assert false,
+        }
+    }
+}
+
+priv layer EprDiagEngine(diag_specifier: str, use_wrapper_spec: bool): bjs.JsEngine {
+    fn create(_cfg: bjs.EngineConfig) -> bjs.EngineHandle fails { bjs.JsDiagnostic } {
+        bjs.EngineHandle.new(1)
+    }
+
+    fn destroy(move h: bjs.EngineHandle) -> () {
+        let _ = bjs.EngineHandle.into_id(move h)
+    }
+
+    fn register_module(_h: bjs.EngineHandle, _specifier: str, _source: bjs.ModuleSource) -> () fails { bjs.JsDiagnostic } {}
+
+    fn register_native_module(_h: bjs.EngineHandle, _specifier: str, _exports: [bjs.NativeExportDesc]) -> () fails { bjs.JsDiagnostic } {}
+
+    fn eval_module(
+        _h: bjs.EngineHandle,
+        _entry: str,
+        _dispatch: (str, str, str) -> Result<str, bjs.HostError>,
+    ) -> str fails { bjs.JsDiagnostic } {
+        "null"
+    }
+
+    fn eval_expr(
+        _h: bjs.EngineHandle,
+        wrapper_spec: str,
+        _wrapper_src: str,
+        _args_json: str,
+        _dispatch: (str, str, str) -> Result<str, bjs.HostError>,
+    ) -> str fails { bjs.JsDiagnostic } {
+        let spec = if use_wrapper_spec { wrapper_spec.clone() } else { diag_specifier.clone() }
+        fail bjs.JsDiagnostic {
+            kind: .RuntimeThrow,
+            message: "Error: boom",
+            specifier: .Some(spec),
+            line: .Some(3),
+            column: .Some(5),
+            stack: .None,
+        }
+    }
+}
+
+priv layer EprEmptyMapCompiler: bjs.TsCompiler {
+    fn check_expression(_src: str, _lang: bjs.SourceLang) -> () fails { bjs.JsDiagnostic } {}
+
+    fn compile_module(src: str, _lang: bjs.SourceLang, _opts: bjs.CompileOptions) -> bjs.CompiledOutput fails { bjs.JsDiagnostic } {
+        bjs.CompiledOutput.new(src)
+    }
+
+    fn is_valid_identifier(name: str) -> bool {
+        !name.is_empty()
+    }
+
+    fn validate_dts(_source: str) -> () fails { bjs.JsDiagnostic } {}
+}
+
+test "parity_regression: empty TS mappings map to (1, 1) and source-map fallback checks specifier" {
+    // Foreign diag.specifier != mod_name MUST NOT attach line/column
+    provide { EprDiagEngine("other.js", false), EprEmptyMapCompiler, NativeCallHook.None } {
+        match epr_eval_standalone(StandaloneExpression.js("1"), ExpressionOptions.default()) {
+            .Err(.Expression { message, .. }) => assert message == "Error: boom",
+            _ => assert false,
+        }
+    }
+
+    // Matching diag.specifier == mod_name with JS attaches mapped authored line/column
+    // Wrapper has 2 header lines (`export default function () {\nreturn (\n`), so line 3 col 5 -> authored line 1 col 5
+    provide { EprDiagEngine("", true), EprEmptyMapCompiler, NativeCallHook.None } {
+        match epr_eval_standalone(StandaloneExpression.js("123456"), ExpressionOptions.default()) {
+            .Err(.Expression { message, .. }) => assert message == "Error: boom at line 1, column 5",
+            _ => assert false,
+        }
+    }
+
+    // Matching diag.specifier == mod_name with TS and empty mappings maps to (1, 1) -> below header_lines=2 -> no authored position
+    provide { EprDiagEngine("", true), EprEmptyMapCompiler, NativeCallHook.None } {
+        match epr_eval_standalone(StandaloneExpression.ts("123456"), ExpressionOptions.default()) {
+            .Err(.Expression { message, .. }) => assert message == "Error: boom",
+            _ => assert false,
+        }
+    }
+}
+
+test "parity_regression: module_has_default_export handles regex literals and string default alias" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        // End-to-end document module re-export alias with regex literal, string default export, and non-default regex
+        let doc = """
+{
+  "$$extensions": {
+    "dxn.dtcg.expressions": {
+      "modules": {
+        "regmod": "reg.js",
+        "strmsg": "strdef.js",
+        "ifreg": "ifreg.js",
+        "noreg": "noreg.js"
+      }
+    }
+  },
+  "sum": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { "regmod": "r", "strmsg": "s", "ifreg": "ir", "noreg": "nr" },
+        "js": "r.default + s.default + ir.default + nr.a"
+      }
+    }
+  }
+}
+"""
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        rt.provide_module("reg.js", "/a\"b/; export default 19;")?
+        rt.provide_module("strdef.js", "const x = 20; export { x as \"default\" };")?
+        rt.provide_module("ifreg.js", "if (true) /a\"b/; export default 2;")?
+        rt.provide_module("noreg.js", "const r = /export default 1/; export const a = 1;")?
+        let tokens = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(tokens, "sum"), bdtcg.json_i64(42))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #7: nesting.blood CRLF char_column & non-ASCII first byte guard
+// ---------------------------------------------------------------------------
+
+test "parity_regression: char_column strips CRLF cleanly" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        // CRLF: line 1 is "éa" (bytes: 2 + 1 = 3, chars: 2); byte_column 10 clamps to end without counting '\r'
+        assert char_column("éa\r\nb\r\n", 1, 10) == 3
+        assert char_column("éa\r\nb\r\n", 2, 10) == 2
+        // Past last line with trailing newline returns byte_column
+        assert char_column("a\n", 2, 7) == 7
+
+        // End-to-end CRLF error position reporting
+        match epr_eval_standalone(
+            StandaloneExpression.js("(() => {\r\nconst é = 1;\r\nthrow new Error('crlf');\r\n})()"),
+            ExpressionOptions.default(),
+        ) {
+            .Err(.Expression { message, .. }) => assert message.contains("Error: crlf at line 3,"),
+            _ => assert false,
+        }
+    }
+}
+
+test "parity_regression: nesting handles non-ASCII U+0130 cleanly" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        // U+0130 ('İ') has low byte 0x30 ('0'); must be treated as identifier word, not ASCII digit
+        let wide_ident = ets_repeat("İ + ", 200)
+        let src = "${wide_ident}1"
+        let nest_ok = try {
+            check_nesting(src)?
+            true
+        } catch {
+            CompileError { .. } => false,
+        }
+        assert nest_ok
+
+        // End-to-end evaluation with U+0130 identifier
+        let val = evaluate_expression(
+            StandaloneExpression.js("(() => { const İ = 20; return İ + 22; })()"),
+            ExpressionOptions.default(),
+            bdtcg.ValueExtensions.default(),
+        )?
+        assert bdtcg.json_eq(val, bdtcg.json_i64(42))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #8: deterministic sorting in ExpressionOptions and walk_modules
+// ---------------------------------------------------------------------------
+
+test "parity_regression: ExpressionOptions modules & native_modules are sorted deterministically" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default()
+            .with_module("z/mod", ExpressionModule.javascript("export const z = 1;"))
+            .with_module("a/mod", ExpressionModule.javascript("export const a = 1;"))
+            .with_module("m/mod", ExpressionModule.javascript("export const m = 1;"))
+            .with_native_module(NativeModule.new("z/nat").constant("z", bdtcg.json_i64(1)))
+            .with_native_module(NativeModule.new("a/nat").constant("a", bdtcg.json_i64(1)))
+            .with_native_module(NativeModule.new("m/nat").constant("m", bdtcg.json_i64(1)))
+
+        let mods = opts.modules()
+        assert mods.len() == 3
+        assert mods[0].0 == "a/mod"
+        assert mods[1].0 == "m/mod"
+        assert mods[2].0 == "z/mod"
+
+        let nats = opts.native_modules()
+        assert nats.len() == 3
+        assert nats[0].specifier() == "a/nat"
+        assert nats[1].specifier() == "m/nat"
+        assert nats[2].specifier() == "z/nat"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #9: NativeModule.equals reflexivity (without new_with_id)
+// ---------------------------------------------------------------------------
+
+test "parity_regression: NativeModule.equals and ExpressionOptions.equals are reflexive with functions" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let m = NativeModule.new("brand/fn")
+            .function("double", epr_double)
+            .constant("k", bdtcg.json_i64(7))
+        let m_clone = m.clone()
+        let m_distinct = NativeModule.new("brand/fn")
+            .function("double", epr_double)
+            .constant("k", bdtcg.json_i64(7))
+        let m_other_fn = NativeModule.new("brand/fn")
+            .function("double", epr_triple)
+        let m_mutated = m.clone().constant("extra", bdtcg.json_i64(1))
+
+        assert NativeModule.equals(m, m_clone)
+        assert m == m_clone
+        assert !NativeModule.equals(m, m_distinct)
+        assert !NativeModule.equals(m, m_other_fn)
+        assert !NativeModule.equals(m, m_mutated)
+
+        let o = ExpressionOptions.default().with_native_module(move m)
+        let o_clone = o.clone()
+        let o_other = ExpressionOptions.default().with_native_module(move m_distinct)
+        assert ExpressionOptions.equals(o, o_clone)
+        assert o == o_clone
+        assert !ExpressionOptions.equals(o, o_other)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fix #10: standalone duplicate-specifier imports (no clobbering)
+// ---------------------------------------------------------------------------
+
+test "parity_regression: standalone duplicate-specifier imports preserve all bindings and validate duplicates" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let expr1 = StandaloneExpression.js("px(4).value + rem(2).value")
+            .with_import_names("dxn.dtcg", ["px"])
+            .with_import_names("dxn.dtcg", ["rem"])
+        let v1 = evaluate_expression(expr1, ExpressionOptions.default(), bdtcg.ValueExtensions.default())?
+        assert bdtcg.json_eq(v1, bdtcg.json_i64(6))
+
+        let expr2 = StandaloneExpression.js("px(10).value + dtcg.rem(5).value")
+            .with_import_names("dxn.dtcg", ["px"])
+            .with_import_namespace("dxn.dtcg", "dtcg")
+        let v2 = evaluate_expression(expr2, ExpressionOptions.default(), bdtcg.ValueExtensions.default())?
+        assert bdtcg.json_eq(v2, bdtcg.json_i64(15))
+
+        // Duplicate local name across two import entries for the same specifier MUST fail
+        let dup_expr = StandaloneExpression.js("px(1)")
+            .with_import_names("dxn.dtcg", ["px"])
+            .with_import_names("dxn.dtcg", ["px"])
+        match epr_eval_standalone(dup_expr, ExpressionOptions.default()) {
+            .Err(.Expression { message, .. }) => assert message.contains("duplicate local name `px`"),
+            _ => assert false,
+        }
+    }
+}
