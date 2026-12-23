@@ -74,14 +74,17 @@ Workspace {
 }
 ```
 
-Build the OXC compiler `cdylib` once when running `bdtcg_expressions`:
+Fetch the prebuilt SHA-256-verified `BJs` native libraries (`boxc_native` + `bquickjs_shim`, **zero Rust required**) when running `bdtcg_expressions` — or build from source if developing `boxc`:
 
 ```sh
-cargo build --release --manifest-path BJs/boxc/native/Cargo.toml
+./BJs/scripts/fetch-native.sh v0.1.0          # Linux / macOS (Windows: .\BJs\scripts\fetch-native.ps1 -Tag v0.1.0)
+# Or build from source: cargo build --release --manifest-path BJs/boxc/native/Cargo.toml
 ```
 
 On Windows, prepend `BJs\boxc\native\target\release` to `PATH` before running tests; on Linux use
 `LD_LIBRARY_PATH`, and on macOS use `DYLD_LIBRARY_PATH`.
+
+*(Mobile & Web: `bdtcg` and `bdtcg_gen` are 100% pure Blood for desktop, iOS `staticlib`, Android, and `wasm32-unknown-unknown`. `BJs` releases also ship iOS `.a` staticlibs and Android NDK `.so` libraries; on Web, swap in a thin `bjs_web` host-import layer over the browser's native JS engine — see [Architecture and verification](docs/content/docs/architecture.md).)*
 
 ## Examples
 
