@@ -25,47 +25,19 @@ from memory.
 
 ## Features
 
-- **The DTCG 2025.10 token format**: nested groups, `$type` inheritance, `$root` tokens, group
-  extension with `$extends`, and `$description`, `$deprecated`, and `$extensions` metadata exposed
-  on every resolved token and group. Passes **250/250** fixtures in the official DTCG 2025.10 test
-  suite (220 format + 30 resolver, `KNOWN_GAPS = []`).
-- **Aliases and references**: `{curly.brace}` aliases at every position the format allows, with
-  type checks, and JSON Pointer `$ref` references at any depth, with cycle detection.
-- **Resolver documents**: sets, modifiers with named contexts and defaults, `resolutionOrder`,
-  inline and nested resolvers, file fragments, and source references with shallow overrides. All
-  active sources merge into one document before expansion. Inputs match case-insensitively.
-- **Strict value checks & 14-space Color 4 math**: all 13 DTCG types (color, dimension,
-  typography, shadow, gradient, and the rest) are validated after aliases resolve. The `color`
-  module implements conversions, gamut checks/clamping, WCAG contrast, mixing, lighten/darken, and
-  hex I/O across all 14 CSS Color 4 spaces at strict tolerances (`1e-12` / `1e-9` / `1e-5` /
-  `1e-3`). Value extensions (`dxn.dtcg.blur`, typography dimension `lineHeight`,
-  `dxn.dtcg.string`, `dxn.dtcg.boolean`) are opt-in.
-- **Typed values**: `bdtcg` models every value (`Color`, `Dimension`, `Typography`, `Shadow`, and
-  the rest) in `TypedValue`, and `ResolvedToken.typed(extensions)` converts any resolved token
-  into it.
-- **Lazy loading without I/O**: `resolve` returns either `Resolution.Ready(tokens)` or
-  `Resolution.Missing(requests)`. Only documents for the active contexts are requested.
-- **Typed projection & 2-stage codegen (`bdtcg_gen`)**: Implement `DtcgTokens`,
-  `DtcgComponentTokens`, and `FromDtcgValue` directly by hand, or run `bdtcg_gen` over
-  `blood --json map` output + `/// @dtcg(...)` / `/// @expression_module(...)` tags to emit
-  `*_gen.blood` + `.d.ts` declarations and enforce all **27** upstream compile-fail validation
-  rules (including all **48** reserved JS export words).
-- **Export & incremental updates**: `ResolvedTokens.to_document` exports a resolution back as a
-  plain DTCG document (verified on **93/93** positive format fixtures).
-  `replace_json_and_resolve_affected` re-resolves only changed tokens and dependents with full
-  rollback on error. Every resolved set carries a canonical sorted-key SHA-256 `fingerprint()`.
-- **Editor tooling**: inspect authored sources and origins, preview unsaved sources without
-  mutating the catalog, and list every document reference for safe file moves.
-- **Computed tokens (`bdtcg_expressions`, opt-in companion package)**: evaluate JavaScript or
-  TypeScript expressions in `$extensions["dxn.dtcg.expressions"]` while keeping `$value` as a
-  valid DTCG snapshot. Built strictly against `BJs`'s pure `bjs.JsEngine` and `bjs.TsCompiler`
-  services (zero VM-specific types leaked in `bdtcg_expressions/src/`), defaulting to
-  `bquickjs.QuickJs` (QuickJS-NG v0.18.0) + `boxc.TsCompiler.Oxc` (OXC `0.153.0`) so a future
-  `bibex` backend drops in cleanly.
-- **Bounded on untrusted input**: configurable `RuntimeLimits` (`max_documents = 256`,
-  `max_reference_depth = 64`, `max_alias_depth = 64`, `max_value_nodes = 4_000_000`,
-  `max_tokens = 100_000`, `max_selections = 1_024`), fixed `MAX_PATH_DEPTH = 128` and
-  `MAX_VALUE_DEPTH = 128`, portable `ResourceId` validation, and `LocalReferencePolicy`.
+| Feature | Details |
+| --- | --- |
+| **DTCG 2025.10 token format** | Nested groups, `$type` inheritance, `$root` tokens, group extension with `$extends`, and `$description`, `$deprecated`, and `$extensions` metadata on every resolved token and group. Passes **250/250** official DTCG 2025.10 fixtures (220 format + 30 resolver, `KNOWN_GAPS = []`). |
+| **Aliases and references** | `{curly.brace}` aliases at every position the format allows, with type checks, and JSON Pointer `$ref` references at any depth, with cycle detection. |
+| **Resolver documents** | Sets, modifiers with named contexts and defaults, `resolutionOrder`, inline and nested resolvers, file fragments, and source references with shallow overrides. Active sources merge into one document before expansion; inputs match case-insensitively. |
+| **Strict values & 14-space Color 4** | Validates all 13 DTCG types after alias resolution. `color` implements conversions, gamut checks/clamping, WCAG contrast, mixing, lighten/darken, and hex I/O across all 14 CSS Color 4 spaces (`1e-12` / `1e-9` / `1e-5` / `1e-3`). Value extensions (`dxn.dtcg.blur`, typography dimension `lineHeight`, `dxn.dtcg.string`, `dxn.dtcg.boolean`) are opt-in. |
+| **Typed values** | Models every value (`Color`, `Dimension`, `Typography`, `Shadow`, and the rest) in `TypedValue`; `ResolvedToken.typed(extensions)` converts any resolved token into it. |
+| **Lazy loading without I/O** | `resolve` returns `Resolution.Ready(tokens)` or `Resolution.Missing(requests)`. Only documents for active contexts are requested. |
+| **Typed projection & 2-stage codegen** | Implement `DtcgTokens`, `DtcgComponentTokens`, and `FromDtcgValue` by hand, or run `bdtcg_gen` over `blood --json map` output + `/// @dtcg(...)` / `/// @expression_module(...)` tags to emit `*_gen.blood` + `.d.ts` and enforce all **27** upstream compile-fail rules (all **48** reserved JS export words). |
+| **Export & incremental updates** | `ResolvedTokens.to_document` exports a plain DTCG document (**93/93** positive format fixtures). `replace_json_and_resolve_affected` re-resolves only changed tokens and dependents with full rollback on error. Every resolved set carries a canonical sorted-key SHA-256 `fingerprint()`. |
+| **Editor tooling** | Inspect authored sources and origins, preview unsaved sources without mutating the catalog, and list every document reference for safe file moves. |
+| **Computed tokens (`bdtcg_expressions`)** | Opt-in companion package evaluating JS/TS in `$extensions["dxn.dtcg.expressions"]` while keeping `$value` as a valid DTCG snapshot. Built strictly against `BJs`'s pure `bjs.JsEngine` and `bjs.TsCompiler` services (zero VM types leaked in `bdtcg_expressions/src/`), defaulting to `bquickjs.QuickJs` (QuickJS-NG `v0.18.0`) + `boxc.TsCompiler.Oxc` (OXC `0.153.0`) so a future `bibex` backend drops in cleanly. |
+| **Bounded on untrusted input** | Configurable `RuntimeLimits` (`max_documents = 256`, `max_reference_depth = 64`, `max_alias_depth = 64`, `max_value_nodes = 4_000_000`, `max_tokens = 100_000`, `max_selections = 1_024`), fixed `MAX_PATH_DEPTH = 128` and `MAX_VALUE_DEPTH = 128`, portable `ResourceId` validation, and `LocalReferencePolicy`. |
 
 ## Platform support
 
