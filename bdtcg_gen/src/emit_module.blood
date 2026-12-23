@@ -2,6 +2,11 @@ namespace bdtcg_gen
 
 // Deterministic Blood code emitter for `bdtcg_expressions.NativeModule`
 // registration builders.
+//
+// Blood 0.0.19 closures are second-class and cannot be stored inside
+// `NativeModule`, so each exported function emits a named non-capturing wrapper:
+//   priv fn __bdtcg_wrap_<Owner>_<export>(args: [std.json.Value])
+//       -> Result<std.json.Value, bdtcg_expressions.NativeError>
 
 priv fn push_mod_line(mut out: std.bytes.Bytes, line: str) {
     out.push_str(line)
@@ -16,13 +21,250 @@ priv fn owner_ref(module: ValidatedExprModule, target_ns: str) -> str {
     }
 }
 
-/// Emits Blood `NativeModule` registration builder code for one validated module.
+priv fn model_token_type(model: str) -> Option<str> {
+    match model {
+        "Color" => .Some("color"),
+        "Dimension" => .Some("dimension"),
+        "Duration" => .Some("duration"),
+        "CubicBezier" => .Some("cubicBezier"),
+        "FontFamily" => .Some("fontFamily"),
+        "FontWeight" => .Some("fontWeight"),
+        "StrokeStyle" => .Some("strokeStyle"),
+        "Border" => .Some("border"),
+        "Transition" => .Some("transition"),
+        "Shadow" => .Some("shadow"),
+        "Gradient" => .Some("gradient"),
+        "Typography" => .Some("typography"),
+        _ => .None,
+    }
+}
+
+priv fn int_cast_suffix(seg: str) -> str {
+    match seg {
+        "f64" => "",
+        "f32" => ".to_f32()",
+        "i8" => ".to_i8()",
+        "i16" => ".to_i16()",
+        "i32" => ".to_i32()",
+        "i64" => ".to_i64()",
+        "i128" => ".to_i128()",
+        "isize" => ".to_i64()",
+        "u8" => ".to_u8()",
+        "u16" => ".to_u16()",
+        "u32" => ".to_u32()",
+        "u64" => ".to_u64()",
+        "u128" => ".to_u128()",
+        "usize" => ".to_u64()",
+        _ => "",
+    }
+}
+
+priv fn emit_arg_decoder(mut out: std.bytes.Bytes, idx: u64, raw_ty: str) -> bool {
+    let t = strip_outer_parens(strip_ref_or_view(raw_ty))
+    let var_name = "__bdtcg_arg_$idx"
+    let human_idx = idx + 1
+
+    match option_inner(t) {
+        .Some(inner_raw) => {
+            let inner = strip_outer_parens(strip_ref_or_view(inner_raw))
+            let seg = last_path_segment(inner)
+            if seg == "f64" {
+                push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_opt_f64(args, $idx) {")
+                push_mod_line(mut out, "        .Ok(v) => v,")
+                push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
+                push_mod_line(mut out, "    }")
+                return true
+            }
+            if seg == "bool" {
+                push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_opt_bool(args, $idx) {")
+                push_mod_line(mut out, "        .Ok(v) => v,")
+                push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
+                push_mod_line(mut out, "    }")
+                return true
+            }
+            if seg == "str" || seg == "String" {
+                push_mod_line(mut out, "    let $var_name: Option<str> = match bdtcg_expressions.native_arg_at(args, $idx) {")
+                push_mod_line(mut out, "        .Null => .None,")
+                push_mod_line(mut out, "        .Str { value } => .Some(value),")
+                push_mod_line(mut out, "        _ => return .Err(.Type { message: \"argument $human_idx must be a string\" }),")
+                push_mod_line(mut out, "    }")
+                return true
+            }
+            match model_token_type(seg) {
+                .Some(tok_ty) => {
+                    push_mod_line(mut out, "    let $var_name: $t = match bdtcg_expressions.native_arg_at(args, $idx) {")
+                    push_mod_line(mut out, "        .Null => .None,")
+                    push_mod_line(mut out, "        _ => match bdtcg_expressions.native_arg_typed(args, $idx, \"$tok_ty\") {")
+                    push_mod_line(mut out, "            .Ok(.$seg { value }) => .Some(value),")
+                    push_mod_line(mut out, "            .Ok(_) => return .Err(.Type { message: \"argument $human_idx is not a valid $tok_ty\" }),")
+                    push_mod_line(mut out, "            .Err(e) => return .Err(e.clone()),")
+                    push_mod_line(mut out, "        },")
+                    push_mod_line(mut out, "    }")
+                    return true
+                }
+                .None => {}
+            }
+            push_mod_line(mut out, "    return .Err(.Type { message: \"argument $human_idx has unsupported type `$t`\" })")
+            return false
+        }
+        .None => {}
+    }
+
+    let seg = last_path_segment(t)
+    if is_numeric_type(seg) {
+        let cast = int_cast_suffix(seg)
+        push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_f64(args, $idx) {")
+        push_mod_line(mut out, "        .Ok(n) => n$cast,")
+        push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
+        push_mod_line(mut out, "    }")
+        return true
+    }
+    if seg == "str" || seg == "String" {
+        push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_str(args, $idx) {")
+        push_mod_line(mut out, "        .Ok(s) => s,")
+        push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
+        push_mod_line(mut out, "    }")
+        return true
+    }
+    if seg == "bool" {
+        push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_at(args, $idx) {")
+        push_mod_line(mut out, "        .Bool { value } => value,")
+        push_mod_line(mut out, "        _ => return .Err(.Type { message: \"argument $human_idx must be a boolean\" }),")
+        push_mod_line(mut out, "    }")
+        return true
+    }
+    if seg == "Value" {
+        push_mod_line(mut out, "    let $var_name = bdtcg_expressions.native_arg_at(args, $idx)")
+        return true
+    }
+    match model_token_type(seg) {
+        .Some(tok_ty) => {
+            push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_typed(args, $idx, \"$tok_ty\") {")
+            push_mod_line(mut out, "        .Ok(.$seg { value }) => value,")
+            push_mod_line(mut out, "        .Ok(_) => return .Err(.Type { message: \"argument $human_idx is not a valid $tok_ty\" }),")
+            push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
+            push_mod_line(mut out, "    }")
+            return true
+        }
+        .None => {}
+    }
+    push_mod_line(mut out, "    return .Err(.Type { message: \"argument $human_idx has unsupported type `$t`\" })")
+    false
+}
+
+priv fn encode_json_expr(val_expr: str, raw_ty: str) -> str {
+    let t = strip_outer_parens(strip_ref_or_view(raw_ty))
+    if t.is_empty() || t == "()" {
+        return ".Null"
+    }
+    match split_generic_type(t) {
+        .Some((head, inner)) => {
+            let seg = last_path_segment(head)
+            let inner_seg = last_path_segment(strip_outer_parens(strip_ref_or_view(inner)))
+            if seg == "Vec" && (inner_seg == "str" || inner_seg == "String") {
+                return "bdtcg.json_str_list($val_expr)"
+            }
+            if seg == "Vec" && inner_seg == "Value" {
+                return "bdtcg.json_list_from_vec(move $val_expr)"
+            }
+            return val_expr.clone()
+        }
+        .None => {}
+    }
+    let seg = last_path_segment(t)
+    if seg == "f64" {
+        "bdtcg.json_number($val_expr)"
+    } else if is_numeric_type(seg) {
+        "bdtcg.json_number($val_expr.to_f64())"
+    } else if seg == "str" || seg == "String" {
+        "bdtcg.json_str($val_expr)"
+    } else if seg == "bool" {
+        "bdtcg.json_bool($val_expr)"
+    } else if seg == "Value" {
+        val_expr.clone()
+    } else if is_value_model(seg) {
+        "$val_expr.to_json()"
+    } else {
+        "$val_expr.to_json()"
+    }
+}
+
+priv fn result_err_type(raw_ty: str) -> str {
+    let t = strip_outer_parens(raw_ty)
+    let .Some((_head, inner)) = split_generic_type(t) else { return "" }
+    let args = split_top_level_commas(inner)
+    if args.len() >= 2 {
+        args[1].clone()
+    } else {
+        ""
+    }
+}
+
+priv fn wrapper_fn_name(owner_name: str, export_name: str) -> str {
+    let clean_owner = unraw_ident(owner_name)
+    let clean_export = unraw_ident(export_name)
+    "__bdtcg_wrap_${clean_owner}_$clean_export"
+}
+
+priv fn emit_export_wrapper(mut out: std.bytes.Bytes, owner: str, owner_name: str, exp: ValidatedExportFn) {
+    let wname = wrapper_fn_name(owner_name, exp.export_name)
+    let args_param = if exp.params.is_empty() { "_args" } else { "args" }
+    push_mod_line(
+        mut out,
+        "priv fn $wname($args_param: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError> {",
+    )
+    let all_supported = true
+    let call_args: Vec<str> = []
+    for idx in 0u64..exp.params.len() {
+        let p = exp.params[idx]
+        if !emit_arg_decoder(mut out, idx, p.ty) {
+            all_supported = false
+            break
+        }
+        call_args.push("__bdtcg_arg_$idx")
+    }
+    if all_supported {
+        let args_str = std.text.join(call_args, ", ")
+        let call = "$owner.${exp.blood_name}($args_str)"
+        if exp.return_ty.trim() == "()" {
+            push_mod_line(mut out, "    $call")
+            push_mod_line(mut out, "    .Ok(.Null)")
+        } else if exp.is_result {
+            let ok_encoded = encode_json_expr("__bdtcg_res", exp.result_ok_ty)
+            let err_ty = result_err_type(exp.return_ty)
+            let err_seg = last_path_segment(strip_outer_parens(strip_ref_or_view(err_ty)))
+            let err_arm = if err_seg == "NativeError" {
+                ".Err(__bdtcg_err) => .Err(__bdtcg_err),"
+            } else if err_seg == "str" || err_seg == "String" {
+                ".Err(__bdtcg_err) => .Err(.Error { message: __bdtcg_err }),"
+            } else {
+                ".Err(__bdtcg_err) => .Err(.Error { message: __bdtcg_err.to_str() }),"
+            }
+            push_mod_line(mut out, "    match $call {")
+            push_mod_line(mut out, "        .Ok(__bdtcg_res) => .Ok($ok_encoded),")
+            push_mod_line(mut out, "        $err_arm")
+            push_mod_line(mut out, "    }")
+        } else {
+            let encoded = encode_json_expr(call, exp.return_ty)
+            push_mod_line(mut out, "    .Ok($encoded)")
+        }
+    }
+    push_mod_line(mut out, "}")
+    push_mod_line(mut out, "")
+}
+
+/// Emits Blood `NativeModule` wrapper functions and registration builder code
+/// for one validated module, matching `bdtcg_expressions.NativeModule`'s named
+/// non-capturing function-pointer API.
 pub fn emit_expr_module_fn(module: ValidatedExprModule, target_ns: str) -> str {
     let out = std.bytes.Bytes.new()
     let owner = owner_ref(module, target_ns)
     let spec_lit = blood_str_literal(module.specifier)
+    for exp in module.exports {
+        emit_export_wrapper(mut out, owner, module.owner_name, exp)
+    }
     push_mod_line(mut out, "/// The native module of `$owner`'s public functions, for `ExpressionOptions.with_native_module`.")
-    push_mod_line(mut out, "pub fn $owner.expression_module() -> bdtcg_expressions.NativeModule {")
+    push_mod_line(mut out, "pub fn $owner.expression_module() -> bdtcg_expressions.NativeModule needs { bjs.TsCompiler } {")
     push_mod_line(mut out, "    let __bdtcg_mod = bdtcg_expressions.NativeModule.new($spec_lit)")
     if !module.docs.is_empty() {
         let mod_doc_lit = blood_str_literal(module.docs)
@@ -32,26 +274,10 @@ pub fn emit_expr_module_fn(module: ValidatedExprModule, target_ns: str) -> str {
         let exp_lit = blood_str_literal(exp.export_name)
         let ts_lit = blood_str_literal(exp.typescript)
         let doc_lit = blood_str_literal(exp.docs)
-        let param_decls: Vec<str> = []
-        let call_args: Vec<str> = []
-        for idx in 0u64..exp.params.len() {
-            let p = exp.params[idx]
-            param_decls.push("__bdtcg_arg_$idx: ${p.ty}")
-            call_args.push("__bdtcg_arg_$idx")
-        }
-        let decls_str = std.text.join(param_decls, ", ")
-        let args_str = std.text.join(call_args, ", ")
-        let call = "$owner.${exp.blood_name}($args_str)"
-        let body = if exp.return_ty.trim() == "()" {
-            "$call; .Ok(())"
-        } else if exp.is_result {
-            call
-        } else {
-            ".Ok($call)"
-        }
+        let wname = wrapper_fn_name(module.owner_name, exp.export_name)
         push_mod_line(
             mut out,
-            "        .function($exp_lit, { $decls_str => $body })",
+            "        .function($exp_lit, $wname)",
         )
         push_mod_line(
             mut out,

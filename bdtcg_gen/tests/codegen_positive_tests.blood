@@ -158,16 +158,23 @@ priv fn Brand.hidden_helper() -> f64 {
     assert out.token_count == 0
     assert out.module_count == 1
 
-    // NativeModule builder output checks
-    assert out.blood_code.contains("pub fn Brand.expression_module() -> bdtcg_expressions.NativeModule")
+    // NativeModule wrapper + builder output checks (non-capturing `fn` API)
+    assert out.blood_code.contains("priv fn __bdtcg_wrap_Brand_doubleValue(args: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError>")
+    assert out.blood_code.contains("bdtcg_expressions.native_arg_f64(args, 0)")
+    assert out.blood_code.contains(".Ok(bdtcg.json_number(Brand.double_value(__bdtcg_arg_0)))")
+    assert out.blood_code.contains("priv fn __bdtcg_wrap_Brand_mixBrand(args: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError>")
+    assert out.blood_code.contains("bdtcg_expressions.native_arg_typed(args, 0, \"color\")")
+    assert out.blood_code.contains("priv fn __bdtcg_wrap_Brand_noop(_args: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError>")
+    assert out.blood_code.contains("pub fn Brand.expression_module() -> bdtcg_expressions.NativeModule needs { bjs.TsCompiler }")
     assert out.blood_code.contains(".new(\"brand/math\")")
-    assert out.blood_code.contains(".function(\"doubleValue\"")
+    assert out.blood_code.contains(".function(\"doubleValue\", __bdtcg_wrap_Brand_doubleValue)")
     assert out.blood_code.contains(".describe(\"doubleValue\", \"(inputNum: number) => number\", \"Doubles a number.\")")
-    assert out.blood_code.contains(".function(\"mixBrand\"")
+    assert out.blood_code.contains(".function(\"mixBrand\", __bdtcg_wrap_Brand_mixBrand)")
     assert out.blood_code.contains(".describe(\"mixBrand\", \"(base: Color | null, stops: Dimension[], pair: [string, number]) => Typography\", \"Mixes a palette color.\")")
-    assert out.blood_code.contains(".function(\"custom\"")
+    assert out.blood_code.contains(".function(\"custom\", __bdtcg_wrap_Brand_custom)")
     assert out.blood_code.contains(".describe(\"custom\", \"(x: number) => number\", \"Custom TS override.\")")
-    assert out.blood_code.contains(".function(\"noop\", {  => Brand.noop(); .Ok(()) })")
+    assert out.blood_code.contains(".function(\"noop\", __bdtcg_wrap_Brand_noop)")
+    assert !out.blood_code.contains("=> Brand.")
     assert !out.blood_code.contains("hidden_helper")
 
     // `.d.ts` declaration checks
@@ -181,6 +188,174 @@ priv fn Brand.hidden_helper() -> f64 {
     assert out.dts_code.contains("  export const custom: (x: number) => number;")
     assert out.dts_code.contains("  export const noop: () => void;")
     assert !out.dts_code.contains("hiddenHelper")
+}
+
+test "emitted NativeModule wrappers compile cleanly with blood check" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bdtcg_gen_mod") catch {
+            _ => {
+                assert false
+                return
+            }
+        }
+        let pkg_dir = tmp.path()
+        let src_dir = std.path.join(pkg_dir, "src")
+        std.sys.Fs.make_dir_all(src_dir) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let manifest = """
+Package {
+    name: "sample_mod"
+    version: "0.1.0"
+    caps: []
+}
+"""
+        let stub_bjs = """
+namespace bjs
+
+pub service TsCompiler {
+    fn is_valid_identifier(name: str) -> bool
+}
+"""
+        let stub_bdtcg = """
+namespace bdtcg
+
+pub struct Color {}
+
+pub fn Color.to_json(_me: Color) -> std.json.Value { .Null }
+
+pub struct Dimension {}
+
+pub fn Dimension.to_json(_me: Dimension) -> std.json.Value { .Null }
+
+pub enum TypedValue {
+    Color { value: Color }
+    Dimension { value: Dimension }
+}
+
+pub fn json_number(n: f64) -> std.json.Value {
+    std.json.Value.from_f64(n)
+}
+
+pub fn json_str(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+pub fn json_bool(b: bool) -> std.json.Value { .Bool { value: b } }
+"""
+        let stub_expr = """
+namespace bdtcg_expressions
+
+@derive(std.Eq, std.Show)
+pub enum NativeError {
+    Type { message: str }
+    Error { message: str }
+}
+
+pub struct NativeModule {
+    priv spec: str
+}
+
+pub fn NativeModule.new(spec: str) -> NativeModule { NativeModule { spec: spec.clone() } }
+pub fn NativeModule.with_docs(move me: NativeModule, _docs: str) -> NativeModule { move me }
+pub fn NativeModule.function(
+    move me: NativeModule,
+    _name: str,
+    _handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError>,
+) -> NativeModule needs { bjs.TsCompiler } { move me }
+pub fn NativeModule.describe(move me: NativeModule, _name: str, _ts: str, _docs: str) -> NativeModule { move me }
+
+pub fn native_arg_at(args: [std.json.Value], index: u64) -> std.json.Value {
+    if index < args.len() { args[index].clone() } else { .Null }
+}
+pub fn native_arg_f64(_args: [std.json.Value], _index: u64) -> Result<f64, NativeError> { .Ok(0.0) }
+pub fn native_arg_opt_f64(_args: [std.json.Value], _index: u64) -> Result<Option<f64>, NativeError> { .Ok(.None) }
+pub fn native_arg_str(_args: [std.json.Value], _index: u64) -> Result<str, NativeError> { .Ok("") }
+pub fn native_arg_opt_bool(_args: [std.json.Value], _index: u64) -> Result<Option<bool>, NativeError> { .Ok(.None) }
+pub fn native_arg_typed(_args: [std.json.Value], _index: u64, _tok_ty: str) -> Result<bdtcg.TypedValue, NativeError> {
+    .Ok(.Color { value: bdtcg.Color {} })
+}
+"""
+        let user_mod = """
+namespace sample_mod
+
+/// Brand math helpers.
+/// @expression_module(specifier: "brand/math")
+pub struct Brand {}
+
+/// Doubles a number.
+pub fn Brand.double_value(value: f64) -> f64 {
+    value * 2.0
+}
+
+/// Safe division.
+pub fn Brand.safe_divide(a: f64, b: f64) -> Result<f64, str> {
+    if b == 0.0 { .Err("division by zero") } else { .Ok(a / b) }
+}
+
+/// Describes an optional color.
+pub fn Brand.color_or_default(c: Option<bdtcg.Color>, label: str, loud: Option<bool>) -> bdtcg.Color {
+    match c {
+        .Some(v) => v,
+        .None => if label.is_empty() && loud == .Some(true) { bdtcg.Color {} } else { bdtcg.Color {} },
+    }
+}
+
+/// Unit helper.
+pub fn Brand.noop() {
+}
+"""
+        let scanned = bdtcg_gen.scan_source("src/brand.blood", user_mod) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let generated = bdtcg_gen.generate_from_scanned(scanned) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        assert generated.module_count == 1
+        assert generated.blood_code.contains(".function(\"doubleValue\", __bdtcg_wrap_Brand_doubleValue)")
+        assert generated.blood_code.contains(".function(\"safeDivide\", __bdtcg_wrap_Brand_safeDivide)")
+        assert generated.blood_code.contains(".function(\"colorOrDefault\", __bdtcg_wrap_Brand_colorOrDefault)")
+        assert generated.blood_code.contains(".function(\"noop\", __bdtcg_wrap_Brand_noop)")
+
+        let db_dir = std.path.join(pkg_dir, "store")
+        let write_ok = try {
+            std.sys.write_text(std.path.join(pkg_dir, "package.blood"), manifest)?
+            std.sys.write_text(std.path.join(src_dir, "bjs_stub.blood"), stub_bjs)?
+            std.sys.write_text(std.path.join(src_dir, "bdtcg_stub.blood"), stub_bdtcg)?
+            std.sys.write_text(std.path.join(src_dir, "expr_stub.blood"), stub_expr)?
+            std.sys.write_text(std.path.join(src_dir, "brand.blood"), user_mod)?
+            std.sys.write_text(std.path.join(src_dir, "brand_gen.blood"), generated.blood_code)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        assert write_ok
+
+        let check_cmd = std.sys.command("blood")
+        check_cmd.cwd = pkg_dir.clone()
+        check_cmd.args.push("--db")
+        check_cmd.args.push(db_dir)
+        check_cmd.args.push("check")
+        let check_out = std.sys.run_bytes(check_cmd, 0) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        assert check_out.status == .Code { code: 0 }
+        tmp.close_quiet()
+    }
 }
 
 test "cli argument parser handles generate flags help and errors" {
