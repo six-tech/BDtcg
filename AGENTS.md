@@ -43,3 +43,16 @@ Full port of `dXn.Dtcg` v1.4.0 to Blood `0.0.19`.
 
 - Upstream reference: `../../dXn/dXn.Dtcg` (`dXn.Dtcg` v1.4.0, read-only).
 - Never weaken assertions, widen color tolerances (`1e-12`/`1e-9`/`1e-5`/`1e-3`), add `KNOWN_GAPS`, or skip failing fixtures.
+
+## Releases (BloodyRelease)
+
+`BloodyRelease` is in effect for releases, configured by `bloody-release.toml` (all 3 packages share `version_group = "bdtcg"` and a single `vX.Y.Z` tag owned by `bdtcg`; `BDtcg` has no separate `.github/workflows/release.yml`, so `git_release_enable = true` publishes GitHub Releases directly).
+
+- **Use Conventional Commits** (`feat:`, `fix:`, `perf:`, `feat!:`). **Do not manually bump `package.blood` versions, edit `CHANGELOG.md` release headers, or push `v*.*.*` tags by hand** — let `bloody-release` drive them.
+- **Install CLI:** download `bloody-release-{linux-x86_64,macos-arm64,windows-x86_64.exe}` from https://github.com/six-tech/BloodyRelease/releases/latest (or build from `../BloodyRelease` via `blood build --opt 3 pkg/bloody_cli -o target/bloody-release`).
+- **Standard commands (run from repo root):**
+  - Preview next bump & tags: `bloody-release update --manifest-path workspace.blood --dry-run -o json`
+  - Apply version bumps & `CHANGELOG.md`: `bloody-release update --manifest-path workspace.blood`
+  - Open/update Release PR: `bloody-release release-pr --manifest-path workspace.blood --git-token "$GIT_TOKEN"`
+  - Preview/publish tag & GitHub Release (`verify_check`, `verify_lint`, `verify_test` enabled): `bloody-release release --manifest-path workspace.blood --dry-run` (drop `--dry-run` and pass `--git-token "$GIT_TOKEN"` to tag & publish)
+  - Explicit version override across all 3 packages: `bloody-release set-version <version> --manifest-path workspace.blood`

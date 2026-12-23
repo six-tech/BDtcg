@@ -1,0 +1,31 @@
+# BloodyRelease configuration for BDtcg.
+# Keeps all 3 workspace members aligned on a single vX.Y.Z tag;
+# no existing release.yml; BloodyRelease creates both tag and GitHub Release.
+
+[workspace]
+allow_dirty = false
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+dependencies_update = true
+git_tag_name = "v{{ version }}"
+git_tag_enable = false
+git_release_enable = false
+pr_name = "chore: release v{{ version }}"
+pr_labels = ["release"]
+verify_check = true
+verify_lint = true
+verify_test = true
+
+[[package]]
+name = "bdtcg"
+version_group = "bdtcg"
+git_tag_enable = true
+git_release_enable = true
+
+[[package]]
+name = "bdtcg_expressions"
+version_group = "bdtcg"
+
+[[package]]
+name = "bdtcg_gen"
+version_group = "bdtcg"
