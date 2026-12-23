@@ -1,0 +1,551 @@
+namespace bdtcg_gen.tests
+
+// All 27 upstream compile-fail validation rules (19 `dxn_dtcg_derive/tests/ui/`
+// + 8 `expression_module_ui/`) plus additional structural checks.
+
+priv fn expect_rule(source: str, expected_rule: str) -> bdtcg_gen.CodegenError {
+    let scanned = bdtcg_gen.scan_source("ui_case.blood", source) catch {
+        err => {
+            assert err.rule_id() == expected_rule
+            return err
+        }
+    }
+    let res: Option<bdtcg_gen.CodegenError> = try {
+        let _ = bdtcg_gen.validate_bundle(scanned.structs.view_of(), scanned.fns.view_of())?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    match res {
+        .Some(err) => {
+            assert err.rule_id() == expected_rule
+            err
+        }
+        .None => {
+            assert false
+            .InvalidTagSyntax { location: "unreachable", message: "expected error $expected_rule" }
+        }
+    }
+}
+
+// --- 19 dxn_dtcg_derive/tests/ui/ rules ---
+
+test "ui derive enum_input" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub enum Subject {
+    A
+}
+"""
+    let err = expect_rule(src, "enum_input")
+    assert err == .EnumInput { derive_name: "DtcgTokens", type_name: "Subject" }
+    assert err.to_str() == "DtcgTokens only supports structs"
+}
+
+test "ui derive tuple_struct" {
+    let src = """
+namespace sample
+/// @dtcg_component_tokens
+pub struct Subject(str)
+"""
+    let err = expect_rule(src, "tuple_struct")
+    assert err == .TupleStruct { derive_name: "DtcgComponentTokens", type_name: "Subject" }
+    assert err.to_str() == "DtcgComponentTokens requires named fields"
+}
+
+test "ui derive field_duplicate_key" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(path: "x")
+    /// @dtcg(path: "y")
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "field_duplicate_key")
+    assert err == .FieldDuplicateKey { struct_name: "Subject", field_name: "a", key: "path" }
+    assert err.to_str() == "duplicate `dtcg` attribute `path`"
+}
+
+test "ui derive field_flag_with_value" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(nested: "yes")
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "field_flag_with_value")
+    assert err == .FieldFlagWithValue { struct_name: "Subject", field_name: "a", key: "nested" }
+    assert err.to_str() == "`nested` takes no value"
+}
+
+test "ui derive field_nested_with" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(nested, with: "convert")
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "field_nested_with")
+    assert err == .FieldNestedWith { struct_name: "Subject", field_name: "a" }
+    assert err.to_str() == "`nested` and `with` cannot be combined: a nested field projects a struct"
+}
+
+test "ui derive field_path_rename" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(path: "a", rename: "b")
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "field_path_rename")
+    assert err == .FieldPathRename { struct_name: "Subject", field_name: "a" }
+    assert err.to_str() == "`path` and `rename` cannot be combined: both set the token path"
+}
+
+test "ui derive field_rest_nested" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(rest, nested)
+    pub a: Vec<str>
+}
+"""
+    let err = expect_rule(src, "field_rest_nested")
+    assert err == .FieldRestNested { struct_name: "Subject", field_name: "a" }
+    assert err.to_str() == "`rest` cannot be combined with `nested`"
+}
+
+test "ui derive field_rest_path" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(rest, path: "x")
+    pub a: Vec<str>
+}
+"""
+    let err = expect_rule(src, "field_rest_path")
+    assert err == .FieldRestPath { struct_name: "Subject", field_name: "a" }
+    assert err.to_str() == "`rest` cannot be combined with `path`"
+}
+
+test "ui derive field_rest_rename" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(rest, rename: "x")
+    pub a: Vec<str>
+}
+"""
+    let err = expect_rule(src, "field_rest_rename")
+    assert err == .FieldRestRename { struct_name: "Subject", field_name: "a" }
+    assert err.to_str() == "`rest` cannot be combined with `rename`"
+}
+
+test "ui derive field_rest_with" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(rest, with: "convert")
+    pub a: Vec<str>
+}
+"""
+    let err = expect_rule(src, "field_rest_with")
+    assert err == .FieldRestWith { struct_name: "Subject", field_name: "a" }
+    assert err.to_str() == "`rest` cannot be combined with `with`"
+}
+
+test "ui derive field_root_key" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(root: "x")
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "field_root_key")
+    assert err == .FieldRootKey { struct_name: "Subject", field_name: "a", key: "root" }
+    assert err.to_str() == "`root` is a struct attribute and cannot be used on a field"
+}
+
+test "ui derive field_unknown_key" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(pth: "x")
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "field_unknown_key")
+    assert err == .FieldUnknownKey { struct_name: "Subject", field_name: "a", key: "pth" }
+    assert err.to_str() == "unknown `dtcg` field attribute `pth`; expected one of path, rename, with, nested, rest"
+}
+
+test "ui derive field_unparsable_with" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(with: "not a path!")
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "field_unparsable_with")
+    assert err == .FieldUnparsableWith { struct_name: "Subject", field_name: "a", value: "not a path!" }
+    assert err.to_str() == "`with` must name a conversion function, such as \"crate.convert\""
+}
+
+test "ui derive struct_duplicate_key" {
+    let src = """
+namespace sample
+/// @dtcg_tokens(root: "a", root: "b")
+pub struct Subject {
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "struct_duplicate_key")
+    assert err == .StructDuplicateKey { struct_name: "Subject", key: "root" }
+    assert err.to_str() == "duplicate `dtcg` attribute `root`"
+}
+
+test "ui derive struct_id_on_tokens" {
+    let src = """
+namespace sample
+/// @dtcg_tokens(id: "button")
+pub struct Subject {
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "struct_id_on_tokens")
+    assert err == .StructIdOnTokens { struct_name: "Subject" }
+    assert err.to_str() == "`id` is only supported by `DtcgComponentTokens`"
+}
+
+test "ui derive struct_nested_flag" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+/// @dtcg(nested)
+pub struct Subject {
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "struct_nested_flag")
+    assert err == .StructNestedFlag { struct_name: "Subject" }
+    assert err.to_str() == "`nested` is a field attribute and cannot be used on the struct"
+}
+
+test "ui derive struct_rest_flag" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+/// @dtcg(rest)
+pub struct Subject {
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "struct_rest_flag")
+    assert err == .StructRestFlag { struct_name: "Subject" }
+    assert err.to_str() == "`rest` is a field attribute and cannot be used on the struct"
+}
+
+test "ui derive struct_unknown_key" {
+    let src = """
+namespace sample
+/// @dtcg_tokens(roo: "x")
+pub struct Subject {
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "struct_unknown_key")
+    assert err == .StructUnknownKey { struct_name: "Subject", key: "roo" }
+    assert err.to_str() == "unknown `dtcg` struct attribute `roo`; expected one of root, id"
+}
+
+test "ui derive struct_with" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+/// @dtcg(with: "convert")
+pub struct Subject {
+    pub a: str
+}
+"""
+    let err = expect_rule(src, "struct_with")
+    assert err == .StructWith { struct_name: "Subject", key: "with" }
+    assert err.to_str() == "`with` is a field attribute and cannot be used on the struct"
+}
+
+// --- 8 expression_module_ui/ rules ---
+
+test "ui expr async_fn" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+pub async fn Brand.double(value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let err = expect_rule(src, "async_fn")
+    assert err == .AsyncFn { module_name: "Brand", fn_name: "double" }
+    assert err.to_str() == "expression module functions are synchronous: remove `async`"
+}
+
+test "ui expr generic" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+pub fn Brand.double<T: std.Eq>(value: T) -> f64 {
+    2.0
+}
+"""
+    let err = expect_rule(src, "generic")
+    assert err == .GenericFn { module_name: "Brand", fn_name: "double" }
+    assert err.to_str() == "expression module functions cannot have generic parameters"
+}
+
+test "ui expr invalid_name" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+/// @expression(name: "two words")
+pub fn Brand.twice(value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let err = expect_rule(src, "invalid_name")
+    assert err == .InvalidExportName {
+        module_name: "Brand",
+        fn_name: "twice",
+        export_name: "two words",
+    }
+    assert err.to_str() == "`two words` is not a JavaScript identifier and cannot name an export; rename it with `@expression(name: \"...\")`"
+}
+
+test "ui expr missing_specifier" {
+    let src = """
+namespace sample
+/// @expression_module
+pub struct Brand {}
+
+pub fn Brand.double(value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let err = expect_rule(src, "missing_specifier")
+    assert err == .MissingSpecifier { module_name: "Brand" }
+    assert err.to_str() == "`@expression_module` needs a module specifier: `@expression_module(specifier: \"...\")`"
+}
+
+test "ui expr receiver" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+pub fn Brand.double(me: Brand, value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let err = expect_rule(src, "receiver")
+    assert err == .ReceiverParam { module_name: "Brand", fn_name: "double" }
+    assert err.to_str() == "expression module functions take no `self`: they are called without a value"
+
+    // Also verify Rust-style `&self` inside an `impl` block.
+    let rust_style = """
+/// @expression_module(specifier: "brand")
+impl Brand {
+    pub fn double(&self, value: f64) -> f64 {
+        value * 2.0
+    }
+}
+"""
+    let err2 = expect_rule(rust_style, "receiver")
+    assert err2 == .ReceiverParam { module_name: "Brand", fn_name: "double" }
+}
+
+test "ui expr reserved_name" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+pub fn Brand.new() -> f64 {
+    1.0
+}
+"""
+    let err = expect_rule(src, "reserved_name")
+    assert err == .ReservedExportName {
+        module_name: "Brand",
+        fn_name: "new",
+        export_name: "new",
+    }
+    assert err.to_str() == "`new` is a reserved word in JavaScript and cannot name an export; rename it with `@expression(name: \"...\")`"
+
+    // Verify every single one of the 48 upstream JS reserved words is rejected.
+    assert bdtcg_gen.JS_RESERVED_WORDS.len() == 48
+    for word in bdtcg_gen.JS_RESERVED_WORDS {
+        let case_src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+/// @expression(name: "$word")
+pub fn Brand.safe_fn() -> f64 {
+    1.0
+}
+"""
+        let werr = expect_rule(case_src, "reserved_name")
+        assert werr == .ReservedExportName {
+            module_name: "Brand",
+            fn_name: "safe_fn",
+            export_name: word.clone(),
+        }
+    }
+}
+
+test "ui expr unknown_key" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+/// @expression(rename: "twice")
+pub fn Brand.double(value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let err = expect_rule(src, "unknown_key")
+    assert err == .ExpressionUnknownKey {
+        module_name: "Brand",
+        fn_name: "double",
+        key: "rename",
+    }
+    assert err.to_str() == "unknown `expression` attribute `rename`; expected one of name, ts"
+}
+
+test "ui expr unknown_module_key" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand", version: "1")
+pub struct Brand {}
+
+pub fn Brand.double(value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let err = expect_rule(src, "unknown_module_key")
+    assert err == .ModuleUnknownKey { module_name: "Brand", key: "version" }
+    assert err.to_str() == "unknown `expression_module` attribute `version`; expected specifier"
+}
+
+// --- Additional upstream structural rules ---
+
+test "ui derive multiple_rest_fields" {
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(rest)
+    pub a: Vec<str>
+    /// @dtcg(rest)
+    pub b: Vec<str>
+}
+"""
+    let err = expect_rule(src, "multiple_rest_fields")
+    assert err == .MultipleRestFields {
+        derive_name: "DtcgTokens",
+        struct_name: "Subject",
+        field_name: "b",
+    }
+}
+
+test "ui expr private_invalid_tag_fails_while_valid_private_fn_is_skipped" {
+    let bad_priv = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+/// @expression(bogus: "x")
+priv fn Brand.helper() -> f64 {
+    1.0
+}
+"""
+    let err = expect_rule(bad_priv, "unknown_key")
+    assert err == .ExpressionUnknownKey { module_name: "Brand", fn_name: "helper", key: "bogus" }
+
+    let ok_priv = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+priv async fn Brand.new<T>(me: Brand) -> f64 {
+    1.0
+}
+
+pub fn Brand.scale_factor(value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let scanned = bdtcg_gen.scan_source("ok.blood", ok_priv) catch { _ => { assert false; bdtcg_gen.ScannedSource.new() } }
+    let bundle = bdtcg_gen.validate_bundle(scanned.structs.view_of(), scanned.fns.view_of()) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert bundle.expr_modules.len() == 1
+    assert bundle.expr_modules[0].exports.len() == 1
+    assert bundle.expr_modules[0].exports[0].export_name == "scaleFactor"
+}
+
+test "ui expr duplicate_keys_and_generic_module" {
+    let dup_mod = """
+namespace sample
+/// @expression_module(specifier: "a", specifier: "b")
+pub struct Brand {}
+"""
+    let e1 = expect_rule(dup_mod, "duplicate_module_key")
+    assert e1 == .DuplicateModuleKey { module_name: "Brand", key: "specifier" }
+
+    let dup_fn = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+/// @expression(name: "a", name: "b")
+pub fn Brand.foo() -> f64 {
+    1.0
+}
+"""
+    let e2 = expect_rule(dup_fn, "duplicate_expression_key")
+    assert e2 == .DuplicateExpressionKey { module_name: "Brand", fn_name: "foo", key: "name" }
+
+    let gen_mod = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand<T> {}
+"""
+    let e3 = expect_rule(gen_mod, "generic_module")
+    assert e3 == .GenericModule { module_name: "Brand" }
+}

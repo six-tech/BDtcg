@@ -1,0 +1,1271 @@
+namespace bdtcg_gen
+
+// Closed validation error enum covering all 27 upstream compile-fail rules
+// (19 `dxn_dtcg_derive/tests/ui/` + 8 `expression_module_ui/`) plus
+// additional upstream derive/expression structural checks.
+@derive(std.Eq, std.Show)
+pub enum CodegenError {
+    // --- 19 dxn_dtcg_derive/tests/ui/ rules ---
+    EnumInput { derive_name: str, type_name: str }
+    TupleStruct { derive_name: str, type_name: str }
+    FieldDuplicateKey { struct_name: str, field_name: str, key: str }
+    FieldFlagWithValue { struct_name: str, field_name: str, key: str }
+    FieldNestedWith { struct_name: str, field_name: str }
+    FieldPathRename { struct_name: str, field_name: str }
+    FieldRestNested { struct_name: str, field_name: str }
+    FieldRestPath { struct_name: str, field_name: str }
+    FieldRestRename { struct_name: str, field_name: str }
+    FieldRestWith { struct_name: str, field_name: str }
+    FieldRootKey { struct_name: str, field_name: str, key: str }
+    FieldUnknownKey { struct_name: str, field_name: str, key: str }
+    FieldUnparsableWith { struct_name: str, field_name: str, value: str }
+    StructDuplicateKey { struct_name: str, key: str }
+    StructIdOnTokens { struct_name: str }
+    StructNestedFlag { struct_name: str }
+    StructRestFlag { struct_name: str }
+    StructUnknownKey { struct_name: str, key: str }
+    StructWith { struct_name: str, key: str }
+    // --- 8 expression_module_ui/ rules ---
+    AsyncFn { module_name: str, fn_name: str }
+    GenericFn { module_name: str, fn_name: str }
+    InvalidExportName { module_name: str, fn_name: str, export_name: str }
+    MissingSpecifier { module_name: str }
+    ReceiverParam { module_name: str, fn_name: str }
+    ReservedExportName { module_name: str, fn_name: str, export_name: str }
+    ExpressionUnknownKey { module_name: str, fn_name: str, key: str }
+    ModuleUnknownKey { module_name: str, key: str }
+    // --- Additional upstream structural / syntax checks ---
+    MultipleRestFields { derive_name: str, struct_name: str, field_name: str }
+    GenericModule { module_name: str }
+    DuplicateModuleKey { module_name: str, key: str }
+    DuplicateExpressionKey { module_name: str, fn_name: str, key: str }
+    InvalidTagSyntax { location: str, message: str }
+}
+
+/// Stable snake_case rule identifier matching the upstream UI test case name.
+pub fn CodegenError.rule_id(me: CodegenError) -> str {
+    match me {
+        .EnumInput { .. } => "enum_input",
+        .TupleStruct { .. } => "tuple_struct",
+        .FieldDuplicateKey { .. } => "field_duplicate_key",
+        .FieldFlagWithValue { .. } => "field_flag_with_value",
+        .FieldNestedWith { .. } => "field_nested_with",
+        .FieldPathRename { .. } => "field_path_rename",
+        .FieldRestNested { .. } => "field_rest_nested",
+        .FieldRestPath { .. } => "field_rest_path",
+        .FieldRestRename { .. } => "field_rest_rename",
+        .FieldRestWith { .. } => "field_rest_with",
+        .FieldRootKey { .. } => "field_root_key",
+        .FieldUnknownKey { .. } => "field_unknown_key",
+        .FieldUnparsableWith { .. } => "field_unparsable_with",
+        .StructDuplicateKey { .. } => "struct_duplicate_key",
+        .StructIdOnTokens { .. } => "struct_id_on_tokens",
+        .StructNestedFlag { .. } => "struct_nested_flag",
+        .StructRestFlag { .. } => "struct_rest_flag",
+        .StructUnknownKey { .. } => "struct_unknown_key",
+        .StructWith { .. } => "struct_with",
+        .AsyncFn { .. } => "async_fn",
+        .GenericFn { .. } => "generic",
+        .InvalidExportName { .. } => "invalid_name",
+        .MissingSpecifier { .. } => "missing_specifier",
+        .ReceiverParam { .. } => "receiver",
+        .ReservedExportName { .. } => "reserved_name",
+        .ExpressionUnknownKey { .. } => "unknown_key",
+        .ModuleUnknownKey { .. } => "unknown_module_key",
+        .MultipleRestFields { .. } => "multiple_rest_fields",
+        .GenericModule { .. } => "generic_module",
+        .DuplicateModuleKey { .. } => "duplicate_module_key",
+        .DuplicateExpressionKey { .. } => "duplicate_expression_key",
+        .InvalidTagSyntax { .. } => "invalid_tag_syntax",
+    }
+}
+
+/// Human-readable diagnostic matching upstream `dxn_dtcg_derive` messages.
+pub fn CodegenError.to_str(me: CodegenError) -> str {
+    match me {
+        .EnumInput { derive_name, .. } => "$derive_name only supports structs",
+        .TupleStruct { derive_name, .. } => "$derive_name requires named fields",
+        .FieldDuplicateKey { key, .. } => "duplicate `dtcg` attribute `$key`",
+        .FieldFlagWithValue { key, .. } => "`$key` takes no value",
+        .FieldNestedWith { .. } => "`nested` and `with` cannot be combined: a nested field projects a struct",
+        .FieldPathRename { .. } => "`path` and `rename` cannot be combined: both set the token path",
+        .FieldRestNested { .. } => "`rest` cannot be combined with `nested`",
+        .FieldRestPath { .. } => "`rest` cannot be combined with `path`",
+        .FieldRestRename { .. } => "`rest` cannot be combined with `rename`",
+        .FieldRestWith { .. } => "`rest` cannot be combined with `with`",
+        .FieldRootKey { key, .. } => "`$key` is a struct attribute and cannot be used on a field",
+        .FieldUnknownKey { key, .. } => "unknown `dtcg` field attribute `$key`; expected one of path, rename, with, nested, rest",
+        .FieldUnparsableWith { .. } => "`with` must name a conversion function, such as \"crate.convert\"",
+        .StructDuplicateKey { key, .. } => "duplicate `dtcg` attribute `$key`",
+        .StructIdOnTokens { .. } => "`id` is only supported by `DtcgComponentTokens`",
+        .StructNestedFlag { .. } => "`nested` is a field attribute and cannot be used on the struct",
+        .StructRestFlag { .. } => "`rest` is a field attribute and cannot be used on the struct",
+        .StructUnknownKey { key, .. } => "unknown `dtcg` struct attribute `$key`; expected one of root, id",
+        .StructWith { key, .. } => "`$key` is a field attribute and cannot be used on the struct",
+        .AsyncFn { .. } => "expression module functions are synchronous: remove `async`",
+        .GenericFn { .. } => "expression module functions cannot have generic parameters",
+        .InvalidExportName { export_name, .. } => {
+            "`$export_name` is not a JavaScript identifier and cannot name an export; rename it with `@expression(name: \"...\")`"
+        }
+        .MissingSpecifier { .. } => "`@expression_module` needs a module specifier: `@expression_module(specifier: \"...\")`",
+        .ReceiverParam { .. } => "expression module functions take no `self`: they are called without a value",
+        .ReservedExportName { export_name, .. } => {
+            "`$export_name` is a reserved word in JavaScript and cannot name an export; rename it with `@expression(name: \"...\")`"
+        }
+        .ExpressionUnknownKey { key, .. } => "unknown `expression` attribute `$key`; expected one of name, ts",
+        .ModuleUnknownKey { key, .. } => "unknown `expression_module` attribute `$key`; expected specifier",
+        .MultipleRestFields { derive_name, .. } => "$derive_name permits exactly one `@dtcg(rest)` field",
+        .GenericModule { .. } => "`@expression_module` does not support generic `impl` blocks",
+        .DuplicateModuleKey { key, .. } => "duplicate `$key`",
+        .DuplicateExpressionKey { key, .. } => "duplicate `expression` attribute `$key`",
+        .InvalidTagSyntax { location, message } => "$location: $message",
+    }
+}
+
+/// Value of an argument inside a doc-tag annotation.
+@derive(std.Eq, std.Show)
+pub enum TagArgValue {
+    Flag
+    Str { value: str }
+}
+
+/// One `key`, `key: "value"`, or `key = "value"` entry inside a doc tag.
+@derive(std.Eq, std.Show)
+pub struct TagArg {
+    pub key: str
+    pub value: TagArgValue
+}
+
+/// One parsed `/// @name(...)` annotation extracted from a doc comment.
+@derive(std.Eq, std.Show)
+pub struct Tag {
+    pub name: str
+    pub has_parens: bool
+    pub args: Vec<TagArg>
+}
+
+/// Structural kind of a scanned Blood or Rust-shaped type definition.
+@derive(Copy, std.Eq, std.Show)
+pub enum ItemKind {
+    StructNamed
+    StructTuple
+    Enum
+    Fn
+    Other
+}
+
+/// One parsed struct field with its doc comments and `@dtcg(...)` tags.
+@derive(std.Eq)
+pub struct FieldSpec {
+    pub name: str
+    pub ty: str
+    pub is_pub: bool
+    pub docs: Vec<str>
+    pub raw_tags: Vec<Tag>
+}
+
+/// One parsed struct or enum declaration discovered from `map` JSON and source.
+@derive(std.Eq)
+pub struct StructSpec {
+    pub name: str
+    pub qualified_name: str
+    pub namespace_name: str
+    pub file: str
+    pub kind: ItemKind
+    pub type_params: Vec<str>
+    pub fields: Vec<FieldSpec>
+    pub docs: Vec<str>
+    pub raw_tags: Vec<Tag>
+}
+
+/// One parsed function parameter.
+@derive(std.Eq)
+pub struct ParamSpec {
+    pub name: str
+    pub ty: str
+    pub is_receiver: bool
+}
+
+/// One parsed associated or `impl`-block function declaration.
+@derive(std.Eq)
+pub struct FnSpec {
+    pub name: str
+    pub owner_name: str
+    pub namespace_name: str
+    pub file: str
+    pub is_pub: bool
+    pub is_async: bool
+    pub type_params: Vec<str>
+    pub params: Vec<ParamSpec>
+    pub return_ty: str
+    pub docs: Vec<str>
+    pub raw_tags: Vec<Tag>
+}
+
+/// Validated projection field ready for Blood code emission.
+@derive(std.Eq)
+pub struct ValidatedField {
+    pub name: str
+    pub unraw_name: str
+    pub path: str
+    pub ty: str
+    pub is_option: bool
+    pub value_ty: str
+    pub with_fn: Option<str>
+    pub is_nested: bool
+    pub is_rest: bool
+}
+
+/// Validated `DtcgTokens` / `DtcgComponentTokens` struct descriptor.
+@derive(std.Eq)
+pub struct ValidatedTokenStruct {
+    pub name: str
+    pub qualified_name: str
+    pub namespace_name: str
+    pub file: str
+    pub is_component: bool
+    pub root: str
+    pub component_id: str
+    pub type_params: Vec<str>
+    pub fields: Vec<ValidatedField>
+    pub where_bounds: Vec<str>
+    pub docs: str
+}
+
+/// Validated export function belonging to an `@expression_module`.
+@derive(std.Eq)
+pub struct ValidatedExportFn {
+    pub blood_name: str
+    pub export_name: str
+    pub params: Vec<ParamSpec>
+    pub return_ty: str
+    pub is_result: bool
+    pub result_ok_ty: str
+    pub typescript: str
+    pub docs: str
+}
+
+/// Validated native expression module descriptor.
+@derive(std.Eq)
+pub struct ValidatedExprModule {
+    pub owner_name: str
+    pub qualified_name: str
+    pub namespace_name: str
+    pub file: str
+    pub specifier: str
+    pub docs: str
+    pub exports: Vec<ValidatedExportFn>
+}
+
+/// Full validated codegen bundle ready for emission.
+@derive(std.Eq)
+pub struct ValidatedBundle {
+    pub token_structs: Vec<ValidatedTokenStruct>
+    pub expr_modules: Vec<ValidatedExprModule>
+}
+
+/// All 48 reserved export names copied verbatim from upstream `expression_module.rs`.
+pub const JS_RESERVED_WORDS: [str; 48] = [
+    "arguments",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "eval",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+]
+
+/// The 12 DTCG value model names mapped directly in `.d.ts` declarations.
+priv const VALUE_MODELS: [str; 12] = [
+    "Color",
+    "Dimension",
+    "Duration",
+    "CubicBezier",
+    "FontFamily",
+    "FontWeight",
+    "StrokeStyle",
+    "Border",
+    "Transition",
+    "Shadow",
+    "Gradient",
+    "Typography",
+]
+
+/// Returns `true` when `name` is in the upstream JS reserved-word list (48 entries).
+pub fn is_js_reserved(name: str) -> bool {
+    for word in JS_RESERVED_WORDS {
+        if word == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_ident_start_byte(b: u8) -> bool {
+    is_ascii_alpha(b) || b == '_' || b == '$'
+}
+
+priv fn is_ident_part_byte(b: u8) -> bool {
+    is_ident_start_byte(b) || is_ascii_digit(b)
+}
+
+/// Returns `true` when `name` is a valid non-empty ASCII JavaScript identifier.
+pub fn is_js_identifier(name: str) -> bool {
+    let n = name.len()
+    if n == 0 {
+        return false
+    }
+    if !is_ident_start_byte(name.byte(0)) {
+        return false
+    }
+    for i in 1u64..n {
+        if !is_ident_part_byte(name.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_code_ident(seg: str) -> bool {
+    let n = seg.len()
+    if n == 0 {
+        return false
+    }
+    let clean = unraw_ident(seg)
+    let cn = clean.len()
+    if cn == 0 {
+        return false
+    }
+    let b0 = clean.byte(0)
+    if !(is_ascii_alpha(b0) || b0 == '_') {
+        return false
+    }
+    for i in 1u64..cn {
+        let b = clean.byte(i)
+        if !(is_ascii_alpha(b) || is_ascii_digit(b) || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates a `@dtcg(with: "...")` conversion function path (Blood `.` or Rust `::`).
+pub fn is_valid_path_expr(raw: str) -> bool {
+    let s = raw.trim()
+    if s.is_empty() {
+        return false
+    }
+    let rest: view str = if s.starts_with("::") { s[2..] } else { s[0..] }
+    if rest.is_empty() {
+        return false
+    }
+    let bytes = rest.len()
+    let i: u64 = 0
+    let seg_start: u64 = 0
+    let saw_seg = false
+    while i < bytes {
+        let b = rest.byte(i)
+        if b == '.' {
+            let seg: view str = rest[seg_start..i]
+            if !is_code_ident(seg) {
+                return false
+            }
+            saw_seg = true
+            i += 1
+            seg_start = i
+            if i >= bytes {
+                return false
+            }
+        } else if b == ':' {
+            if i + 1 >= bytes || rest.byte(i + 1) != ':' {
+                return false
+            }
+            let seg: view str = rest[seg_start..i]
+            if !is_code_ident(seg) {
+                return false
+            }
+            saw_seg = true
+            i += 2
+            seg_start = i
+            if i >= bytes {
+                return false
+            }
+        } else {
+            i += 1
+        }
+    }
+    let last: view str = rest[seg_start..bytes]
+    if !is_code_ident(last) {
+        return false
+    }
+    saw_seg || !last.is_empty()
+}
+
+/// Strips a leading raw-identifier prefix `r#`.
+pub fn unraw_ident(name: str) -> str {
+    std.text.strip_prefix(name, "r#") catch {
+        std.NotFound { .. } => name.clone(),
+    }
+}
+
+/// Converts `snake_case` to `camelCase`; other names stay unchanged.
+pub fn camel_case(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let upper = false
+    let n = name.len()
+    for i in 0u64..n {
+        let b = name.byte(i)
+        if b == '_' && i > 0 {
+            upper = true
+        } else if upper {
+            if b >= 'a' && b <= 'z' {
+                out.push_byte(b - 32)
+            } else {
+                out.push_byte(b)
+            }
+            upper = false
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn strip_leading_colons(s: str) -> str {
+    let t = s.trim()
+    std.text.strip_prefix(t, "::") catch {
+        std.NotFound { .. } => t,
+    }
+}
+
+priv fn strip_outer_parens(s: str) -> str {
+    let cur = s.trim()
+    loop {
+        if cur.len() < 2 || cur.byte(0) != '(' || cur.byte(cur.len() - 1) != ')' {
+            break
+        }
+        let depth: i64 = 0
+        let has_top_comma = false
+        let wraps_all = for i in 0u64..cur.len() {
+            let b = cur.byte(i)
+            if b == '(' {
+                depth += 1
+            } else if b == ')' {
+                depth -= 1
+                if depth == 0 && i + 1 < cur.len() {
+                    break false
+                }
+            } else if b == ',' && depth == 1 {
+                has_top_comma = true
+            }
+        } else {
+            true
+        }
+        // Keep tuple syntax `(A, B)` intact instead of stripping its outer parens.
+        if !wraps_all || depth != 0 || has_top_comma {
+            break
+        }
+        cur = cur[1..cur.len() - 1].trim()
+    }
+    cur
+}
+
+priv fn strip_ref_or_view(s: str) -> str {
+    let cur = s.trim()
+    loop {
+        if cur.starts_with("&mut ") {
+            cur = cur[5..].trim()
+        } else if cur.starts_with("&") {
+            cur = cur[1..].trim()
+        } else if cur.starts_with("view ") {
+            cur = cur[5..].trim()
+        } else if cur.starts_with("mut ") {
+            cur = cur[4..].trim()
+        } else if cur.starts_with("move ") {
+            cur = cur[5..].trim()
+        } else {
+            break
+        }
+    }
+    cur
+}
+
+priv fn split_top_level_commas(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = s.len()
+    let angle: i64 = 0
+    let paren: i64 = 0
+    let bracket: i64 = 0
+    let start: u64 = 0
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if b == '<' {
+            angle += 1
+        } else if b == '>' && angle > 0 {
+            angle -= 1
+        } else if b == '(' {
+            paren += 1
+        } else if b == ')' && paren > 0 {
+            paren -= 1
+        } else if b == '[' {
+            bracket += 1
+        } else if b == ']' && bracket > 0 {
+            bracket -= 1
+        } else if b == ',' && angle == 0 && paren == 0 && bracket == 0 {
+            let part = s[start..i].trim()
+            if !part.is_empty() {
+                out.push(part)
+            }
+            start = i + 1
+        }
+    }
+    let tail = s[start..n].trim()
+    if !tail.is_empty() {
+        out.push(tail)
+    }
+    move out
+}
+
+priv fn split_generic_type(s: str) -> Option<(str, str)> {
+    let t = s.trim()
+    let lt = t.find("<") catch { std.NotFound { .. } => return .None }
+    if t.byte(t.len() - 1) != '>' {
+        return .None
+    }
+    let head = t[0..lt].trim()
+    let inner = t[lt + 1..t.len() - 1].trim()
+    .Some((head, inner))
+}
+
+priv fn last_path_segment(path: str) -> str {
+    let norm = strip_leading_colons(path.replace("::", "."))
+    match try { Option.Some(std.text.rsplit_once(norm, ".")?) } catch { std.NotFound { .. } => .None } {
+        .Some(pair) => pair.after.trim(),
+        .None => norm.trim(),
+    }
+}
+
+/// Returns `T` if `ty` is `Option<T>`, `std.Option<T>`, `core::option::Option<T>`,
+/// or `std::option::Option<T>` (with optional leading `::`).
+pub fn option_inner(ty: str) -> Option<str> {
+    let t = strip_leading_colons(strip_outer_parens(ty))
+    let .Some((head, inner)) = split_generic_type(t) else { return .None }
+    let norm = strip_leading_colons(head.replace("::", "."))
+    let is_opt = norm == "Option"
+        || norm == "std.Option"
+        || norm == "core.option.Option"
+        || norm == "std.option.Option"
+    if !is_opt {
+        return .None
+    }
+    let args = split_top_level_commas(inner)
+    if args.len() != 1 {
+        return .None
+    }
+    .Some(args[0].clone())
+}
+
+/// Returns `T` if `ty` is `Result<T, E>` (any path ending in `Result`).
+pub fn result_inner(ty: str) -> Option<str> {
+    let t = strip_leading_colons(strip_outer_parens(ty))
+    let .Some((head, inner)) = split_generic_type(t) else { return .None }
+    if last_path_segment(head) != "Result" {
+        return .None
+    }
+    let args = split_top_level_commas(inner)
+    if args.is_empty() {
+        return .None
+    }
+    .Some(args[0].clone())
+}
+
+priv fn format_ts_array(elem_ty: str) -> str {
+    let mapped = ts_type(elem_ty)
+    if mapped.contains(" ") {
+        "($mapped)[]"
+    } else {
+        "$mapped[]"
+    }
+}
+
+priv fn is_value_model(name: str) -> bool {
+    for model in VALUE_MODELS {
+        if model == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_numeric_type(name: str) -> bool {
+    match name {
+        "f32" | "f64" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+        | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => true,
+        _ => false,
+    }
+}
+
+/// Maps a Blood or Rust type spelling to its TypeScript declaration type.
+pub fn ts_type(raw_ty: str) -> str {
+    let t = strip_outer_parens(strip_ref_or_view(raw_ty))
+    if t.is_empty() || t == "()" {
+        return "void"
+    }
+    // Slice `[T]` or fixed array `[T; N]`
+    if t.len() >= 2 && t.byte(0) == '[' && t.byte(t.len() - 1) == ']' {
+        let body = t[1..t.len() - 1].trim()
+        match try { Option.Some(std.text.split_once(body, ";")?) } catch { std.NotFound { .. } => .None } {
+            .Some(pair) => return format_ts_array(pair.before.trim()),
+            .None => return format_ts_array(body),
+        }
+    }
+    // Tuple `(A, B, ...)`
+    if t.len() >= 2 && t.byte(0) == '(' && t.byte(t.len() - 1) == ')' {
+        let inner = t[1..t.len() - 1].trim()
+        if inner.is_empty() {
+            return "void"
+        }
+        let parts = split_top_level_commas(inner)
+        let mapped: Vec<str> = []
+        for p in parts {
+            mapped.push(ts_type(p))
+        }
+        let joined = std.text.join(mapped, ", ")
+        return "[$joined]"
+    }
+    // Generic types
+    match split_generic_type(t) {
+        .Some((head, inner)) => {
+            let seg = last_path_segment(head)
+            let args = split_top_level_commas(inner)
+            if args.is_empty() {
+                return "unknown"
+            }
+            let first = args[0]
+            if seg == "Option" {
+                let inner_ts = ts_type(first)
+                return "$inner_ts | null"
+            }
+            if seg == "Vec" {
+                return format_ts_array(first)
+            }
+            if seg == "Box" || seg == "Rc" || seg == "Arc" || seg == "Shared" {
+                return ts_type(first)
+            }
+            return "unknown"
+        }
+        .None => {}
+    }
+    let seg = last_path_segment(t)
+    if is_numeric_type(seg) {
+        "number"
+    } else if seg == "String" || seg == "str" || seg == "char" {
+        "string"
+    } else if seg == "bool" {
+        "boolean"
+    } else if seg == "Value" {
+        "unknown"
+    } else if is_value_model(seg) {
+        seg
+    } else {
+        "unknown"
+    }
+}
+
+/// Checks whether a type spelling mentions any identifier in `params` as a whole word.
+pub fn mentions_type_param(ty: str, params: [str]) -> bool {
+    if params.len() == 0 {
+        return false
+    }
+    let n = ty.len()
+    let i: u64 = 0
+    while i < n {
+        let b = ty.byte(i)
+        if is_ascii_alpha(b) || b == '_' {
+            let start = i
+            i += 1
+            while i < n {
+                let c = ty.byte(i)
+                if is_ascii_alpha(c) || is_ascii_digit(c) || c == '_' {
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            let word: view str = ty[start..i]
+            for p in params {
+                if word == p {
+                    return true
+                }
+            }
+        } else {
+            i += 1
+        }
+    }
+    false
+}
+
+priv fn push_unique_bound(mut bounds: Vec<str>, bound: str) {
+    for existing in bounds {
+        if existing == bound {
+            return
+        }
+    }
+    bounds.push(bound.clone())
+}
+
+priv fn join_docs(lines: [str]) -> str {
+    let clean: Vec<str> = []
+    for line in lines {
+        clean.push(line.clone())
+    }
+    std.text.join(clean, "\n")
+}
+
+priv fn validate_struct_attrs(
+    struct_name: str,
+    is_component: bool,
+    tags: [Tag],
+) -> (str, Option<str>) fails { CodegenError } {
+    let root: Option<str> = .None
+    let id: Option<str> = .None
+    for tag in tags {
+        if tag.name != "dtcg" && tag.name != "dtcg_tokens" && tag.name != "dtcg_component_tokens" {
+            continue
+        }
+        for arg in tag.args {
+            let key = unraw_ident(arg.key)
+            if key == "root" {
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: struct_name.clone(),
+                        message: "`root` requires a string value",
+                    }
+                }
+                if root.is_some() {
+                    fail .StructDuplicateKey { struct_name: struct_name.clone(), key: "root" }
+                }
+                root = .Some(value.clone())
+            } else if key == "id" {
+                if !is_component {
+                    fail .StructIdOnTokens { struct_name: struct_name.clone() }
+                }
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: struct_name.clone(),
+                        message: "`id` requires a string value",
+                    }
+                }
+                if id.is_some() {
+                    fail .StructDuplicateKey { struct_name: struct_name.clone(), key: "id" }
+                }
+                id = .Some(value.clone())
+            } else if key == "nested" {
+                fail .StructNestedFlag { struct_name: struct_name.clone() }
+            } else if key == "rest" {
+                fail .StructRestFlag { struct_name: struct_name.clone() }
+            } else if key == "with" || key == "path" || key == "rename" {
+                fail .StructWith { struct_name: struct_name.clone(), key: key }
+            } else {
+                fail .StructUnknownKey { struct_name: struct_name.clone(), key: key }
+            }
+        }
+    }
+    let resolved_root = match root {
+        .Some(r) => r,
+        .None => "",
+    }
+    (resolved_root, id)
+}
+
+priv fn validate_field(
+    struct_name: str,
+    field: FieldSpec,
+) -> (Option<str>, Option<str>, Option<str>, bool, bool) fails { CodegenError } {
+    let field_name = field.name.clone()
+    let path: Option<str> = .None
+    let rename: Option<str> = .None
+    let with_fn: Option<str> = .None
+    let nested = false
+    let rest = false
+    for tag in field.raw_tags {
+        if tag.name != "dtcg" {
+            continue
+        }
+        for arg in tag.args {
+            let key = unraw_ident(arg.key)
+            if key == "path" {
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: "$struct_name.$field_name",
+                        message: "`path` requires a string value",
+                    }
+                }
+                if path.is_some() {
+                    fail .FieldDuplicateKey { struct_name: struct_name.clone(), field_name: field_name.clone(), key: "path" }
+                }
+                path = .Some(value.clone())
+            } else if key == "rename" {
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: "$struct_name.$field_name",
+                        message: "`rename` requires a string value",
+                    }
+                }
+                if rename.is_some() {
+                    fail .FieldDuplicateKey { struct_name: struct_name.clone(), field_name: field_name.clone(), key: "rename" }
+                }
+                rename = .Some(value.clone())
+            } else if key == "with" {
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: "$struct_name.$field_name",
+                        message: "`with` requires a string value",
+                    }
+                }
+                if !is_valid_path_expr(value) {
+                    fail .FieldUnparsableWith {
+                        struct_name: struct_name.clone(),
+                        field_name: field_name.clone(),
+                        value: value.clone(),
+                    }
+                }
+                if with_fn.is_some() {
+                    fail .FieldDuplicateKey { struct_name: struct_name.clone(), field_name: field_name.clone(), key: "with" }
+                }
+                with_fn = .Some(value.clone())
+            } else if key == "nested" {
+                match arg.value {
+                    .Flag => {}
+                    .Str { .. } => fail .FieldFlagWithValue {
+                        struct_name: struct_name.clone(),
+                        field_name: field_name.clone(),
+                        key: "nested",
+                    },
+                }
+                if nested {
+                    fail .FieldDuplicateKey { struct_name: struct_name.clone(), field_name: field_name.clone(), key: "nested" }
+                }
+                nested = true
+            } else if key == "rest" {
+                match arg.value {
+                    .Flag => {}
+                    .Str { .. } => fail .FieldFlagWithValue {
+                        struct_name: struct_name.clone(),
+                        field_name: field_name.clone(),
+                        key: "rest",
+                    },
+                }
+                if rest {
+                    fail .FieldDuplicateKey { struct_name: struct_name.clone(), field_name: field_name.clone(), key: "rest" }
+                }
+                rest = true
+            } else if key == "root" || key == "id" {
+                fail .FieldRootKey { struct_name: struct_name.clone(), field_name: field_name.clone(), key: key }
+            } else {
+                fail .FieldUnknownKey { struct_name: struct_name.clone(), field_name: field_name.clone(), key: key }
+            }
+        }
+    }
+    if path.is_some() && rename.is_some() {
+        fail .FieldPathRename { struct_name: struct_name.clone(), field_name: field_name.clone() }
+    }
+    if nested && with_fn.is_some() {
+        fail .FieldNestedWith { struct_name: struct_name.clone(), field_name: field_name.clone() }
+    }
+    if rest {
+        if path.is_some() {
+            fail .FieldRestPath { struct_name: struct_name.clone(), field_name: field_name.clone() }
+        }
+        if rename.is_some() {
+            fail .FieldRestRename { struct_name: struct_name.clone(), field_name: field_name.clone() }
+        }
+        if with_fn.is_some() {
+            fail .FieldRestWith { struct_name: struct_name.clone(), field_name: field_name.clone() }
+        }
+        if nested {
+            fail .FieldRestNested { struct_name: struct_name.clone(), field_name: field_name.clone() }
+        }
+    }
+    (path, rename, with_fn, nested, rest)
+}
+
+/// Validates a `DtcgTokens` or `DtcgComponentTokens` struct and resolves field metadata.
+pub fn validate_token_struct(spec: StructSpec, is_component: bool) -> ValidatedTokenStruct fails { CodegenError } {
+    let derive_name = if is_component { "DtcgComponentTokens" } else { "DtcgTokens" }
+    match spec.kind {
+        .StructNamed => {}
+        .StructTuple => fail .TupleStruct { derive_name: derive_name, type_name: spec.name.clone() },
+        _ => fail .EnumInput { derive_name: derive_name, type_name: spec.name.clone() },
+    }
+    let (root, id_opt) = validate_struct_attrs(spec.name, is_component, spec.raw_tags.view_of())?
+    let component_id = match id_opt {
+        .Some(v) => v,
+        .None => unraw_ident(spec.name),
+    }
+    let fields: Vec<ValidatedField> = []
+    let where_bounds: Vec<str> = []
+    let saw_rest = false
+    for field in spec.fields {
+        let (path_opt, rename_opt, with_fn, is_nested, is_rest) = validate_field(spec.name, field)?
+        let unraw = unraw_ident(field.name)
+        let ty = field.ty.trim()
+        if is_rest {
+            if saw_rest {
+                fail .MultipleRestFields {
+                    derive_name: derive_name,
+                    struct_name: spec.name.clone(),
+                    field_name: field.name.clone(),
+                }
+            }
+            saw_rest = true
+            if mentions_type_param(ty, spec.type_params.view_of()) {
+                push_unique_bound(mut where_bounds, "$ty: std.Default")
+            }
+            fields.push(ValidatedField {
+                name: field.name.clone(),
+                unraw_name: unraw,
+                path: "",
+                ty: ty.clone(),
+                is_option: false,
+                value_ty: ty,
+                with_fn: .None,
+                is_nested: false,
+                is_rest: true,
+            })
+            continue
+        }
+        let field_path = match path_opt {
+            .Some(p) => p,
+            .None => match rename_opt {
+                .Some(r) => r,
+                .None => unraw.clone(),
+            },
+        }
+        if is_nested {
+            let is_bare_tp = for tp in spec.type_params {
+                if ty == tp {
+                    break true
+                }
+            } else {
+                false
+            }
+            if is_bare_tp {
+                push_unique_bound(mut where_bounds, "$ty: bdtcg.DtcgTokens")
+            } else {
+                for tp in spec.type_params {
+                    if mentions_type_param(ty, [tp.clone()]) {
+                        push_unique_bound(mut where_bounds, "$tp: bdtcg.FromDtcgValue")
+                    }
+                }
+            }
+            fields.push(ValidatedField {
+                name: field.name.clone(),
+                unraw_name: unraw,
+                path: field_path,
+                ty: ty.clone(),
+                is_option: false,
+                value_ty: ty,
+                with_fn: .None,
+                is_nested: true,
+                is_rest: false,
+            })
+            continue
+        }
+        let opt_inner = option_inner(ty)
+        let is_option = opt_inner.is_some()
+        let value_ty = match opt_inner {
+            .Some(inner) => inner,
+            .None => ty.clone(),
+        }
+        if with_fn.is_none() && mentions_type_param(value_ty, spec.type_params.view_of()) {
+            push_unique_bound(mut where_bounds, "$value_ty: bdtcg.FromDtcgValue")
+        }
+        fields.push(ValidatedField {
+            name: field.name.clone(),
+            unraw_name: unraw,
+            path: field_path,
+            ty: ty,
+            is_option: is_option,
+            value_ty: value_ty,
+            with_fn: move with_fn,
+            is_nested: false,
+            is_rest: false,
+        })
+    }
+    ValidatedTokenStruct {
+        name: spec.name.clone(),
+        qualified_name: spec.qualified_name.clone(),
+        namespace_name: spec.namespace_name.clone(),
+        file: spec.file.clone(),
+        is_component: is_component,
+        root: root,
+        component_id: component_id,
+        type_params: spec.type_params.clone(),
+        fields: move fields,
+        where_bounds: move where_bounds,
+        docs: join_docs(spec.docs.view_of()),
+    }
+}
+
+priv fn validate_module_specifier(module_name: str, tags: [Tag]) -> str fails { CodegenError } {
+    let specifier: Option<str> = .None
+    for tag in tags {
+        if tag.name != "expression_module" {
+            continue
+        }
+        for arg in tag.args {
+            let key = unraw_ident(arg.key)
+            if key == "specifier" {
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: module_name.clone(),
+                        message: "`specifier` requires a string value",
+                    }
+                }
+                if specifier.is_some() {
+                    fail .DuplicateModuleKey { module_name: module_name.clone(), key: "specifier" }
+                }
+                specifier = .Some(value.clone())
+            } else {
+                fail .ModuleUnknownKey { module_name: module_name.clone(), key: key }
+            }
+        }
+    }
+    match specifier {
+        .Some(s) => {
+            if s.is_empty() {
+                fail .MissingSpecifier { module_name: module_name.clone() }
+            }
+            s
+        }
+        .None => fail .MissingSpecifier { module_name: module_name.clone() },
+    }
+}
+
+priv fn validate_fn_tags(
+    module_name: str,
+    fn_name: str,
+    tags: [Tag],
+) -> (Option<str>, Option<str>) fails { CodegenError } {
+    let name_opt: Option<str> = .None
+    let ts_opt: Option<str> = .None
+    for tag in tags {
+        if tag.name != "expression" {
+            continue
+        }
+        for arg in tag.args {
+            let key = unraw_ident(arg.key)
+            if key == "name" {
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: "$module_name.$fn_name",
+                        message: "`name` requires a string value",
+                    }
+                }
+                if name_opt.is_some() {
+                    fail .DuplicateExpressionKey {
+                        module_name: module_name.clone(),
+                        fn_name: fn_name.clone(),
+                        key: "name",
+                    }
+                }
+                name_opt = .Some(value.clone())
+            } else if key == "ts" {
+                let .Str { value } = arg.value else {
+                    fail .InvalidTagSyntax {
+                        location: "$module_name.$fn_name",
+                        message: "`ts` requires a string value",
+                    }
+                }
+                if ts_opt.is_some() {
+                    fail .DuplicateExpressionKey {
+                        module_name: module_name.clone(),
+                        fn_name: fn_name.clone(),
+                        key: "ts",
+                    }
+                }
+                ts_opt = .Some(value.clone())
+            } else {
+                fail .ExpressionUnknownKey {
+                    module_name: module_name.clone(),
+                    fn_name: fn_name.clone(),
+                    key: key,
+                }
+            }
+        }
+    }
+    (name_opt, ts_opt)
+}
+
+/// Validates an `@expression_module` owner struct and all associated functions.
+pub fn validate_expr_module(owner: StructSpec, fns: [FnSpec]) -> ValidatedExprModule fails { CodegenError } {
+    let module_name = owner.name.clone()
+    let specifier = validate_module_specifier(module_name, owner.raw_tags.view_of())?
+    if !owner.type_params.is_empty() {
+        fail .GenericModule { module_name: module_name }
+    }
+    let exports: Vec<ValidatedExportFn> = []
+    for f in fns {
+        // Upstream checks `@expression(...)` keys even on private functions before skipping them.
+        let (name_opt, ts_opt) = validate_fn_tags(module_name, f.name, f.raw_tags.view_of())?
+        if !f.is_pub {
+            continue
+        }
+        if f.is_async {
+            fail .AsyncFn { module_name: module_name, fn_name: f.name.clone() }
+        }
+        if !f.type_params.is_empty() {
+            fail .GenericFn { module_name: module_name, fn_name: f.name.clone() }
+        }
+        let export_name = match name_opt {
+            .Some(n) => n,
+            .None => camel_case(unraw_ident(f.name)),
+        }
+        if !is_js_identifier(export_name) {
+            fail .InvalidExportName {
+                module_name: module_name,
+                fn_name: f.name.clone(),
+                export_name: export_name,
+            }
+        }
+        if is_js_reserved(export_name) {
+            fail .ReservedExportName {
+                module_name: module_name,
+                fn_name: f.name.clone(),
+                export_name: export_name,
+            }
+        }
+        let ts_params: Vec<str> = []
+        let clean_params: Vec<ParamSpec> = []
+        for idx in 0u64..f.params.len() {
+            let p = f.params[idx]
+            if p.is_receiver {
+                fail .ReceiverParam { module_name: module_name, fn_name: f.name.clone() }
+            }
+            let pname = if p.name.is_empty() { "argument$idx" } else { unraw_ident(p.name) }
+            let camel_param = camel_case(pname)
+            let p_ts = ts_type(p.ty)
+            ts_params.push("$camel_param: $p_ts")
+            clean_params.push(p.clone())
+        }
+        let res_opt = result_inner(f.return_ty)
+        let is_result = res_opt.is_some()
+        let result_ok_ty = match res_opt {
+            .Some(ok_ty) => ok_ty,
+            .None => f.return_ty.clone(),
+        }
+        let return_ts = ts_type(result_ok_ty)
+        let typescript = match ts_opt {
+            .Some(custom_ts) => custom_ts,
+            .None => {
+                let joined_params = std.text.join(ts_params, ", ")
+                "($joined_params) => $return_ts"
+            }
+        }
+        exports.push(ValidatedExportFn {
+            blood_name: f.name.clone(),
+            export_name: export_name,
+            params: move clean_params,
+            return_ty: f.return_ty.clone(),
+            is_result: is_result,
+            result_ok_ty: result_ok_ty,
+            typescript: typescript,
+            docs: join_docs(f.docs.view_of()),
+        })
+    }
+    ValidatedExprModule {
+        owner_name: owner.name.clone(),
+        qualified_name: owner.qualified_name.clone(),
+        namespace_name: owner.namespace_name.clone(),
+        file: owner.file.clone(),
+        specifier: specifier,
+        docs: join_docs(owner.docs.view_of()),
+        exports: move exports,
+    }
+}
+
+priv fn has_tag(tags: [Tag], name: str) -> bool {
+    for tag in tags {
+        if tag.name == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Validates all annotated token structs and expression modules in a scanned bundle.
+pub fn validate_bundle(structs: [StructSpec], fns: [FnSpec]) -> ValidatedBundle fails { CodegenError } {
+    let token_structs: Vec<ValidatedTokenStruct> = []
+    let expr_modules: Vec<ValidatedExprModule> = []
+    for s in structs {
+        let is_tokens = has_tag(s.raw_tags.view_of(), "dtcg_tokens")
+        let is_comp = has_tag(s.raw_tags.view_of(), "dtcg_component_tokens")
+        if is_tokens || is_comp {
+            token_structs.push(validate_token_struct(s, is_comp)?)
+        }
+        if has_tag(s.raw_tags.view_of(), "expression_module") {
+            let owned_fns: Vec<FnSpec> = []
+            for f in fns {
+                let same_ns = f.namespace_name == s.namespace_name || f.namespace_name.is_empty() || s.namespace_name.is_empty()
+                if f.owner_name == s.name && same_ns {
+                    owned_fns.push(f.clone())
+                }
+            }
+            expr_modules.push(validate_expr_module(s, owned_fns.view_of())?)
+        }
+    }
+    ValidatedBundle {
+        token_structs: move token_structs,
+        expr_modules: move expr_modules,
+    }
+}
