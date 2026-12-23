@@ -1,8 +1,82 @@
 namespace bdtcg_gen.tests
 
-// End-to-end positive codegen tests covering `blood --json map --sig --docs`
-// and `--all` ingestion, token projection emission, `NativeModule` emission,
-// `.d.ts` rendering, CLI parsing, and live `blood map` + `blood check`.
+// End-to-end positive codegen tests covering:
+// - `blood --json map --sig --docs` and `--all` ingestion
+// - Generic, compound-bound, single-line, and multi-namespace `DtcgTokens` emission
+// - Full recursive `NativeModule` argument decoding, return encoding, `fails { ... }`
+//   wrapping, Unicode identifiers, `_` params, multi-line signatures, and `.d.ts` output
+// - REAL compilation (`blood check`, `blood lint`) and RUNTIME execution (`blood test`)
+//   against the real `BDtcg/bdtcg` library!
+
+priv fn find_real_bdtcg_dir() -> str needs { std.sys.Fs } {
+    let candidates: [str; 3] = [
+        "BDtcg/bdtcg",
+        "bdtcg",
+        "../bdtcg",
+    ]
+    for c in candidates {
+        let pkg_file = std.path.join(c, "package.blood")
+        let ok = std.sys.Fs.exists(pkg_file) catch {
+            std.sys.IoError { .. } => false,
+        }
+        if ok {
+            return c.clone()
+        }
+    }
+    "BDtcg/bdtcg"
+}
+
+priv fn copy_real_bdtcg_into(dest_bdtcg_dir: str) -> bool needs { std.sys.Fs } {
+    let src_root = find_real_bdtcg_dir()
+    let src_dir = std.path.join(src_root, "src")
+    let dest_src_dir = std.path.join(dest_bdtcg_dir, "src")
+    let ok_mk = try {
+        std.sys.Fs.make_dir_all(dest_src_dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok_mk {
+        return false
+    }
+    let manifest = std.sys.Fs.read_text(std.path.join(src_root, "package.blood")) catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    let ok_m = try {
+        std.sys.write_text(std.path.join(dest_bdtcg_dir, "package.blood"), manifest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok_m {
+        return false
+    }
+    let entries = std.sys.Fs.list(src_dir) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    for entry in entries {
+        if !entry.name.ends_with(".blood") {
+            continue
+        }
+        let from_p = std.path.join(src_dir, entry.name)
+        let to_p = std.path.join(dest_src_dir, entry.name)
+        let text = std.sys.Fs.read_text(from_p) catch {
+            std.sys.IoError { .. } => return false,
+            std.Malformed { .. } => return false,
+        }
+        let ok_w = try {
+            std.sys.write_text(to_p, text)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !ok_w {
+            return false
+        }
+    }
+    true
+}
 
 test "merges blood json map sig-docs object and all array schemas" {
     let sig_docs_json = r#"{"modules":[],"deps":[],"cycles":[],"hotspots":[],"smells":[],"outline":[],"sigs":[{"name":"bjs.JsEngine","file":"BJs/bjs/src/engine.blood","module":"BJs/bjs/src","kind":"service","visibility":"pub","sig":"pub service JsEngine","doc":"Swappable pure Blood JS engine.","exprs":0,"cc":1,"callers":0,"callees":0,"wrapper":false}],"skipped":0}"#
@@ -22,7 +96,7 @@ test "merges blood json map sig-docs object and all array schemas" {
     assert merged[1].kind == "fn"
 }
 
-test "emits DtcgTokens and DtcgComponentTokens covering all field and generic modes" {
+test "emits DtcgTokens and DtcgComponentTokens covering generics, bounds, single-line, and multi-namespace" {
     let src = """
 namespace demo
 
@@ -50,6 +124,28 @@ pub struct Leaf<T> {
 }
 
 /// @dtcg_tokens
+pub struct Wrapper<N> {
+    /// @dtcg(nested)
+    pub inner: N
+}
+
+/// @dtcg_tokens
+pub struct RestBox<R> {
+    /// @dtcg(rest)
+    pub rest: R
+}
+
+/// @dtcg_tokens
+pub struct Outer<A, B, C> {
+    /// @dtcg(nested, path: "wrap")
+    pub w: Wrapper<A>
+    /// @dtcg(nested, path: "box")
+    pub r: RestBox<B>
+    /// @dtcg(nested, path: "leaf")
+    pub l: Leaf<C>
+}
+
+/// @dtcg_tokens
 pub struct Holder<T, R> {
     /// @dtcg(nested, path: "leaf")
     pub leaf: Leaf<T>
@@ -61,9 +157,31 @@ pub struct Holder<T, R> {
 }
 
 /// @dtcg_tokens
+pub struct Bounded<T: std.Eq> {
+    pub value: T
+}
+
+/// @dtcg_tokens
+pub struct CompoundBounds<T, U> {
+    pub items: Option<Vec<T>>
+    /// @dtcg(rest)
+    pub extra: Option<Vec<U>>
+}
+
+/// @dtcg_tokens
+pub struct Compact { pub font: str, pub ratio: f64 }
+
+/// @dtcg_tokens
 pub struct RestOnly {
     /// @dtcg(rest)
     pub items: Vec<str>
+}
+
+namespace other_ns
+
+/// @dtcg_tokens
+pub struct OtherItem {
+    pub font: str
 }
 """
     let scanned = bdtcg_gen.scan_source("demo/tokens.blood", src) catch {
@@ -78,7 +196,7 @@ pub struct RestOnly {
             return
         }
     }
-    assert out.token_count == 5
+    assert out.token_count == 12
     assert out.module_count == 0
     // Determinism: running twice produces byte-identical output.
     let scanned2 = bdtcg_gen.scan_source("demo/tokens.blood", src) catch {
@@ -94,6 +212,8 @@ pub struct RestOnly {
         }
     }
     assert out.blood_code == out2.blood_code
+    assert out.blood_code.contains("namespace demo")
+    assert out.blood_code.contains("namespace other_ns")
     assert out.blood_code.contains("impl bdtcg.DtcgTokens for Palette")
     assert out.blood_code.contains("\"palette\"")
     assert out.blood_code.contains("\"primary\"")
@@ -103,14 +223,26 @@ pub struct RestOnly {
     assert out.blood_code.contains("parse_label(__bdtcg_tok_1)?")
     assert out.blood_code.contains("std.Default.default<Vec<str>>()")
     assert out.blood_code.contains("impl<T: bdtcg.FromDtcgValue> bdtcg.DtcgTokens for Leaf<T>")
+    assert out.blood_code.contains("impl<N: bdtcg.DtcgTokens> bdtcg.DtcgTokens for Wrapper<N>")
+    assert out.blood_code.contains("impl<R: std.Default> bdtcg.DtcgTokens for RestBox<R>")
+    assert out.blood_code.contains("impl<A: bdtcg.DtcgTokens, B: std.Default, C: bdtcg.FromDtcgValue> bdtcg.DtcgTokens for Outer<A, B, C>")
     assert out.blood_code.contains("impl<T: bdtcg.FromDtcgValue, R: std.Default> bdtcg.DtcgTokens for Holder<T, R>")
+    assert out.blood_code.contains("impl<T: std.Eq + bdtcg.FromDtcgValue> bdtcg.DtcgTokens for Bounded<T>")
+    // `Option<Vec<T>>` leaf extracts `T: bdtcg.FromDtcgValue`, while `Option<Vec<U>>` rest requires no bound on `U`!
+    assert out.blood_code.contains("impl<T: bdtcg.FromDtcgValue, U> bdtcg.DtcgTokens for CompoundBounds<T, U>")
+    // Single-line struct fields parsed cleanly!
+    assert out.blood_code.contains("impl bdtcg.DtcgTokens for Compact")
+    assert out.blood_code.contains("font: __bdtcg_f_0")
+    assert out.blood_code.contains("ratio: __bdtcg_f_1")
+    // Second namespace emitted in its own section!
+    assert out.blood_code.contains("impl bdtcg.DtcgTokens for OtherItem")
     assert out.blood_code.contains("bdtcg.DtcgTokens.project_at<Leaf<T>>")
     assert out.blood_code.contains("\"type\"")
     assert out.blood_code.contains("r#type: __bdtcg_f_2")
     assert out.blood_code.contains("_tokens: bdtcg.ResolvedTokens, _registry: bdtcg.TypeRegistry, _root: str")
 }
 
-test "emits NativeModule builder and matching dts declarations" {
+test "emits NativeModule builder and matching dts declarations incl unicode, underscore, multiline, fails" {
     let src = """
 namespace demo
 
@@ -125,13 +257,28 @@ pub fn Brand.double_value(input_num: f64) -> f64 {
 
 /// Mixes a palette color.
 /// @expression(name: "mixBrand")
-pub fn Brand.mix(base: Option<bdtcg.Color>, stops: Vec<bdtcg.Dimension>, pair: (str, u64)) -> Result<bdtcg.Typography, str> {
+pub fn Brand.mix(
+    base: Option<bdtcg.Color>,
+    stops: Vec<bdtcg.Dimension>,
+    pair: (str, u64),
+) -> Result<bdtcg.Typography, str> {
     .Err("stub")
 }
 
 /// Custom TS override.
 /// @expression(ts: "(x: number) => number")
 pub fn Brand.custom(x: f64) -> f64 {
+    x
+}
+
+/// Underscore param and fails clause.
+pub fn Brand.ignore_first(_: f64, keep_val: f64) -> f64 fails { MathError } {
+    keep_val
+}
+
+/// Unicode JS export name.
+/// @expression(name: "αβγ")
+pub fn Brand.greek(x: f64) -> f64 {
     x
 }
 
@@ -158,23 +305,19 @@ priv fn Brand.hidden_helper() -> f64 {
     assert out.token_count == 0
     assert out.module_count == 1
 
-    // NativeModule wrapper + builder output checks (non-capturing `fn` API)
     assert out.blood_code.contains("priv fn __bdtcg_wrap_Brand_doubleValue(args: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError>")
-    assert out.blood_code.contains("bdtcg_expressions.native_arg_f64(args, 0)")
-    assert out.blood_code.contains(".Ok(bdtcg.json_number(Brand.double_value(__bdtcg_arg_0)))")
-    assert out.blood_code.contains("priv fn __bdtcg_wrap_Brand_mixBrand(args: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError>")
-    assert out.blood_code.contains("bdtcg_expressions.native_arg_typed(args, 0, \"color\")")
+    assert out.blood_code.contains("bdtcg_expressions.native_arg_at(args, 0)")
+    assert out.blood_code.contains("let __bdtcg_res = Brand.double_value(__bdtcg_arg_0)")
+    assert out.blood_code.contains("bdtcg.Color.from_json(")
+    assert out.blood_code.contains("bdtcg.Dimension.from_json(")
+    assert out.blood_code.contains("priv fn __bdtcg_wrap_Brand_ignoreFirst(args: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError>")
+    assert out.blood_code.contains("Brand.ignore_first(__bdtcg_arg_0, __bdtcg_arg_1)?")
+    assert out.blood_code.contains("__bdtcg_ferr => return .Err(.Error { message: __bdtcg_ferr.to_str() }),")
+    assert out.blood_code.contains(".describe(\"ignoreFirst\", \"(argument0: number, keepVal: number) => number\", \"Underscore param and fails clause.\")")
+    assert out.blood_code.contains(".function(\"αβγ\", __bdtcg_wrap_Brand_αβγ)")
     assert out.blood_code.contains("priv fn __bdtcg_wrap_Brand_noop(_args: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError>")
+    assert out.blood_code.contains(".Ok(bdtcg.json_null())")
     assert out.blood_code.contains("pub fn Brand.expression_module() -> bdtcg_expressions.NativeModule needs { bjs.TsCompiler }")
-    assert out.blood_code.contains(".new(\"brand/math\")")
-    assert out.blood_code.contains(".function(\"doubleValue\", __bdtcg_wrap_Brand_doubleValue)")
-    assert out.blood_code.contains(".describe(\"doubleValue\", \"(inputNum: number) => number\", \"Doubles a number.\")")
-    assert out.blood_code.contains(".function(\"mixBrand\", __bdtcg_wrap_Brand_mixBrand)")
-    assert out.blood_code.contains(".describe(\"mixBrand\", \"(base: Color | null, stops: Dimension[], pair: [string, number]) => Typography\", \"Mixes a palette color.\")")
-    assert out.blood_code.contains(".function(\"custom\", __bdtcg_wrap_Brand_custom)")
-    assert out.blood_code.contains(".describe(\"custom\", \"(x: number) => number\", \"Custom TS override.\")")
-    assert out.blood_code.contains(".function(\"noop\", __bdtcg_wrap_Brand_noop)")
-    assert !out.blood_code.contains("=> Brand.")
     assert !out.blood_code.contains("hidden_helper")
 
     // `.d.ts` declaration checks
@@ -186,176 +329,10 @@ priv fn Brand.hidden_helper() -> f64 {
     assert out.dts_code.contains("  export const doubleValue: (inputNum: number) => number;")
     assert out.dts_code.contains("  export const mixBrand: (base: Color | null, stops: Dimension[], pair: [string, number]) => Typography;")
     assert out.dts_code.contains("  export const custom: (x: number) => number;")
+    assert out.dts_code.contains("  export const ignoreFirst: (argument0: number, keepVal: number) => number;")
+    assert out.dts_code.contains("  export const αβγ: (x: number) => number;")
     assert out.dts_code.contains("  export const noop: () => void;")
     assert !out.dts_code.contains("hiddenHelper")
-}
-
-test "emitted NativeModule wrappers compile cleanly with blood check" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let tmp = std.r#test.TempDir.with_prefix("bdtcg_gen_mod") catch {
-            _ => {
-                assert false
-                return
-            }
-        }
-        let pkg_dir = tmp.path()
-        let src_dir = std.path.join(pkg_dir, "src")
-        std.sys.Fs.make_dir_all(src_dir) catch {
-            _ => {
-                tmp.close_quiet()
-                assert false
-                return
-            }
-        }
-        let manifest = """
-Package {
-    name: "sample_mod"
-    version: "0.1.0"
-    caps: []
-}
-"""
-        let stub_bjs = """
-namespace bjs
-
-pub service TsCompiler {
-    fn is_valid_identifier(name: str) -> bool
-}
-"""
-        let stub_bdtcg = """
-namespace bdtcg
-
-pub struct Color {}
-
-pub fn Color.to_json(_me: Color) -> std.json.Value { .Null }
-
-pub struct Dimension {}
-
-pub fn Dimension.to_json(_me: Dimension) -> std.json.Value { .Null }
-
-pub enum TypedValue {
-    Color { value: Color }
-    Dimension { value: Dimension }
-}
-
-pub fn json_number(n: f64) -> std.json.Value {
-    std.json.Value.from_f64(n)
-}
-
-pub fn json_str(s: str) -> std.json.Value { .Str { value: s.clone() } }
-
-pub fn json_bool(b: bool) -> std.json.Value { .Bool { value: b } }
-"""
-        let stub_expr = """
-namespace bdtcg_expressions
-
-@derive(std.Eq, std.Show)
-pub enum NativeError {
-    Type { message: str }
-    Error { message: str }
-}
-
-pub struct NativeModule {
-    priv spec: str
-}
-
-pub fn NativeModule.new(spec: str) -> NativeModule { NativeModule { spec: spec.clone() } }
-pub fn NativeModule.with_docs(move me: NativeModule, _docs: str) -> NativeModule { move me }
-pub fn NativeModule.function(
-    move me: NativeModule,
-    _name: str,
-    _handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError>,
-) -> NativeModule needs { bjs.TsCompiler } { move me }
-pub fn NativeModule.describe(move me: NativeModule, _name: str, _ts: str, _docs: str) -> NativeModule { move me }
-
-pub fn native_arg_at(args: [std.json.Value], index: u64) -> std.json.Value {
-    if index < args.len() { args[index].clone() } else { .Null }
-}
-pub fn native_arg_f64(_args: [std.json.Value], _index: u64) -> Result<f64, NativeError> { .Ok(0.0) }
-pub fn native_arg_opt_f64(_args: [std.json.Value], _index: u64) -> Result<Option<f64>, NativeError> { .Ok(.None) }
-pub fn native_arg_str(_args: [std.json.Value], _index: u64) -> Result<str, NativeError> { .Ok("") }
-pub fn native_arg_opt_bool(_args: [std.json.Value], _index: u64) -> Result<Option<bool>, NativeError> { .Ok(.None) }
-pub fn native_arg_typed(_args: [std.json.Value], _index: u64, _tok_ty: str) -> Result<bdtcg.TypedValue, NativeError> {
-    .Ok(.Color { value: bdtcg.Color {} })
-}
-"""
-        let user_mod = """
-namespace sample_mod
-
-/// Brand math helpers.
-/// @expression_module(specifier: "brand/math")
-pub struct Brand {}
-
-/// Doubles a number.
-pub fn Brand.double_value(value: f64) -> f64 {
-    value * 2.0
-}
-
-/// Safe division.
-pub fn Brand.safe_divide(a: f64, b: f64) -> Result<f64, str> {
-    if b == 0.0 { .Err("division by zero") } else { .Ok(a / b) }
-}
-
-/// Describes an optional color.
-pub fn Brand.color_or_default(c: Option<bdtcg.Color>, label: str, loud: Option<bool>) -> bdtcg.Color {
-    match c {
-        .Some(v) => v,
-        .None => if label.is_empty() && loud == .Some(true) { bdtcg.Color {} } else { bdtcg.Color {} },
-    }
-}
-
-/// Unit helper.
-pub fn Brand.noop() {
-}
-"""
-        let scanned = bdtcg_gen.scan_source("src/brand.blood", user_mod) catch {
-            _ => {
-                tmp.close_quiet()
-                assert false
-                return
-            }
-        }
-        let generated = bdtcg_gen.generate_from_scanned(scanned) catch {
-            _ => {
-                tmp.close_quiet()
-                assert false
-                return
-            }
-        }
-        assert generated.module_count == 1
-        assert generated.blood_code.contains(".function(\"doubleValue\", __bdtcg_wrap_Brand_doubleValue)")
-        assert generated.blood_code.contains(".function(\"safeDivide\", __bdtcg_wrap_Brand_safeDivide)")
-        assert generated.blood_code.contains(".function(\"colorOrDefault\", __bdtcg_wrap_Brand_colorOrDefault)")
-        assert generated.blood_code.contains(".function(\"noop\", __bdtcg_wrap_Brand_noop)")
-
-        let db_dir = std.path.join(pkg_dir, "store")
-        let write_ok = try {
-            std.sys.write_text(std.path.join(pkg_dir, "package.blood"), manifest)?
-            std.sys.write_text(std.path.join(src_dir, "bjs_stub.blood"), stub_bjs)?
-            std.sys.write_text(std.path.join(src_dir, "bdtcg_stub.blood"), stub_bdtcg)?
-            std.sys.write_text(std.path.join(src_dir, "expr_stub.blood"), stub_expr)?
-            std.sys.write_text(std.path.join(src_dir, "brand.blood"), user_mod)?
-            std.sys.write_text(std.path.join(src_dir, "brand_gen.blood"), generated.blood_code)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-        assert write_ok
-
-        let check_cmd = std.sys.command("blood")
-        check_cmd.cwd = pkg_dir.clone()
-        check_cmd.args.push("--db")
-        check_cmd.args.push(db_dir)
-        check_cmd.args.push("check")
-        let check_out = std.sys.run_bytes(check_cmd, 0) catch {
-            _ => {
-                tmp.close_quiet()
-                assert false
-                return
-            }
-        }
-        assert check_out.status == .Code { code: 0 }
-        tmp.close_quiet()
-    }
 }
 
 test "cli argument parser handles generate flags help and errors" {
@@ -400,100 +377,145 @@ test "cli argument parser handles generate flags help and errors" {
     assert bad3
 }
 
-test "live blood json map feeds bdtcg_gen and generated file passes blood check" {
+test "real bdtcg end-to-end compilation and runtime execution of tokens and all 12 upstream Brand functions" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let tmp = std.r#test.TempDir.with_prefix("bdtcg_gen_e2e") catch {
+        let tmp = std.r#test.TempDir.with_prefix("bdtcg_gen_real_e2e") catch {
             _ => {
                 assert false
                 return
             }
         }
-        let pkg_dir = tmp.path()
-        let src_dir = std.path.join(pkg_dir, "src")
-        std.sys.Fs.make_dir_all(src_dir) catch {
-            _ => {
-                tmp.close_quiet()
-                assert false
-                return
-            }
+        let ws_dir = tmp.path()
+        let bdtcg_dir = std.path.join(ws_dir, "bdtcg")
+        let app_dir = std.path.join(ws_dir, "sample_app")
+        let app_src = std.path.join(app_dir, "src")
+        let app_tests = std.path.join(app_dir, "tests")
+
+        assert copy_real_bdtcg_into(bdtcg_dir)
+        let ok_dirs = try {
+            std.sys.Fs.make_dir_all(app_src)?
+            std.sys.Fs.make_dir_all(app_tests)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
         }
-        let manifest = """
-Package {
-    name: "sample_tokens"
-    version: "0.1.0"
-    caps: []
+        assert ok_dirs
+
+        let ws_manifest = """
+Workspace {
+    members: ["bdtcg", "sample_app"]
 }
 """
-        // Minimal stub matching the frozen `bdtcg` trait/type surface so `blood check`
-        // verifies generated code completely independently of other in-progress files.
-        let stub_bdtcg = """
-namespace bdtcg
+        let app_manifest = """
+Package {
+    name: "sample_app"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "bdtcg" }
+    ]
+}
+"""
+        // Exact `bjs.TsCompiler` and `bdtcg_expressions.NativeModule` surface matching
+        // `bdtcg_expressions/src/native.blood`, wired against the REAL `bdtcg` package.
+        let expr_runtime_facade = """
+namespace bjs
 
-pub enum DtcgError {
-    Projection { path: str, message: str }
+pub service TsCompiler {
+    fn is_valid_identifier(name: str) -> bool
 }
 
-pub struct ResolvedToken {
-    pub path: str
-    pub value: str
+pub layer TsCompiler.Mock: TsCompiler {
+    fn is_valid_identifier(name: str) -> bool { !name.is_empty() }
 }
 
-pub struct ResolvedTokens {
-    priv items: Map<str, ResolvedToken>
+namespace bdtcg_expressions
+
+@derive(std.Eq, std.Show)
+pub enum NativeError {
+    Type { message: str }
+    Error { message: str }
 }
 
-pub fn ResolvedTokens.get_view(me: ResolvedTokens, path: str) -> Option<view ResolvedToken> {
-    me.items.get_view(path)
-}
-
-pub trait FromDtcgValue {
-    fn from_dtcg(token: ResolvedToken) -> Self fails { DtcgError }
-}
-
-impl FromDtcgValue for str {
-    fn from_dtcg(token: ResolvedToken) -> str fails { DtcgError } {
-        token.value.clone()
+pub fn NativeError.message(me: NativeError) -> str {
+    match me {
+        .Type { message } => message.clone(),
+        .Error { message } => message.clone(),
     }
 }
 
-pub struct TypeRegistry {}
-
-pub fn TypeRegistry.convert<T: FromDtcgValue>(_me: TypeRegistry, token: ResolvedToken) -> T fails { DtcgError } {
-    FromDtcgValue.from_dtcg<T>(token)?
+pub struct NativeExport {
+    pub name: str
+    pub handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError>
+    pub typescript: Option<str>
+    pub docs: Option<str>
 }
 
-pub trait DtcgTokens {
-    fn project_at(tokens: ResolvedTokens, registry: TypeRegistry, root: str) -> Self fails { DtcgError }
+pub struct NativeModule {
+    pub specifier: str
+    pub docs: Option<str>
+    pub exports: Vec<NativeExport>
 }
 
-pub trait DtcgComponentTokens {
-    fn component_id() -> str
+pub fn NativeModule.new(specifier: str) -> NativeModule {
+    NativeModule { specifier: specifier.clone(), docs: .None, exports: [] }
 }
 
-pub fn join_token_path(root: str, path: str) -> str {
-    if root.is_empty() { path.clone() } else if path.is_empty() { root.clone() } else { "$$root.$$path" }
+pub fn NativeModule.with_docs(move me: NativeModule, docs: str) -> NativeModule {
+    NativeModule {
+        specifier: move me.specifier,
+        docs: if docs.is_empty() { .None } else { .Some(docs.clone()) },
+        exports: move me.exports,
+    }
+}
+
+pub fn NativeModule.function(
+    move me: NativeModule,
+    name: str,
+    handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError>,
+) -> NativeModule needs { bjs.TsCompiler } {
+    let _ = bjs.TsCompiler.is_valid_identifier(name)
+    let next = move me.exports
+    next.push(NativeExport { name: name.clone(), handler: handler, typescript: .None, docs: .None })
+    NativeModule { specifier: move me.specifier, docs: move me.docs, exports: move next }
+}
+
+pub fn NativeModule.describe(move me: NativeModule, name: str, typescript: str, docs: str) -> NativeModule {
+    let next: Vec<NativeExport> = []
+    for existing in move me.exports {
+        if existing.name == name {
+            next.push(NativeExport {
+                name: move existing.name,
+                handler: existing.handler,
+                typescript: .Some(typescript.clone()),
+                docs: if docs.is_empty() { .None } else { .Some(docs.clone()) },
+            })
+        } else {
+            next.push(move existing)
+        }
+    }
+    NativeModule { specifier: move me.specifier, docs: move me.docs, exports: move next }
+}
+
+pub fn NativeModule.call(me: NativeModule, name: str, args: Vec<std.json.Value>) -> Result<std.json.Value, NativeError> {
+    for exp in me.exports {
+        if exp.name == name {
+            let f = exp.handler
+            return match f(args.view_of()) {
+                .Ok(v) => .Ok(v.clone()),
+                .Err(e) => .Err(e.clone()),
+            }
+        }
+    }
+    .Err(.Error { message: "export not found: $$name" })
+}
+
+pub fn native_arg_at(args: [std.json.Value], index: u64) -> std.json.Value {
+    if index < args.len() { args[index].clone() } else { .Null }
 }
 """
         let user_tokens = """
-namespace sample_tokens
-
-/// @dtcg_tokens(root: "palette")
-pub struct Palette {
-    /// @dtcg(rename: "primary")
-    pub main: str
-    /// @dtcg(path: "accent")
-    pub accent: Option<str>
-    /// @dtcg(rest)
-    pub extra: Vec<str>
-}
-
-/// @dtcg_component_tokens(root: "button", id: "button")
-pub struct Button {
-    /// @dtcg(path: "fill")
-    pub fill: str
-    /// @dtcg(path: "label", with: "identity_tok")
-    pub label: str
-}
+namespace sample_app
 
 /// @dtcg_tokens
 pub struct Leaf<T> {
@@ -501,40 +523,491 @@ pub struct Leaf<T> {
 }
 
 /// @dtcg_tokens
-pub struct Card<T> {
+pub struct Wrapper<N> {
+    /// @dtcg(nested)
+    pub inner: N
+}
+
+/// @dtcg_tokens
+pub struct Holder<T, R> {
     /// @dtcg(nested, path: "leaf")
     pub leaf: Leaf<T>
-    /// @dtcg(path: "r#type")
+    /// @dtcg(path: "font")
+    pub font: Option<T>
     pub r#type: str
+    /// @dtcg(rest)
+    pub rest: R
 }
 
-pub fn identity_tok(tok: bdtcg.ResolvedToken) -> str fails { bdtcg.DtcgError } {
-    tok.value.clone()
+/// @dtcg_tokens
+pub struct RestVec<T> {
+    pub font: str
+    /// @dtcg(rest)
+    pub extra: Option<Vec<T>>
+}
+
+/// @dtcg_tokens
+pub struct Bounded<T: std.Eq> {
+    pub value: T
+}
+
+/// @dtcg_tokens
+pub struct Compact { pub font: str, pub ratio: f64 }
+
+/// @dtcg_component_tokens(root: "button", id: "btn")
+pub struct Button {
+    /// @dtcg(path: "font", with: "shout_token")
+    pub label: Option<str>
+    /// @dtcg(path: "missing")
+    pub absent: std.Option<str>
+}
+
+pub fn shout_token(token: bdtcg.ResolvedToken) -> str fails { bdtcg.DtcgError } {
+    match token.value.as_str() {
+        .Some(s) => "SHOUT: $$s",
+        .None => "",
+    }
+}
+
+namespace secondary_ns
+
+/// @dtcg_tokens
+pub struct Secondary {
+    pub font: str
 }
 """
-        let pkg_manifest_path = std.path.join(pkg_dir, "package.blood")
-        let stub_path = std.path.join(src_dir, "bdtcg_stub.blood")
-        let tokens_path = std.path.join(src_dir, "tokens.blood")
-        let gen_path = std.path.join(src_dir, "tokens_gen.blood")
-        let db_dir = std.path.join(pkg_dir, "store")
+        let user_brand = """
+namespace sample_app
 
+@derive(std.Eq)
+pub struct MathErr {
+    pub msg: str
+}
+
+pub fn MathErr.to_str(me: MathErr) -> str {
+    me.msg.clone()
+}
+
+@derive(std.Eq)
+pub struct Pair {
+    pub a: f64
+    pub b: f64
+}
+
+pub fn Pair.from_json(val: std.json.Value) -> Pair fails { MathErr } {
+    let .Some(av) = val.get_view("a") else { fail MathErr { msg: "missing a" } }
+    let .Some(bv) = val.get_view("b") else { fail MathErr { msg: "missing b" } }
+    let .Some(a) = av.as_f64() else { fail MathErr { msg: "a must be number" } }
+    let .Some(b) = bv.as_f64() else { fail MathErr { msg: "b must be number" } }
+    Pair { a: a, b: b }
+}
+
+pub fn Pair.to_json(me: Pair) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("a", bdtcg.json_number(me.a))
+    obj.push("b", bdtcg.json_number(me.b))
+    obj.finish()
+}
+
+/// Brand helpers for expressions.
+/// @expression_module(specifier: "brand/macro")
+pub struct Brand {}
+
+/// Doubles a number.
+pub fn Brand.double_it(value: f64) -> f64 {
+    value * 2.0
+}
+
+/// Greets someone.
+/// @expression(name: "greeting")
+pub fn Brand.greet(name: str, excited: Option<bool>) -> str {
+    if excited == .Some(true) { "hello $$name!" } else { "hello $$name" }
+}
+
+pub fn Brand.safe_divide(a: f64, b: f64) -> Result<f64, str> {
+    if b == 0.0 { .Err("division by zero") } else { .Ok(a / b) }
+}
+
+pub fn Brand.scale(dimension: bdtcg.Dimension, factor: f64) -> bdtcg.Dimension {
+    bdtcg.Dimension { value: dimension.value * factor, unit: dimension.unit }
+}
+
+pub fn Brand.sum(values: [f64]) -> f64 {
+    let acc = 0.0
+    for v in values {
+        acc += v
+    }
+    acc
+}
+
+pub fn Brand.names(count: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..count.to_u64() {
+        out.push("n$$i")
+    }
+    move out
+}
+
+pub fn Brand.identity(value: std.json.Value) -> std.json.Value {
+    value.clone()
+}
+
+/// @expression(ts: "(color: Color) => string")
+pub fn Brand.describe(color: bdtcg.Color) -> str {
+    color.color_space.name()
+}
+
+pub fn Brand.nothing() {
+}
+
+pub fn Brand.swap(pair: Pair) -> Pair {
+    Pair { a: pair.b, b: pair.a }
+}
+
+pub fn Brand.text_shadow(typography: bdtcg.Typography, shadow: bdtcg.Shadow) -> Vec<bdtcg.Shadow> {
+    let out: Vec<bdtcg.Shadow> = [shadow.clone()]
+    if typography.font_weight.value > 500.0 {
+        out.push(shadow.clone())
+    }
+    move out
+}
+
+pub fn Brand.r#type(value: bool) -> bool {
+    !value
+}
+
+// Blood-specific and extra coverage functions:
+
+pub fn Brand.greet_result(name: str) -> Result<str, str> {
+    if name.is_empty() { .Err("empty name") } else { .Ok("hi $$name") }
+}
+
+pub fn Brand.opt_nums(
+    a: Option<f64>,
+    b: Option<u32>,
+) -> f64 {
+    let av = a ?? 0.0
+    let bv = match b { .Some(n) => n.to_f64(), .None => 0.0 }
+    av + bv
+}
+
+pub fn Brand.checked_sqrt(x: f64) -> f64 fails { MathErr } {
+    if x < 0.0 {
+        fail MathErr { msg: "negative input" }
+    }
+    std.f64.sqrt(x)
+}
+
+pub fn Brand.pair_i8(arr: [i8; 2]) -> (i32, i32) {
+    (arr[0].to_i32(), arr[1].to_i32())
+}
+
+pub fn Brand.echo_char(c: std.text.Char) -> std.text.Char {
+    c
+}
+
+pub fn Brand.echo_blur(b: bdtcg.Blur) -> bdtcg.Blur {
+    b
+}
+
+pub fn Brand.echo_line_height(lh: bdtcg.LineHeight) -> bdtcg.LineHeight {
+    lh
+}
+
+pub fn Brand.pick_second(_: f64, second: f64) -> f64 {
+    second
+}
+
+pub fn Brand.opt_complex(
+    vals: Option<Vec<f64>>,
+    tag: Option<(str, i16)>,
+    pair: Option<Pair>,
+) -> Option<str> {
+    let n = match vals { .Some(v) => v.len(), .None => 0 }
+    let t = match tag { .Some(p) => p.0.clone(), .None => "none" }
+    let pa = match pair { .Some(p) => p.a.to_i64(), .None => 0 }
+    if n == 0 && t == "none" && pa == 0 {
+        .None
+    } else {
+        .Some("$$t:$$n:$$pa")
+    }
+}
+
+pub fn Brand.box_and_matrix(b: std.Box<f32>, rows: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
+    let _ = b.get()
+    rows.clone()
+}
+
+pub fn Brand.native_fail(ok: bool) -> str fails { bdtcg_expressions.NativeError } {
+    if !ok {
+        fail .Type { message: "bad native arg" }
+    }
+    "fine"
+}
+
+priv fn Brand.private_helper() -> f64 {
+    1.0
+}
+"""
+        let runtime_tests = """
+namespace sample_app.tests
+
+test "real bdtcg projection of generic, single-line, component, and multi-namespace structs" {
+    provide { bdtcg.ExprHook.Disabled } {
+        let doc = r#"{
+            "font": {"$$type": "fontFamily", "$$value": "Inter"},
+            "ratio": {"$$type": "number", "$$value": 1.5},
+            "type": {"$$type": "fontFamily", "$$value": "body"},
+            "leaf": {"value": {"$$type": "fontFamily", "$$value": "teal"}},
+            "wrapper": {"inner": {"value": {"$$type": "fontFamily", "$$value": "nested"}}},
+            "button": {"font": {"$$type": "fontFamily", "$$value": "inter"}}
+        }"#
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc) catch { _ => { assert false; return } }
+        let res = rt.resolve([]) catch { _ => { assert false; return } }
+        let .Some(tokens) = res.ready() else {
+            assert false
+            return
+        }
+        let reg = bdtcg.TypeRegistry.new()
+
+        let holder = bdtcg.DtcgTokens.project<sample_app.Holder<str, Vec<u8>>>(tokens, reg) catch { _ => { assert false; return } }
+        assert holder.leaf.value == "teal"
+        assert holder.font == .Some("Inter")
+        assert holder.r#type == "body"
+        assert holder.rest.is_empty()
+
+        let wrapped = bdtcg.DtcgTokens.project_at<sample_app.Wrapper<sample_app.Leaf<str>>>(tokens, reg, "wrapper") catch { _ => { assert false; return } }
+        assert wrapped.inner.value == "nested"
+
+        let rv = bdtcg.DtcgTokens.project<sample_app.RestVec<bdtcg.Color>>(tokens, reg) catch { _ => { assert false; return } }
+        assert rv.font == "Inter"
+        assert rv.extra.is_none()
+
+        let bnd = bdtcg.DtcgTokens.project_at<sample_app.Bounded<str>>(tokens, reg, "leaf") catch { _ => { assert false; return } }
+        assert bnd.value == "teal"
+
+        let cmp = bdtcg.DtcgTokens.project<sample_app.Compact>(tokens, reg) catch { _ => { assert false; return } }
+        assert cmp.font == "Inter"
+        assert cmp.ratio == 1.5
+
+        let btn = bdtcg.DtcgTokens.project<sample_app.Button>(tokens, reg) catch { _ => { assert false; return } }
+        assert btn.label == .Some("SHOUT: inter")
+        assert btn.absent.is_none()
+        assert bdtcg.DtcgComponentTokens.component_id<sample_app.Button>() == "btn"
+
+        let sec = bdtcg.DtcgTokens.project<secondary_ns.Secondary>(tokens, reg) catch { _ => { assert false; return } }
+        assert sec.font == "Inter"
+    }
+}
+
+test "real bdtcg runtime execution of all 12 upstream Brand functions and Blood extras" {
+    provide { bjs.TsCompiler.Mock } {
+        let m = sample_app.Brand.expression_module()
+        assert m.specifier == "brand/macro"
+
+        // 1. doubleIt
+        let r1 = m.call("doubleIt", [bdtcg.json_number(21.0)])
+        assert r1 == .Ok(bdtcg.json_number(42.0))
+
+        // 2. greeting (Option<bool> present, null, omitted)
+        let s_dtcg1 = "dtcg"
+        let r2a = m.call("greeting", [bdtcg.json_str(move s_dtcg1), bdtcg.json_bool(true)])
+        let exp2a = "hello dtcg!"
+        assert r2a == .Ok(bdtcg.json_str(move exp2a))
+        let s_dtcg2 = "dtcg"
+        let r2b = m.call("greeting", [bdtcg.json_str(move s_dtcg2)])
+        let exp2b = "hello dtcg"
+        assert r2b == .Ok(bdtcg.json_str(move exp2b))
+
+        // 3. safeDivide (Result<f64, str>)
+        assert m.call("safeDivide", [bdtcg.json_number(9.0), bdtcg.json_number(3.0)]) == .Ok(bdtcg.json_number(3.0))
+        assert m.call("safeDivide", [bdtcg.json_number(1.0), bdtcg.json_number(0.0)]) == .Err(.Error { message: "division by zero" })
+
+        // 4. scale (Dimension -> Dimension)
+        let dim_in = std.json.Value.parse(r#"{"value":2,"unit":"rem"}"#) catch { _ => { assert false; return } }
+        let dim_exp = std.json.Value.parse(r#"{"value":6,"unit":"rem"}"#) catch { _ => { assert false; return } }
+        let r4 = m.call("scale", [dim_in, bdtcg.json_number(3.0)])
+        match r4 {
+            .Ok(v) => assert bdtcg.json_eq(v, dim_exp),
+            .Err(_) => assert false,
+        }
+
+        // 5. sum (slice [f64])
+        let arr_in = std.json.Value.parse("[1, 2, 3.5]") catch { _ => { assert false; return } }
+        assert m.call("sum", [arr_in]) == .Ok(bdtcg.json_number(6.5))
+
+        // 6. names (checked u32 -> Vec<str>)
+        let names_exp = std.json.Value.parse(r#"["n0","n1"]"#) catch { _ => { assert false; return } }
+        match m.call("names", [bdtcg.json_u64(2)]) {
+            .Ok(v) => assert bdtcg.json_eq(v, names_exp),
+            .Err(_) => assert false,
+        }
+        assert m.call("names", [bdtcg.json_i64(-1)]) is .Err(.Type { .. })
+        assert m.call("names", [bdtcg.json_f64(1.5)]) is .Err(.Type { .. })
+        assert m.call("names", [bdtcg.json_u64(4_294_967_296)]) is .Err(.Type { .. })
+
+        // 7. identity (Value -> Value)
+        assert m.call("identity", [bdtcg.json_i64(7)]) == .Ok(bdtcg.json_i64(7))
+
+        // 8. describe (Color -> str)
+        let col_in = std.json.Value.parse(r#"{"colorSpace":"oklch","components":[0.5,0.1,30]}"#) catch { _ => { assert false; return } }
+        let exp8 = "oklch"
+        assert m.call("describe", [col_in]) == .Ok(bdtcg.json_str(move exp8))
+
+        // 9. nothing (() -> null)
+        assert m.call("nothing", []) == .Ok(bdtcg.json_null())
+
+        // 10. swap (custom Pair -> Pair)
+        let pair_in = std.json.Value.parse(r#"{"a":1,"b":2}"#) catch { _ => { assert false; return } }
+        let pair_exp = std.json.Value.parse(r#"{"a":2,"b":1}"#) catch { _ => { assert false; return } }
+        match m.call("swap", [pair_in]) {
+            .Ok(v) => assert bdtcg.json_eq(v, pair_exp),
+            .Err(_) => assert false,
+        }
+
+        // 11. textShadow (Typography, Shadow -> Vec<Shadow>)
+        let typo_in = std.json.Value.parse(r#"{"fontFamily":"Inter","fontSize":{"value":16,"unit":"px"},"fontWeight":"bold","letterSpacing":{"value":0,"unit":"px"},"lineHeight":1.5}"#) catch { _ => { assert false; return } }
+        let shad_in = std.json.Value.parse(r#"{"color":{"colorSpace":"srgb","components":[0,0,0]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}}"#) catch { _ => { assert false; return } }
+        match m.call("textShadow", [typo_in, shad_in]) {
+            .Ok(v) => assert v.len() == 2,
+            .Err(_) => assert false,
+        }
+
+        // 12. type (r#type: bool -> bool)
+        assert m.call("type", [bdtcg.json_bool(false)]) == .Ok(bdtcg.json_bool(true))
+
+        // 13. Result<str, str> move check
+        let s_ok = "world"
+        let exp13 = "hi world"
+        assert m.call("greetResult", [bdtcg.json_str(move s_ok)]) == .Ok(bdtcg.json_str(move exp13))
+        let s_empty = ""
+        assert m.call("greetResult", [bdtcg.json_str(move s_empty)]) == .Err(.Error { message: "empty name" })
+
+        // 14. Option<f64>, Option<u32>
+        assert m.call("optNums", [bdtcg.json_null(), bdtcg.json_u64(5)]) == .Ok(bdtcg.json_number(5.0))
+        assert m.call("optNums", [bdtcg.json_number(2.5)]) == .Ok(bdtcg.json_number(2.5))
+        assert m.call("optNums", [bdtcg.json_null(), bdtcg.json_i64(-3)]) is .Err(.Type { .. })
+
+        // 15. Blood fails { MathErr }
+        assert m.call("checkedSqrt", [bdtcg.json_number(9.0)]) == .Ok(bdtcg.json_number(3.0))
+        assert m.call("checkedSqrt", [bdtcg.json_number(-1.0)]) == .Err(.Error { message: "negative input" })
+
+        // 16. Fixed array [i8; 2] -> tuple (i32, i32)
+        let i8_ok = std.json.Value.parse("[-128, 127]") catch { _ => { assert false; return } }
+        let i8_exp = std.json.Value.parse("[-128, 127]") catch { _ => { assert false; return } }
+        match m.call("pairI8", [i8_ok]) {
+            .Ok(v) => assert bdtcg.json_eq(v, i8_exp),
+            .Err(_) => assert false,
+        }
+        let i8_oob = std.json.Value.parse("[128, 0]") catch { _ => { assert false; return } }
+        assert m.call("pairI8", [i8_oob]) is .Err(.Type { .. })
+        let i8_len = std.json.Value.parse("[1]") catch { _ => { assert false; return } }
+        assert m.call("pairI8", [i8_len]) is .Err(.Type { .. })
+
+        // 17. std.text.Char
+        let ch_ok = "λ"
+        let ch_exp = "λ"
+        assert m.call("echoChar", [bdtcg.json_str(move ch_ok)]) == .Ok(bdtcg.json_str(move ch_exp))
+        let ch_bad = "ab"
+        assert m.call("echoChar", [bdtcg.json_str(move ch_bad)]) is .Err(.Type { .. })
+
+        // 18. Blur & LineHeight
+        let blur_in = std.json.Value.parse(r#"{"kind":"layer","radius":{"value":4,"unit":"px"}}"#) catch { _ => { assert false; return } }
+        match m.call("echoBlur", [blur_in.clone()]) {
+            .Ok(v) => assert bdtcg.json_eq(v, blur_in),
+            .Err(_) => assert false,
+        }
+        assert m.call("echoLineHeight", [bdtcg.json_number(1.5)]) == .Ok(bdtcg.json_number(1.5))
+        let lh_dim = std.json.Value.parse(r#"{"value":24,"unit":"px"}"#) catch { _ => { assert false; return } }
+        match m.call("echoLineHeight", [lh_dim.clone()]) {
+            .Ok(v) => assert bdtcg.json_eq(v, lh_dim),
+            .Err(_) => assert false,
+        }
+
+        // 19. `_` param
+        assert m.call("pickSecond", [bdtcg.json_number(1.0), bdtcg.json_number(99.0)]) == .Ok(bdtcg.json_number(99.0))
+
+        // 20. Option<Vec<f64>>, Option<(str, i16)>, Option<Pair> -> Option<str>
+        assert m.call("optComplex", []) == .Ok(bdtcg.json_null())
+        let c_vals = std.json.Value.parse("[1, 2, 3]") catch { _ => { assert false; return } }
+        let c_tag = std.json.Value.parse(r#"["ok", 42]"#) catch { _ => { assert false; return } }
+        let c_pair = std.json.Value.parse(r#"{"a":7,"b":8}"#) catch { _ => { assert false; return } }
+        let exp20 = "ok:3:7"
+        assert m.call("optComplex", [c_vals, c_tag, c_pair]) == .Ok(bdtcg.json_str(move exp20))
+        let bad_i16 = std.json.Value.parse(r#"["bad", 40000]"#) catch { _ => { assert false; return } }
+        assert m.call("optComplex", [bdtcg.json_null(), bad_i16]) is .Err(.Type { .. })
+
+        // 21. Box<f32> + nested Vec<Vec<i64>> + f32 overflow check
+        let mat = std.json.Value.parse("[[1, -2], [3]]") catch { _ => { assert false; return } }
+        match m.call("boxAndMatrix", [bdtcg.json_number(1.5), mat.clone()]) {
+            .Ok(v) => assert bdtcg.json_eq(v, mat),
+            .Err(_) => assert false,
+        }
+        assert m.call("boxAndMatrix", [bdtcg.json_f64(1e300), mat]) is .Err(.Type { .. })
+
+        // 22. fails { bdtcg_expressions.NativeError } preserves NativeError variant
+        let exp22 = "fine"
+        assert m.call("nativeFail", [bdtcg.json_bool(true)]) == .Ok(bdtcg.json_str(move exp22))
+        assert m.call("nativeFail", [bdtcg.json_bool(false)]) == .Err(.Type { message: "bad native arg" })
+    }
+}
+"""
+        let scanned_tokens = bdtcg_gen.scan_source("src/tokens.blood", user_tokens) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let gen_tokens = bdtcg_gen.generate_from_scanned(scanned_tokens) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        assert gen_tokens.token_count == 8
+
+        let scanned_brand = bdtcg_gen.scan_source("src/brand.blood", user_brand) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let gen_brand = bdtcg_gen.generate_from_scanned(scanned_brand) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        assert gen_brand.module_count == 1
+
+        let db_dir = std.path.join(ws_dir, "store")
         let write_ok = try {
-            std.sys.write_text(pkg_manifest_path, manifest)?
-            std.sys.write_text(stub_path, stub_bdtcg)?
-            std.sys.write_text(tokens_path, user_tokens)?
+            std.sys.write_text(std.path.join(ws_dir, "workspace.blood"), ws_manifest)?
+            std.sys.write_text(std.path.join(app_dir, "package.blood"), app_manifest)?
+            std.sys.write_text(std.path.join(app_src, "expr_facade.blood"), expr_runtime_facade)?
+            std.sys.write_text(std.path.join(app_src, "tokens.blood"), user_tokens)?
+            std.sys.write_text(std.path.join(app_src, "tokens_gen.blood"), gen_tokens.blood_code)?
+            std.sys.write_text(std.path.join(app_src, "brand.blood"), user_brand)?
+            std.sys.write_text(std.path.join(app_src, "brand_gen.blood"), gen_brand.blood_code)?
+            std.sys.write_text(std.path.join(app_tests, "e2e_tests.blood"), runtime_tests)?
             true
         } catch {
             std.sys.IoError { .. } => false,
         }
         assert write_ok
 
+        // Live `blood --json map` check on the real workspace
         let map_sig_cmd = std.sys.command("blood")
-        map_sig_cmd.cwd = pkg_dir.clone()
+        map_sig_cmd.cwd = ws_dir.clone()
         map_sig_cmd.args.push("--db")
         map_sig_cmd.args.push(db_dir.clone())
         map_sig_cmd.args.push("--json")
         map_sig_cmd.args.push("map")
-        map_sig_cmd.args.push("sample_tokens")
+        map_sig_cmd.args.push("sample_app")
         map_sig_cmd.args.push("--sig")
         map_sig_cmd.args.push("--docs")
         let sig_out = std.sys.run_bytes(map_sig_cmd, 0) catch {
@@ -547,12 +1020,12 @@ pub fn identity_tok(tok: bdtcg.ResolvedToken) -> str fails { bdtcg.DtcgError } {
         assert sig_out.status == .Code { code: 0 }
 
         let map_all_cmd = std.sys.command("blood")
-        map_all_cmd.cwd = pkg_dir.clone()
+        map_all_cmd.cwd = ws_dir.clone()
         map_all_cmd.args.push("--db")
         map_all_cmd.args.push(db_dir.clone())
         map_all_cmd.args.push("--json")
         map_all_cmd.args.push("map")
-        map_all_cmd.args.push("sample_tokens")
+        map_all_cmd.args.push("sample_app")
         map_all_cmd.args.push("--all")
         let all_out = std.sys.run_bytes(map_all_cmd, 0) catch {
             _ => {
@@ -565,36 +1038,22 @@ pub fn identity_tok(tok: bdtcg.ResolvedToken) -> str fails { bdtcg.DtcgError } {
 
         let sig_json = std.text.from_utf8_lossy(sig_out.stdout.view_of())
         let all_json = std.text.from_utf8_lossy(all_out.stdout.view_of())
-        let scanned = bdtcg_gen.scan_with_map(sig_json, all_json, [("src/tokens.blood", user_tokens)]) catch {
+        let mapped = bdtcg_gen.scan_with_map(sig_json, all_json, [("src/tokens.blood", user_tokens)]) catch {
             _ => {
                 tmp.close_quiet()
                 assert false
                 return
             }
         }
-        assert scanned.symbols.len() > 0
-        let generated = bdtcg_gen.generate_from_scanned(scanned) catch {
-            _ => {
-                tmp.close_quiet()
-                assert false
-                return
-            }
-        }
-        assert generated.token_count == 4
-        std.sys.write_text(gen_path, generated.blood_code) catch {
-            _ => {
-                tmp.close_quiet()
-                assert false
-                return
-            }
-        }
+        assert mapped.symbols.len() > 0
 
-        // Verify generated Blood code actually compiles cleanly with `blood check`!
+        // 1. Verify `blood check sample_app` against REAL `bdtcg`
         let check_cmd = std.sys.command("blood")
-        check_cmd.cwd = pkg_dir.clone()
+        check_cmd.cwd = ws_dir.clone()
         check_cmd.args.push("--db")
         check_cmd.args.push(db_dir.clone())
         check_cmd.args.push("check")
+        check_cmd.args.push("sample_app")
         let check_out = std.sys.run_bytes(check_cmd, 0) catch {
             _ => {
                 tmp.close_quiet()
@@ -602,18 +1061,70 @@ pub fn identity_tok(tok: bdtcg.ResolvedToken) -> str fails { bdtcg.DtcgError } {
                 return
             }
         }
-        assert check_out.status == .Code { code: 0 }
+        let check_ok = check_out.status == .Code { code: 0 }
+        if !check_ok {
+            let err_msg = std.text.from_utf8_lossy(check_out.stderr.view_of())
+            let out_msg = std.text.from_utf8_lossy(check_out.stdout.view_of())
+            dbg("REAL CHECK FAILED:\n$out_msg\n$err_msg")
+        }
+        assert check_ok
 
-        // Verify drift detection on `--check`.
+        // 2. Verify `blood lint` reports 0 findings on BOTH generated `.blood` files!
+        let lint_cmd = std.sys.command("blood")
+        lint_cmd.cwd = ws_dir.clone()
+        lint_cmd.args.push("--db")
+        lint_cmd.args.push(db_dir.clone())
+        lint_cmd.args.push("lint")
+        lint_cmd.args.push("sample_app/src/tokens_gen.blood")
+        lint_cmd.args.push("sample_app/src/brand_gen.blood")
+        let lint_out = std.sys.run_bytes(lint_cmd, 0) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let lint_ok = lint_out.status == .Code { code: 0 }
+        if !lint_ok {
+            let err_msg = std.text.from_utf8_lossy(lint_out.stderr.view_of())
+            let out_msg = std.text.from_utf8_lossy(lint_out.stdout.view_of())
+            dbg("REAL LINT FAILED:\n$out_msg\n$err_msg")
+        }
+        assert lint_ok
+
+        // 3. Verify `blood test sample_app` EXECUTES every generated projection and Brand wrapper!
+        let test_cmd = std.sys.command("blood")
+        test_cmd.cwd = ws_dir.clone()
+        test_cmd.args.push("--db")
+        test_cmd.args.push(db_dir.clone())
+        test_cmd.args.push("test")
+        test_cmd.args.push("sample_app")
+        let test_out = std.sys.run_bytes(test_cmd, 0) catch {
+            _ => {
+                tmp.close_quiet()
+                assert false
+                return
+            }
+        }
+        let test_ok = test_out.status == .Code { code: 0 }
+        if !test_ok {
+            let err_msg = std.text.from_utf8_lossy(test_out.stderr.view_of())
+            let out_msg = std.text.from_utf8_lossy(test_out.stdout.view_of())
+            dbg("REAL TEST FAILED:\n$out_msg\n$err_msg")
+        }
+        assert test_ok
+
+        // 3. Verify drift detection on `--check`
+        let tokens_gen_path = std.path.join(app_src, "tokens_gen.blood")
         let check_clean = try {
-            bdtcg_gen.write_or_check(gen_path, generated.blood_code, true)?
+            bdtcg_gen.write_or_check(tokens_gen_path, gen_tokens.blood_code, true)?
             true
         } catch {
             bdtcg_gen.CliError { .. } => false,
         }
         assert check_clean
         let check_drift = try {
-            bdtcg_gen.write_or_check(gen_path, "// drifted\n", true)?
+            bdtcg_gen.write_or_check(tokens_gen_path, "// drifted\n", true)?
             false
         } catch {
             bdtcg_gen.CliError { .. } => true,

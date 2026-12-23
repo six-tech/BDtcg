@@ -97,25 +97,12 @@ pub fn parse_cli_args(args: [str]) -> CliCommand fails { CliError } {
     }
 }
 
-priv fn infer_namespace(bundle: ValidatedBundle) -> str {
-    for s in bundle.token_structs {
-        if !s.namespace_name.is_empty() {
-            return s.namespace_name.clone()
-        }
-    }
-    for m in bundle.expr_modules {
-        if !m.namespace_name.is_empty() {
-            return m.namespace_name.clone()
-        }
-    }
-    ""
-}
-
 /// Validates and emits `.blood` + `.d.ts` outputs from a pre-scanned source bundle.
+/// Each emitted item is grouped under its own `namespace` section so multi-namespace
+/// directories never force items into a single namespace.
 pub fn generate_from_scanned(scanned: ScannedSource) -> GeneratedOutputs fails { CodegenError } {
     let bundle = validate_bundle(scanned.structs.view_of(), scanned.fns.view_of())?
-    let ns = infer_namespace(bundle)
-    let blood_code = emit_generated_blood(ns, bundle)
+    let blood_code = emit_generated_blood("", bundle)
     let dts_code = emit_dts(bundle.expr_modules.view_of())
     GeneratedOutputs {
         blood_code: blood_code,

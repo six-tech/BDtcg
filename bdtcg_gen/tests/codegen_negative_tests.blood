@@ -549,3 +549,138 @@ pub struct Brand<T> {}
     let e3 = expect_rule(gen_mod, "generic_module")
     assert e3 == .GenericModule { module_name: "Brand" }
 }
+
+// --- Additional parity hardening negative rules ---
+
+test "ui derive unit_struct_rejected_as_tuple_struct" {
+    let src1 = """
+namespace sample
+/// @dtcg_tokens
+pub struct Empty
+"""
+    let e1 = expect_rule(src1, "tuple_struct")
+    assert e1 == .TupleStruct { derive_name: "DtcgTokens", type_name: "Empty" }
+    assert e1.to_str() == "DtcgTokens requires named fields"
+
+    let src2 = """
+namespace sample
+/// @dtcg_component_tokens
+pub struct EmptyComp;
+"""
+    let e2 = expect_rule(src2, "tuple_struct")
+    assert e2 == .TupleStruct { derive_name: "DtcgComponentTokens", type_name: "EmptyComp" }
+    assert e2.to_str() == "DtcgComponentTokens requires named fields"
+}
+
+test "ui derive non_string_flag_values_report_field_flag_with_value" {
+    let src_bool = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(nested = true)
+    pub a: str
+}
+"""
+    let e1 = expect_rule(src_bool, "field_flag_with_value")
+    assert e1 == .FieldFlagWithValue { struct_name: "Subject", field_name: "a", key: "nested" }
+    assert e1.to_str() == "`nested` takes no value"
+
+    let src_num = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(rest = 123)
+    pub a: Vec<str>
+}
+"""
+    let e2 = expect_rule(src_num, "field_flag_with_value")
+    assert e2 == .FieldFlagWithValue { struct_name: "Subject", field_name: "a", key: "rest" }
+    assert e2.to_str() == "`rest` takes no value"
+
+    let src_ident = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(nested: yes)
+    pub a: str
+}
+"""
+    let e3 = expect_rule(src_ident, "field_flag_with_value")
+    assert e3 == .FieldFlagWithValue { struct_name: "Subject", field_name: "a", key: "nested" }
+}
+
+test "ui expr trait_impl_rejected" {
+    let src = """
+namespace sample
+pub struct Brand {}
+
+/// @expression_module(specifier: "brand")
+impl SomeTrait for Brand {
+    pub fn double(value: f64) -> f64 {
+        value * 2.0
+    }
+}
+"""
+    let err = expect_rule(src, "trait_impl")
+    assert err == .TraitImpl { module_name: "Brand", trait_name: "SomeTrait" }
+    assert err.to_str() == "`@expression_module` applies to an inherent `impl` block, not a trait implementation"
+}
+
+test "ui expr view_me_receiver_rejected" {
+    let src = """
+namespace sample
+/// @expression_module(specifier: "brand")
+pub struct Brand {}
+
+pub fn Brand.double(view me: Brand, value: f64) -> f64 {
+    value * 2.0
+}
+"""
+    let err = expect_rule(src, "receiver")
+    assert err == .ReceiverParam { module_name: "Brand", fn_name: "double" }
+    assert err.to_str() == "expression module functions take no `self`: they are called without a value"
+}
+
+test "ui malformed_tag_syntax_rejected" {
+    let src1 = """
+namespace sample
+/// @dtcg_tokens junk
+pub struct Subject {
+    pub a: str
+}
+"""
+    let _ = expect_rule(src1, "invalid_tag_syntax")
+
+    let src2 = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    /// @dtcg(path: "a") trailing
+    pub a: str
+}
+"""
+    let _ = expect_rule(src2, "invalid_tag_syntax")
+}
+
+test "ui leading_colon_bare_option_is_not_treated_as_option" {
+    assert bdtcg_gen.option_inner("Option<str>") == .Some("str")
+    assert bdtcg_gen.option_inner("std.Option<str>") == .Some("str")
+    assert bdtcg_gen.option_inner("core::option::Option<str>") == .Some("str")
+    assert bdtcg_gen.option_inner("::core::option::Option<str>") == .Some("str")
+    assert bdtcg_gen.option_inner("std::option::Option<f64>") == .Some("f64")
+    assert bdtcg_gen.option_inner("::std::option::Option<f64>") == .Some("f64")
+    assert bdtcg_gen.option_inner("::Option<str>") == .None
+
+    let src = """
+namespace sample
+/// @dtcg_tokens
+pub struct Subject {
+    pub a: ::Option<str>
+}
+"""
+    let scanned = bdtcg_gen.scan_source("opt.blood", src) catch { _ => { assert false; return } }
+    let bundle = bdtcg_gen.validate_bundle(scanned.structs.view_of(), scanned.fns.view_of()) catch { _ => { assert false; return } }
+    assert bundle.token_structs.len() == 1
+    assert !bundle.token_structs[0].fields[0].is_option
+    assert bundle.token_structs[0].fields[0].value_ty == "::Option<str>"
+}

@@ -39,6 +39,7 @@ pub enum CodegenError {
     GenericModule { module_name: str }
     DuplicateModuleKey { module_name: str, key: str }
     DuplicateExpressionKey { module_name: str, fn_name: str, key: str }
+    TraitImpl { module_name: str, trait_name: str }
     InvalidTagSyntax { location: str, message: str }
 }
 
@@ -76,6 +77,7 @@ pub fn CodegenError.rule_id(me: CodegenError) -> str {
         .GenericModule { .. } => "generic_module",
         .DuplicateModuleKey { .. } => "duplicate_module_key",
         .DuplicateExpressionKey { .. } => "duplicate_expression_key",
+        .TraitImpl { .. } => "trait_impl",
         .InvalidTagSyntax { .. } => "invalid_tag_syntax",
     }
 }
@@ -118,6 +120,7 @@ pub fn CodegenError.to_str(me: CodegenError) -> str {
         .GenericModule { .. } => "`@expression_module` does not support generic `impl` blocks",
         .DuplicateModuleKey { key, .. } => "duplicate `$key`",
         .DuplicateExpressionKey { key, .. } => "duplicate `expression` attribute `$key`",
+        .TraitImpl { .. } => "`@expression_module` applies to an inherent `impl` block, not a trait implementation",
         .InvalidTagSyntax { location, message } => "$location: $message",
     }
 }
@@ -127,6 +130,7 @@ pub fn CodegenError.to_str(me: CodegenError) -> str {
 pub enum TagArgValue {
     Flag
     Str { value: str }
+    Other { raw: str }
 }
 
 /// One `key`, `key: "value"`, or `key = "value"` entry inside a doc tag.
@@ -149,6 +153,7 @@ pub struct Tag {
 pub enum ItemKind {
     StructNamed
     StructTuple
+    StructUnit
     Enum
     Fn
     Other
@@ -173,9 +178,12 @@ pub struct StructSpec {
     pub file: str
     pub kind: ItemKind
     pub type_params: Vec<str>
+    pub type_param_bounds: Vec<str>
     pub fields: Vec<FieldSpec>
     pub docs: Vec<str>
     pub raw_tags: Vec<Tag>
+    pub is_trait_impl: bool
+    pub trait_name: str
 }
 
 /// One parsed function parameter.
@@ -184,6 +192,8 @@ pub struct ParamSpec {
     pub name: str
     pub ty: str
     pub is_receiver: bool
+    pub is_mut: bool
+    pub is_move: bool
 }
 
 /// One parsed associated or `impl`-block function declaration.
@@ -198,6 +208,7 @@ pub struct FnSpec {
     pub type_params: Vec<str>
     pub params: Vec<ParamSpec>
     pub return_ty: str
+    pub fails_types: Vec<str>
     pub docs: Vec<str>
     pub raw_tags: Vec<Tag>
 }
@@ -241,6 +252,7 @@ pub struct ValidatedExportFn {
     pub return_ty: str
     pub is_result: bool
     pub result_ok_ty: str
+    pub fails_types: Vec<str>
     pub typescript: str
     pub docs: str
 }
@@ -350,27 +362,28 @@ priv fn is_ascii_digit(b: u8) -> bool {
     b >= '0' && b <= '9'
 }
 
-priv fn is_ident_start_byte(b: u8) -> bool {
-    is_ascii_alpha(b) || b == '_' || b == '$'
-}
-
-priv fn is_ident_part_byte(b: u8) -> bool {
-    is_ident_start_byte(b) || is_ascii_digit(b)
-}
-
-/// Returns `true` when `name` is a valid non-empty ASCII JavaScript identifier.
+/// Returns `true` when `name` is a valid non-empty Unicode JavaScript identifier
+/// (matching upstream `expression_module.rs` `is_alphabetic`/`is_alphanumeric` + `_` / `$`).
 pub fn is_js_identifier(name: str) -> bool {
     let n = name.len()
     if n == 0 {
         return false
     }
-    if !is_ident_start_byte(name.byte(0)) {
+    let first = std.text.decode_char(name, 0)
+    let c0 = first.c
+    let u0: u32 = c0
+    if !(std.text.is_alphabetic(c0) || u0 == '_' || u0 == '$') {
         return false
     }
-    for i in 1u64..n {
-        if !is_ident_part_byte(name.byte(i)) {
+    let pos = first.len
+    while pos < n {
+        let dec = std.text.decode_char(name, pos)
+        let c = dec.c
+        let u: u32 = c
+        if !(std.text.is_alphanumeric(c) || u == '_' || u == '$') {
             return false
         }
+        pos += dec.len
     }
     true
 }
@@ -595,12 +608,14 @@ priv fn last_path_segment(path: str) -> str {
 }
 
 /// Returns `T` if `ty` is `Option<T>`, `std.Option<T>`, `core::option::Option<T>`,
-/// or `std::option::Option<T>` (with optional leading `::`).
+/// or `std::option::Option<T>` (with optional leading `::` on qualified paths,
+/// never bare `::Option<T>`).
 pub fn option_inner(ty: str) -> Option<str> {
-    let t = strip_leading_colons(strip_outer_parens(ty))
+    let t = strip_outer_parens(ty)
+    let has_leading_colons = t.starts_with("::")
     let .Some((head, inner)) = split_generic_type(t) else { return .None }
-    let norm = strip_leading_colons(head.replace("::", "."))
-    let is_opt = norm == "Option"
+    let norm = strip_leading_colons(head).replace("::", ".")
+    let is_opt = (norm == "Option" && !has_leading_colons)
         || norm == "std.Option"
         || norm == "core.option.Option"
         || norm == "std.option.Option"
@@ -706,9 +721,10 @@ pub fn ts_type(raw_ty: str) -> str {
         .None => {}
     }
     let seg = last_path_segment(t)
+    let norm_t = strip_leading_colons(t).replace("::", ".")
     if is_numeric_type(seg) {
         "number"
-    } else if seg == "String" || seg == "str" || seg == "char" {
+    } else if seg == "String" || seg == "str" || seg == "char" || norm_t == "std.text.Char" {
         "string"
     } else if seg == "bool" {
         "boolean"
@@ -886,7 +902,7 @@ priv fn validate_field(
             } else if key == "nested" {
                 match arg.value {
                     .Flag => {}
-                    .Str { .. } => fail .FieldFlagWithValue {
+                    .Str { .. } | .Other { .. } => fail .FieldFlagWithValue {
                         struct_name: struct_name.clone(),
                         field_name: field_name.clone(),
                         key: "nested",
@@ -899,7 +915,7 @@ priv fn validate_field(
             } else if key == "rest" {
                 match arg.value {
                     .Flag => {}
-                    .Str { .. } => fail .FieldFlagWithValue {
+                    .Str { .. } | .Other { .. } => fail .FieldFlagWithValue {
                         struct_name: struct_name.clone(),
                         field_name: field_name.clone(),
                         key: "rest",
@@ -939,12 +955,256 @@ priv fn validate_field(
     (path, rename, with_fn, nested, rest)
 }
 
+priv fn is_bare_type_param(ty: str, params: [str]) -> bool {
+    let t = strip_outer_parens(ty)
+    for tp in params {
+        if t == tp {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_unbounded_default_container(seg: str) -> bool {
+    seg == "Vec"
+        || seg == "Option"
+        || seg == "Map"
+        || seg == "OrderedMap"
+        || seg == "Set"
+        || seg == "BTreeMap"
+        || seg == "BTreeSet"
+        || seg == "VecDeque"
+        || seg == "BinaryHeap"
+}
+
+priv fn split_fixed_array(t: str) -> Option<(str, str)> {
+    if t.len() < 2 || t.byte(0) != '[' || t.byte(t.len() - 1) != ']' {
+        return .None
+    }
+    let body = t[1..t.len() - 1].trim()
+    let angle: i64 = 0
+    let paren: i64 = 0
+    let bracket: i64 = 0
+    for i in 0u64..body.len() {
+        let b = body.byte(i)
+        if b == '<' {
+            angle += 1
+        } else if b == '>' && angle > 0 {
+            angle -= 1
+        } else if b == '(' {
+            paren += 1
+        } else if b == ')' && paren > 0 {
+            paren -= 1
+        } else if b == '[' {
+            bracket += 1
+        } else if b == ']' && bracket > 0 {
+            bracket -= 1
+        } else if b == ';' && angle == 0 && paren == 0 && bracket == 0 {
+            return .Some((body[0..i].trim(), body[i + 1..].trim()))
+        }
+    }
+    .None
+}
+
+priv fn collect_default_bounds(ty: str, params: [str], mut out: Vec<str>) {
+    let t = strip_outer_parens(ty)
+    if !mentions_type_param(t, params) {
+        return
+    }
+    if is_bare_type_param(t, params) {
+        push_unique_bound(mut out, "$t: std.Default")
+        return
+    }
+    match split_fixed_array(t) {
+        .Some((elem, _)) => {
+            collect_default_bounds(elem, params, mut out)
+            return
+        }
+        .None => {}
+    }
+    if t.len() >= 2 && t.byte(0) == '(' && t.byte(t.len() - 1) == ')' {
+        let inner = t[1..t.len() - 1].trim()
+        for part in split_top_level_commas(inner) {
+            collect_default_bounds(part, params, mut out)
+        }
+        return
+    }
+    match split_generic_type(t) {
+        .Some((head, inner)) => {
+            let seg = last_path_segment(head)
+            if is_unbounded_default_container(seg) {
+                return
+            }
+            if seg == "Box" {
+                let args = split_top_level_commas(inner)
+                if !args.is_empty() {
+                    collect_default_bounds(args[0], params, mut out)
+                }
+                return
+            }
+        }
+        .None => {}
+    }
+    for tp in params {
+        if mentions_type_param(t, [tp.clone()]) {
+            push_unique_bound(mut out, "$tp: std.Default")
+        }
+    }
+}
+
+priv fn collect_leaf_bounds(ty: str, params: [str], mut out: Vec<str>) {
+    let t = strip_outer_parens(ty)
+    if !mentions_type_param(t, params) {
+        return
+    }
+    if is_bare_type_param(t, params) {
+        push_unique_bound(mut out, "$t: bdtcg.FromDtcgValue")
+        return
+    }
+    match split_fixed_array(t) {
+        .Some((elem, _)) => {
+            collect_leaf_bounds(elem, params, mut out)
+            return
+        }
+        .None => {}
+    }
+    if t.len() >= 2 && t.byte(0) == '(' && t.byte(t.len() - 1) == ')' {
+        let inner = t[1..t.len() - 1].trim()
+        for part in split_top_level_commas(inner) {
+            collect_leaf_bounds(part, params, mut out)
+        }
+        return
+    }
+    match split_generic_type(t) {
+        .Some((head, inner)) => {
+            let seg = last_path_segment(head)
+            let args = split_top_level_commas(inner)
+            if seg == "Option" || seg == "Vec" || seg == "Box" || seg == "Set" {
+                if !args.is_empty() {
+                    collect_leaf_bounds(args[0], params, mut out)
+                }
+                return
+            }
+            if (seg == "Map" || seg == "OrderedMap" || seg == "BTreeMap") && args.len() >= 2 {
+                if is_bare_type_param(args[0], params) {
+                    push_unique_bound(mut out, "${args[0]}: std.Eq")
+                    push_unique_bound(mut out, "${args[0]}: std.Hash")
+                }
+                collect_leaf_bounds(args[1], params, mut out)
+                return
+            }
+        }
+        .None => {}
+    }
+    for tp in params {
+        if mentions_type_param(t, [tp.clone()]) {
+            push_unique_bound(mut out, "$tp: bdtcg.FromDtcgValue")
+        }
+    }
+}
+
+priv fn collect_trait_bound_for_type(ty: str, trait_name: str, params: [str], known: [ValidatedTokenStruct], mut out: Vec<str>, depth: u64) {
+    if depth > 16 {
+        return
+    }
+    let t = strip_outer_parens(ty)
+    if !mentions_type_param(t, params) {
+        return
+    }
+    if trait_name == "std.Default" {
+        collect_default_bounds(t, params, mut out)
+        return
+    }
+    if trait_name == "bdtcg.FromDtcgValue" {
+        collect_leaf_bounds(t, params, mut out)
+        return
+    }
+    if trait_name == "bdtcg.DtcgTokens" {
+        collect_nested_bounds(t, params, known, mut out, depth + 1)
+        return
+    }
+    if is_bare_type_param(t, params) {
+        push_unique_bound(mut out, "$t: $trait_name")
+        return
+    }
+    for tp in params {
+        if mentions_type_param(t, [tp.clone()]) {
+            push_unique_bound(mut out, "$tp: $trait_name")
+        }
+    }
+}
+
+priv fn find_known_token_struct(known: [ValidatedTokenStruct], head: str) -> Option<u64> {
+    let seg = last_path_segment(head)
+    let norm = strip_leading_colons(head).replace("::", ".")
+    for i in 0u64..known.len() {
+        if known[i].qualified_name == norm || known[i].name == seg {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn collect_nested_bounds(ty: str, params: [str], known: [ValidatedTokenStruct], mut out: Vec<str>, depth: u64) {
+    if depth > 16 {
+        return
+    }
+    let t = strip_outer_parens(ty)
+    if !mentions_type_param(t, params) {
+        return
+    }
+    if is_bare_type_param(t, params) {
+        push_unique_bound(mut out, "$t: bdtcg.DtcgTokens")
+        return
+    }
+    match split_generic_type(t) {
+        .Some((head, inner)) => {
+            let args = split_top_level_commas(inner)
+            match find_known_token_struct(known, head) {
+                .Some(idx) => {
+                    let target = known[idx]
+                    for b in target.where_bounds {
+                        match try { Option.Some(std.text.split_once(b, ":")?) } catch { std.NotFound { .. } => .None } {
+                            .Some(pair) => {
+                                let target_tp = pair.before.trim()
+                                let trait_part = pair.after.trim()
+                                for k in 0u64..target.type_params.len() {
+                                    if target.type_params[k] == target_tp && k < args.len() {
+                                        collect_trait_bound_for_type(args[k], trait_part, params, known, mut out, depth + 1)
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    return
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    for tp in params {
+        if mentions_type_param(t, [tp.clone()]) {
+            push_unique_bound(mut out, "$tp: bdtcg.FromDtcgValue")
+        }
+    }
+}
+
 /// Validates a `DtcgTokens` or `DtcgComponentTokens` struct and resolves field metadata.
 pub fn validate_token_struct(spec: StructSpec, is_component: bool) -> ValidatedTokenStruct fails { CodegenError } {
+    validate_token_struct_with_known(spec, is_component, [])?
+}
+
+priv fn validate_token_struct_with_known(
+    spec: StructSpec,
+    is_component: bool,
+    known: [ValidatedTokenStruct],
+) -> ValidatedTokenStruct fails { CodegenError } {
     let derive_name = if is_component { "DtcgComponentTokens" } else { "DtcgTokens" }
     match spec.kind {
         .StructNamed => {}
-        .StructTuple => fail .TupleStruct { derive_name: derive_name, type_name: spec.name.clone() },
+        .StructTuple | .StructUnit => fail .TupleStruct { derive_name: derive_name, type_name: spec.name.clone() },
         _ => fail .EnumInput { derive_name: derive_name, type_name: spec.name.clone() },
     }
     let (root, id_opt) = validate_struct_attrs(spec.name, is_component, spec.raw_tags.view_of())?
@@ -954,6 +1214,9 @@ pub fn validate_token_struct(spec: StructSpec, is_component: bool) -> ValidatedT
     }
     let fields: Vec<ValidatedField> = []
     let where_bounds: Vec<str> = []
+    for existing_b in spec.type_param_bounds {
+        push_unique_bound(mut where_bounds, existing_b)
+    }
     let saw_rest = false
     for field in spec.fields {
         let (path_opt, rename_opt, with_fn, is_nested, is_rest) = validate_field(spec.name, field)?
@@ -968,9 +1231,7 @@ pub fn validate_token_struct(spec: StructSpec, is_component: bool) -> ValidatedT
                 }
             }
             saw_rest = true
-            if mentions_type_param(ty, spec.type_params.view_of()) {
-                push_unique_bound(mut where_bounds, "$ty: std.Default")
-            }
+            collect_default_bounds(ty, spec.type_params.view_of(), mut where_bounds)
             fields.push(ValidatedField {
                 name: field.name.clone(),
                 unraw_name: unraw,
@@ -992,22 +1253,7 @@ pub fn validate_token_struct(spec: StructSpec, is_component: bool) -> ValidatedT
             },
         }
         if is_nested {
-            let is_bare_tp = for tp in spec.type_params {
-                if ty == tp {
-                    break true
-                }
-            } else {
-                false
-            }
-            if is_bare_tp {
-                push_unique_bound(mut where_bounds, "$ty: bdtcg.DtcgTokens")
-            } else {
-                for tp in spec.type_params {
-                    if mentions_type_param(ty, [tp.clone()]) {
-                        push_unique_bound(mut where_bounds, "$tp: bdtcg.FromDtcgValue")
-                    }
-                }
-            }
+            collect_nested_bounds(ty, spec.type_params.view_of(), known, mut where_bounds, 0)
             fields.push(ValidatedField {
                 name: field.name.clone(),
                 unraw_name: unraw,
@@ -1027,8 +1273,8 @@ pub fn validate_token_struct(spec: StructSpec, is_component: bool) -> ValidatedT
             .Some(inner) => inner,
             .None => ty.clone(),
         }
-        if with_fn.is_none() && mentions_type_param(value_ty, spec.type_params.view_of()) {
-            push_unique_bound(mut where_bounds, "$value_ty: bdtcg.FromDtcgValue")
+        if with_fn.is_none() {
+            collect_leaf_bounds(value_ty, spec.type_params.view_of(), mut where_bounds)
         }
         fields.push(ValidatedField {
             name: field.name.clone(),
@@ -1154,6 +1400,9 @@ pub fn validate_expr_module(owner: StructSpec, fns: [FnSpec]) -> ValidatedExprMo
     if !owner.type_params.is_empty() {
         fail .GenericModule { module_name: module_name }
     }
+    if owner.is_trait_impl {
+        fail .TraitImpl { module_name: module_name, trait_name: owner.trait_name.clone() }
+    }
     let exports: Vec<ValidatedExportFn> = []
     for f in fns {
         // Upstream checks `@expression(...)` keys even on private functions before skipping them.
@@ -1192,7 +1441,7 @@ pub fn validate_expr_module(owner: StructSpec, fns: [FnSpec]) -> ValidatedExprMo
             if p.is_receiver {
                 fail .ReceiverParam { module_name: module_name, fn_name: f.name.clone() }
             }
-            let pname = if p.name.is_empty() { "argument$idx" } else { unraw_ident(p.name) }
+            let pname = if p.name.is_empty() || p.name == "_" { "argument$idx" } else { unraw_ident(p.name) }
             let camel_param = camel_case(pname)
             let p_ts = ts_type(p.ty)
             ts_params.push("$camel_param: $p_ts")
@@ -1219,6 +1468,7 @@ pub fn validate_expr_module(owner: StructSpec, fns: [FnSpec]) -> ValidatedExprMo
             return_ty: f.return_ty.clone(),
             is_result: is_result,
             result_ok_ty: result_ok_ty,
+            fails_types: f.fails_types.clone(),
             typescript: typescript,
             docs: join_docs(f.docs.view_of()),
         })
@@ -1245,13 +1495,13 @@ priv fn has_tag(tags: [Tag], name: str) -> bool {
 
 /// Validates all annotated token structs and expression modules in a scanned bundle.
 pub fn validate_bundle(structs: [StructSpec], fns: [FnSpec]) -> ValidatedBundle fails { CodegenError } {
-    let token_structs: Vec<ValidatedTokenStruct> = []
+    let token_specs: Vec<(StructSpec, bool)> = []
     let expr_modules: Vec<ValidatedExprModule> = []
     for s in structs {
         let is_tokens = has_tag(s.raw_tags.view_of(), "dtcg_tokens")
         let is_comp = has_tag(s.raw_tags.view_of(), "dtcg_component_tokens")
         if is_tokens || is_comp {
-            token_structs.push(validate_token_struct(s, is_comp)?)
+            token_specs.push((s.clone(), is_comp))
         }
         if has_tag(s.raw_tags.view_of(), "expression_module") {
             let owned_fns: Vec<FnSpec> = []
@@ -1262,6 +1512,31 @@ pub fn validate_bundle(structs: [StructSpec], fns: [FnSpec]) -> ValidatedBundle 
                 }
             }
             expr_modules.push(validate_expr_module(s, owned_fns.view_of())?)
+        }
+    }
+    // Pass 1: validate every token struct standalone so all field errors report immediately.
+    let token_structs: Vec<ValidatedTokenStruct> = []
+    for pair in token_specs {
+        let (spec, is_comp) = pair
+        token_structs.push(validate_token_struct_with_known(spec, is_comp, [])?)
+    }
+    // Pass 2..N: recompute nested generic bounds using the full bundle until fixed point
+    // (handles arbitrary declaration order and nested generic wrappers like Wrapper<Leaf<T>>).
+    let max_iters = token_structs.len() + 1
+    for _ in 0u64..max_iters {
+        let changed = false
+        let next_structs: Vec<ValidatedTokenStruct> = []
+        for idx in 0u64..token_specs.len() {
+            let (spec, is_comp) = token_specs[idx]
+            let updated = validate_token_struct_with_known(spec, is_comp, token_structs.view_of())?
+            if updated.where_bounds != token_structs[idx].where_bounds {
+                changed = true
+            }
+            next_structs.push(move updated)
+        }
+        token_structs = move next_structs
+        if !changed {
+            break
         }
     }
     ValidatedBundle {

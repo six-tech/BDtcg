@@ -243,7 +243,10 @@ pub fn parse_tag_line(raw_line: str, location: str) -> Option<Tag> fails { Codeg
         return .Some(Tag { name: name.to_owned(), has_parens: false, args: [] })
     }
     if line.byte(i) != '(' {
-        return .None
+        fail .InvalidTagSyntax {
+            location: location.clone(),
+            message: "unexpected tokens after `@$name`; expected `(...)`",
+        }
     }
     i += 1
     let args: Vec<TagArg> = []
@@ -285,9 +288,21 @@ pub fn parse_tag_line(raw_line: str, location: str) -> Option<Tag> fails { Codeg
             while i < n && is_ws(line.byte(i)) {
                 i += 1
             }
-            let (sval, next_i) = parse_quoted_str(line, i, location)?
-            i = next_i
-            value = .Str { value: sval }
+            if i < n && line.byte(i) == '"' {
+                let (sval, next_i) = parse_quoted_str(line, i, location)?
+                i = next_i
+                value = .Str { value: sval }
+            } else {
+                let val_start = i
+                while i < n && line.byte(i) != ',' && line.byte(i) != ')' {
+                    i += 1
+                }
+                let raw_val = line[val_start..i].trim()
+                if raw_val.is_empty() {
+                    fail .InvalidTagSyntax { location: location.clone(), message: "expected value for `$key` in `@$name` tag" }
+                }
+                value = .Other { raw: raw_val }
+            }
         }
         args.push(TagArg { key: key, value: move value })
         while i < n && is_ws(line.byte(i)) {
@@ -303,6 +318,15 @@ pub fn parse_tag_line(raw_line: str, location: str) -> Option<Tag> fails { Codeg
             break
         } else {
             fail .InvalidTagSyntax { location: location.clone(), message: "expected `,` or `)` in `@$name` tag" }
+        }
+    }
+    while i < n && is_ws(line.byte(i)) {
+        i += 1
+    }
+    if i < n {
+        fail .InvalidTagSyntax {
+            location: location.clone(),
+            message: "unexpected trailing tokens after `@$name(...)`",
         }
     }
     .Some(Tag { name: name.to_owned(), has_parens: true, args: move args })
@@ -354,11 +378,97 @@ priv fn skip_ws(s: str, start: u64) -> u64 {
     i
 }
 
-priv fn parse_type_params(s: str, start: u64) -> (Vec<str>, u64) {
+priv fn strip_line_comment(line: str) -> str {
+    let in_str = false
+    let n = line.len()
+    let i: u64 = 0
+    while i < n {
+        let b = line.byte(i)
+        if !in_str && b == '/' && i + 1 < n && line.byte(i + 1) == '/' {
+            return line[0..i].clone()
+        }
+        if b == '"' && (i == 0 || line.byte(i - 1) != '\\') {
+            in_str = !in_str
+        }
+        i += 1
+    }
+    line.clone()
+}
+
+priv fn find_single_colon(s: str) -> Option<u64> {
+    let n = s.len()
+    let angle: i64 = 0
+    let paren: i64 = 0
+    let bracket: i64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == '<' {
+            angle += 1
+        } else if b == '>' && angle > 0 {
+            angle -= 1
+        } else if b == '(' {
+            paren += 1
+        } else if b == ')' && paren > 0 {
+            paren -= 1
+        } else if b == '[' {
+            bracket += 1
+        } else if b == ']' && bracket > 0 {
+            bracket -= 1
+        } else if b == ':' && angle == 0 && paren == 0 && bracket == 0 {
+            if i + 1 < n && s.byte(i + 1) == ':' {
+                i += 2
+                continue
+            }
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn split_top_level_plus(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = s.len()
+    let angle: i64 = 0
+    let paren: i64 = 0
+    let bracket: i64 = 0
+    let start: u64 = 0
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if b == '<' {
+            angle += 1
+        } else if b == '>' && angle > 0 {
+            angle -= 1
+        } else if b == '(' {
+            paren += 1
+        } else if b == ')' && paren > 0 {
+            paren -= 1
+        } else if b == '[' {
+            bracket += 1
+        } else if b == ']' && bracket > 0 {
+            bracket -= 1
+        } else if b == '+' && angle == 0 && paren == 0 && bracket == 0 {
+            let part = s[start..i].trim()
+            if !part.is_empty() {
+                out.push(part)
+            }
+            start = i + 1
+        }
+    }
+    let tail = s[start..n].trim()
+    if !tail.is_empty() {
+        out.push(tail)
+    }
+    move out
+}
+
+priv fn parse_type_params(s: str, start: u64) -> (Vec<str>, Vec<str>, u64) {
     let params: Vec<str> = []
+    let bounds: Vec<str> = []
     let i = skip_ws(s, start)
     if i >= s.len() || s.byte(i) != '<' {
-        return (move params, i)
+        return (move params, move bounds, i)
     }
     let depth: i64 = 0
     let body_start = i + 1
@@ -376,7 +486,7 @@ priv fn parse_type_params(s: str, start: u64) -> (Vec<str>, u64) {
         end += 1
     }
     if end >= s.len() {
-        return (move params, i)
+        return (move params, move bounds, i)
     }
     let body = s[body_start..end].trim()
     let parts = split_top_level_commas_scan(body)
@@ -384,10 +494,21 @@ priv fn parse_type_params(s: str, start: u64) -> (Vec<str>, u64) {
         let p = part.trim()
         let (pname, _) = read_ident(p, 0)
         if !pname.is_empty() && pname != "const" {
-            params.push(pname)
+            params.push(pname.clone())
+            match find_single_colon(p) {
+                .Some(colon_pos) => {
+                    let rhs = p[colon_pos + 1..].trim()
+                    for b_item in split_top_level_plus(rhs) {
+                        if !b_item.is_empty() {
+                            bounds.push("$pname: $b_item")
+                        }
+                    }
+                }
+                .None => {}
+            }
         }
     }
-    (move params, end + 1)
+    (move params, move bounds, end + 1)
 }
 
 priv fn split_top_level_commas_scan(s: str) -> Vec<str> {
@@ -495,6 +616,265 @@ priv struct FnParseCtx {
     file: str
 }
 
+priv fn is_ident_char_scan(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+}
+
+priv fn matches_kw_at(s: str, pos: u64, kw: str) -> bool {
+    let klen = kw.len()
+    if pos + klen > s.len() {
+        return false
+    }
+    if pos > 0 && is_ident_char_scan(s.byte(pos - 1)) {
+        return false
+    }
+    if !s[pos..pos + klen].starts_with(kw) {
+        return false
+    }
+    if pos + klen < s.len() && is_ident_char_scan(s.byte(pos + klen)) {
+        return false
+    }
+    true
+}
+
+priv fn skip_balanced_braces(s: str, open_pos: u64) -> Option<u64> {
+    if open_pos >= s.len() || s.byte(open_pos) != '{' {
+        return .None
+    }
+    let depth: i64 = 0
+    let i = open_pos
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '{' {
+            depth += 1
+        } else if b == '}' {
+            depth -= 1
+            if depth == 0 {
+                return .Some(i + 1)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Finds the byte index of the function body `{` or declaration `;` inside `tail`
+/// (the text following the parameter list `)`), skipping `needs { ... }` and `fails { ... }`.
+priv fn find_fn_body_brace(tail: str) -> Option<u64> {
+    let n = tail.len()
+    let angle: i64 = 0
+    let paren: i64 = 0
+    let bracket: i64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = tail.byte(i)
+        if b == '<' {
+            angle += 1
+            i += 1
+        } else if b == '>' && angle > 0 {
+            angle -= 1
+            i += 1
+        } else if b == '(' {
+            paren += 1
+            i += 1
+        } else if b == ')' && paren > 0 {
+            paren -= 1
+            i += 1
+        } else if b == '[' {
+            bracket += 1
+            i += 1
+        } else if b == ']' && bracket > 0 {
+            bracket -= 1
+            i += 1
+        } else if angle == 0 && paren == 0 && bracket == 0 {
+            if matches_kw_at(tail, i, "needs") {
+                let after = skip_ws(tail, i + 5)
+                if after < n && tail.byte(after) == '{' {
+                    match skip_balanced_braces(tail, after) {
+                        .Some(next_i) => {
+                            i = next_i
+                            continue
+                        }
+                        .None => return .None,
+                    }
+                }
+            } else if matches_kw_at(tail, i, "fails") {
+                let after = skip_ws(tail, i + 5)
+                if after < n && tail.byte(after) == '{' {
+                    match skip_balanced_braces(tail, after) {
+                        .Some(next_i) => {
+                            i = next_i
+                            continue
+                        }
+                        .None => return .None,
+                    }
+                }
+            }
+            if b == '{' || b == ';' {
+                return .Some(i)
+            }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+priv fn parse_fn_tail(after_params: str) -> (str, Vec<str>) {
+    let body_pos = match find_fn_body_brace(after_params) {
+        .Some(p) => p,
+        .None => after_params.len(),
+    }
+    let header_tail = after_params[0..body_pos].trim()
+    let fails_types: Vec<str> = []
+    let n = header_tail.len()
+    let angle: i64 = 0
+    let paren: i64 = 0
+    let bracket: i64 = 0
+    let ret_end = n
+    let i: u64 = 0
+    while i < n {
+        let b = header_tail.byte(i)
+        if b == '<' {
+            angle += 1
+            i += 1
+        } else if b == '>' && angle > 0 {
+            angle -= 1
+            i += 1
+        } else if b == '(' {
+            paren += 1
+            i += 1
+        } else if b == ')' && paren > 0 {
+            paren -= 1
+            i += 1
+        } else if b == '[' {
+            bracket += 1
+            i += 1
+        } else if b == ']' && bracket > 0 {
+            bracket -= 1
+            i += 1
+        } else if angle == 0 && paren == 0 && bracket == 0 {
+            if matches_kw_at(header_tail, i, "needs") {
+                if ret_end == n {
+                    ret_end = i
+                }
+                let after = skip_ws(header_tail, i + 5)
+                if after < n && header_tail.byte(after) == '{' {
+                    match skip_balanced_braces(header_tail, after) {
+                        .Some(next_i) => {
+                            i = next_i
+                            continue
+                        }
+                        .None => break,
+                    }
+                }
+            } else if matches_kw_at(header_tail, i, "fails") {
+                if ret_end == n {
+                    ret_end = i
+                }
+                let after = skip_ws(header_tail, i + 5)
+                if after < n && header_tail.byte(after) == '{' {
+                    match skip_balanced_braces(header_tail, after) {
+                        .Some(next_i) => {
+                            let inner = header_tail[after + 1..next_i - 1].trim()
+                            for ft in split_top_level_commas_scan(inner) {
+                                if !ft.is_empty() {
+                                    fails_types.push(ft.clone())
+                                }
+                            }
+                            i = next_i
+                            continue
+                        }
+                        .None => break,
+                    }
+                }
+            } else if matches_kw_at(header_tail, i, "where") || matches_kw_at(header_tail, i, "requires") || matches_kw_at(header_tail, i, "ensures") {
+                if ret_end == n {
+                    ret_end = i
+                }
+            }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    let ret_section = header_tail[0..ret_end].trim()
+    let return_ty = "()"
+    if ret_section.starts_with("->") {
+        let candidate = ret_section[2..].trim()
+        if !candidate.is_empty() {
+            return_ty = candidate
+        }
+    }
+    (return_ty, move fails_types)
+}
+
+priv fn starts_fn_decl(trimmed: str) -> bool {
+    let cur = trimmed.clone()
+    if cur.starts_with("pub ") {
+        cur = cur[4..].trim()
+    } else if cur.starts_with("priv ") {
+        cur = cur[5..].trim()
+    }
+    if cur.starts_with("async ") {
+        cur = cur[6..].trim()
+    }
+    cur.starts_with("fn ")
+}
+
+priv fn fn_sig_is_complete(sig: str) -> bool {
+    let cur = sig.trim()
+    if cur.starts_with("pub ") {
+        cur = cur[4..].trim()
+    } else if cur.starts_with("priv ") {
+        cur = cur[5..].trim()
+    }
+    if cur.starts_with("async ") {
+        cur = cur[6..].trim()
+    }
+    if !cur.starts_with("fn ") {
+        return false
+    }
+    cur = cur[3..].trim()
+    let (first_ident, after_first) = read_ident(cur, 0)
+    if first_ident.is_empty() {
+        return false
+    }
+    let pos = skip_ws(cur, after_first)
+    if pos < cur.len() && cur.byte(pos) == '.' {
+        let (_, after_method) = read_ident(cur, pos + 1)
+        pos = skip_ws(cur, after_method)
+    }
+    let (_, _, after_tp) = parse_type_params(cur, pos)
+    pos = skip_ws(cur, after_tp)
+    if pos >= cur.len() || cur.byte(pos) != '(' {
+        return false
+    }
+    let depth: i64 = 0
+    let p_end = pos
+    while p_end < cur.len() {
+        let b = cur.byte(p_end)
+        if b == '(' {
+            depth += 1
+        } else if b == ')' {
+            depth -= 1
+            if depth == 0 {
+                break
+            }
+        }
+        p_end += 1
+    }
+    if p_end >= cur.len() {
+        return false
+    }
+    let after_params = cur[p_end + 1..].trim()
+    find_fn_body_brace(after_params).is_some()
+}
+
 priv fn parse_fn_header(
     line: str,
     ctx: FnParseCtx,
@@ -533,7 +913,7 @@ priv fn parse_fn_header(
         fn_name = method_name
         pos = skip_ws(cur, after_method)
     }
-    let (type_params, after_tp) = parse_type_params(cur, pos)
+    let (type_params, _, after_tp) = parse_type_params(cur, pos)
     pos = skip_ws(cur, after_tp)
     if pos >= cur.len() || cur.byte(pos) != '(' {
         return .None
@@ -561,77 +941,41 @@ priv fn parse_fn_header(
         let parts = split_top_level_commas_scan(params_body)
         for idx in 0u64..parts.len() {
             let p = parts[idx].trim()
-            if p == "self" || p == "&self" || p == "&mut self" || p == "mut self" || p == "move self" {
-                params.push(ParamSpec { name: "self", ty: owner_name.clone(), is_receiver: true })
+            if p == "self" || p == "&self" || p == "&mut self" || p == "mut self" || p == "move self" || p == "view self" || p == "view me" {
+                params.push(ParamSpec { name: "self", ty: owner_name.clone(), is_receiver: true, is_mut: false, is_move: false })
                 continue
             }
             match try { Option.Some(std.text.split_once(p, ":")?) } catch { std.NotFound { .. } => .None } {
                 .Some(pair) => {
-                    let raw_pname = pair.before.trim()
-                    let clean_pname = std.text.strip_prefix(raw_pname, "mut ") catch {
-                        std.NotFound { .. } => std.text.strip_prefix(raw_pname, "move ") catch {
-                            std.NotFound { .. } => raw_pname,
-                        },
+                    let clean_pname = pair.before.trim()
+                    let is_mut = false
+                    let is_move = false
+                    loop {
+                        if clean_pname.starts_with("mut ") {
+                            is_mut = true
+                            clean_pname = clean_pname[4..].trim()
+                        } else if clean_pname.starts_with("move ") {
+                            is_move = true
+                            clean_pname = clean_pname[5..].trim()
+                        } else if clean_pname.starts_with("view ") {
+                            clean_pname = clean_pname[5..].trim()
+                        } else {
+                            break
+                        }
                     }
                     let pname = clean_pname.trim()
                     let pty = pair.after.trim()
                     let is_recv = idx == 0 && (pname == "self" || pname == "me")
-                    params.push(ParamSpec { name: pname, ty: pty, is_receiver: is_recv })
+                    params.push(ParamSpec { name: pname, ty: pty, is_receiver: is_recv, is_mut: is_mut, is_move: is_move })
                 }
                 .None => {
-                    params.push(ParamSpec { name: p, ty: "unknown", is_receiver: false })
+                    params.push(ParamSpec { name: p, ty: "unknown", is_receiver: false, is_mut: false, is_move: false })
                 }
             }
         }
     }
     let after_params = cur[p_end + 1..].trim()
-    let return_ty = "()"
-    if after_params.starts_with("->") {
-        let ret_part = after_params[2..].trim()
-        let end = ret_part.len()
-        let r_angle: i64 = 0
-        let r_paren: i64 = 0
-        let r_bracket: i64 = 0
-        for i in 0u64..ret_part.len() {
-            let b = ret_part.byte(i)
-            if b == '<' {
-                r_angle += 1
-            } else if b == '>' && r_angle > 0 {
-                r_angle -= 1
-            } else if b == '(' {
-                r_paren += 1
-            } else if b == ')' && r_paren > 0 {
-                r_paren -= 1
-            } else if b == '[' {
-                r_bracket += 1
-            } else if b == ']' && r_bracket > 0 {
-                r_bracket -= 1
-            } else if r_angle == 0 && r_paren == 0 && r_bracket == 0 {
-                if b == '{' || b == ';' {
-                    end = i
-                    break
-                }
-            }
-        }
-        let candidate = ret_part[0..end].trim()
-        // Strip trailing Blood effect clauses `needs { ... }` / `fails { ... }` / `where ...`
-        let c_cut = candidate
-        match try { Option.Some(c_cut.find(" needs ")?) } catch { std.NotFound { .. } => .None } {
-            .Some(k) => c_cut = c_cut[0..k].trim(),
-            .None => {}
-        }
-        match try { Option.Some(c_cut.find(" fails ")?) } catch { std.NotFound { .. } => .None } {
-            .Some(k) => c_cut = c_cut[0..k].trim(),
-            .None => {}
-        }
-        match try { Option.Some(c_cut.find(" where ")?) } catch { std.NotFound { .. } => .None } {
-            .Some(k) => c_cut = c_cut[0..k].trim(),
-            .None => {}
-        }
-        if !c_cut.is_empty() {
-            return_ty = c_cut
-        }
-    }
+    let (return_ty, fails_types) = parse_fn_tail(after_params)
     let (docs, tags) = split_doc_and_tags(raw_docs, "$file:$fn_name")?
     .Some(FnSpec {
         name: fn_name,
@@ -643,6 +987,7 @@ priv fn parse_fn_header(
         type_params: move type_params,
         params: move params,
         return_ty: return_ty,
+        fails_types: move fails_types,
         docs: move docs,
         raw_tags: move tags,
     })
@@ -682,6 +1027,56 @@ priv fn find_struct_mut_index(structs: [StructSpec], ns: str, name: str) -> Opti
     .None
 }
 
+priv fn find_top_level_for(s: str) -> Option<u64> {
+    let n = s.len()
+    let angle: i64 = 0
+    let paren: i64 = 0
+    let bracket: i64 = 0
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if b == '<' {
+            angle += 1
+        } else if b == '>' && angle > 0 {
+            angle -= 1
+        } else if b == '(' {
+            paren += 1
+        } else if b == ')' && paren > 0 {
+            paren -= 1
+        } else if b == '[' {
+            bracket += 1
+        } else if b == ']' && bracket > 0 {
+            bracket -= 1
+        } else if angle == 0 && paren == 0 && bracket == 0 {
+            if b == '{' {
+                return .None
+            }
+            if matches_kw_at(s, i, "for") {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_inline_struct_fields(
+    body_text: str,
+    struct_name: str,
+    file: str,
+) -> Vec<FieldSpec> fails { CodegenError } {
+    let out: Vec<FieldSpec> = []
+    let trimmed_body = body_text.trim()
+    if trimmed_body.is_empty() {
+        return move out
+    }
+    for part in split_top_level_commas_scan(trimmed_body) {
+        match parse_field_line(part.trim(), [], struct_name, file)? {
+            .Some(field) => out.push(move field),
+            .None => {}
+        }
+    }
+    move out
+}
+
 /// Scans a single Blood (or Rust-shaped `impl`) source file for annotated structs,
 /// enums, struct fields, and functions, appending results to `structs` and `fns`.
 pub fn scan_source_into(
@@ -700,8 +1095,39 @@ pub fn scan_source_into(
     let in_impl = false
     let impl_depth: i64 = 0
     let impl_owner = ""
+    let in_fn_sig = false
+    let fn_sig_buf = ""
+    let fn_sig_docs: Vec<str> = []
+    let fn_sig_delta: i64 = 0
     for line in lines {
         let trimmed = line.trim()
+        if in_fn_sig {
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                continue
+            }
+            let piece = strip_line_comment(trimmed).trim()
+            if !piece.is_empty() {
+                fn_sig_buf = "$fn_sig_buf $piece"
+            }
+            fn_sig_delta += brace_delta(trimmed)
+            if fn_sig_is_complete(fn_sig_buf) {
+                let fn_ctx = FnParseCtx {
+                    ns: ns.clone(),
+                    impl_owner: if in_impl { impl_owner.clone() } else { "" },
+                    file: file.clone(),
+                }
+                match parse_fn_header(fn_sig_buf, fn_ctx, fn_sig_docs.view_of())? {
+                    .Some(fn_spec) => fns.push(move fn_spec),
+                    .None => {}
+                }
+                brace_depth += fn_sig_delta
+                in_fn_sig = false
+                fn_sig_buf = ""
+                fn_sig_docs.clear()
+                fn_sig_delta = 0
+            }
+            continue
+        }
         if trimmed.is_empty() {
             doc_buf.clear()
             continue
@@ -742,9 +1168,12 @@ pub fn scan_source_into(
                         file: s.file.clone(),
                         kind: s.kind,
                         type_params: s.type_params.clone(),
+                        type_param_bounds: s.type_param_bounds.clone(),
                         fields: move updated_fields,
                         docs: s.docs.clone(),
                         raw_tags: s.raw_tags.clone(),
+                        is_trait_impl: s.is_trait_impl,
+                        trait_name: s.trait_name.clone(),
                     }
                     structs.set(current_struct_idx, move updated) catch { std.NotFound { .. } => assert false }
                 }
@@ -779,9 +1208,32 @@ pub fn scan_source_into(
             if decl.starts_with("struct ") {
                 let rest = decl[7..].trim()
                 let (sname, after_name) = read_ident(rest, 0)
-                let (type_params, after_tp) = parse_type_params(rest, after_name)
-                let tail = rest[skip_ws(rest, after_tp)..].trim()
-                let kind: ItemKind = if tail.starts_with("(") { .StructTuple } else { .StructNamed }
+                let (type_params, type_param_bounds, after_tp) = parse_type_params(rest, after_name)
+                let tail_raw = rest[skip_ws(rest, after_tp)..].trim()
+                let tail = strip_line_comment(tail_raw).trim()
+                let kind: ItemKind = if tail.starts_with("(") {
+                    .StructTuple
+                } else if tail.starts_with("{") {
+                    .StructNamed
+                } else {
+                    .StructUnit
+                }
+                let inline_fields: Vec<FieldSpec> = []
+                let delta = brace_delta(trimmed)
+                if kind == .StructNamed {
+                    if delta == 0 {
+                        // Single-line struct: `pub struct Foo { pub a: str, pub b: f64 }`
+                        let inner_body = if tail.len() >= 2 && tail.byte(tail.len() - 1) == '}' {
+                            tail[1..tail.len() - 1].trim()
+                        } else {
+                            ""
+                        }
+                        inline_fields = parse_inline_struct_fields(inner_body, sname, file)?
+                    } else if tail.len() > 1 {
+                        // Opening line with trailing inline field(s): `pub struct Foo { pub a: str,`
+                        inline_fields = parse_inline_struct_fields(tail[1..].trim(), sname, file)?
+                    }
+                }
                 let (docs, tags) = split_doc_and_tags(doc_buf.view_of(), "$file:$sname")?
                 let qname = if ns.is_empty() { sname.clone() } else { "$ns.$sname" }
                 let spec = StructSpec {
@@ -791,13 +1243,15 @@ pub fn scan_source_into(
                     file: file.clone(),
                     kind: kind,
                     type_params: move type_params,
-                    fields: [],
+                    type_param_bounds: move type_param_bounds,
+                    fields: move inline_fields,
                     docs: move docs,
                     raw_tags: move tags,
+                    is_trait_impl: false,
+                    trait_name: "",
                 }
                 let idx = structs.len()
                 structs.push(move spec)
-                let delta = brace_delta(trimmed)
                 if kind == .StructNamed && delta > 0 {
                     in_struct = true
                     struct_depth = brace_depth + delta
@@ -810,7 +1264,7 @@ pub fn scan_source_into(
             if decl.starts_with("enum ") {
                 let rest = decl[5..].trim()
                 let (ename, after_name) = read_ident(rest, 0)
-                let (type_params, _) = parse_type_params(rest, after_name)
+                let (type_params, type_param_bounds, _) = parse_type_params(rest, after_name)
                 let (docs, tags) = split_doc_and_tags(doc_buf.view_of(), "$file:$ename")?
                 let qname = if ns.is_empty() { ename.clone() } else { "$ns.$ename" }
                 structs.push(StructSpec {
@@ -820,18 +1274,42 @@ pub fn scan_source_into(
                     file: file.clone(),
                     kind: .Enum,
                     type_params: move type_params,
+                    type_param_bounds: move type_param_bounds,
                     fields: [],
                     docs: move docs,
                     raw_tags: move tags,
+                    is_trait_impl: false,
+                    trait_name: "",
                 })
                 doc_buf.clear()
                 brace_depth += brace_delta(trimmed)
                 continue
             }
-            if decl.starts_with("impl ") {
-                let rest = decl[5..].trim()
-                let (impl_tp, after_tp) = parse_type_params(rest, 0)
-                let (owner, _) = read_ident(rest, skip_ws(rest, after_tp))
+            if decl.starts_with("impl ") || decl.starts_with("impl<") {
+                let rest = if decl.starts_with("impl ") {
+                    decl[5..].trim()
+                } else {
+                    decl[4..].trim()
+                }
+                let (impl_tp, impl_bounds, after_tp) = parse_type_params(rest, 0)
+                let impl_tail = rest[skip_ws(rest, after_tp)..].clone()
+                let impl_head = strip_line_comment(impl_tail).trim()
+                let is_trait_impl = false
+                let trait_name = ""
+                let owner = ""
+                match find_top_level_for(impl_head) {
+                    .Some(for_pos) => {
+                        is_trait_impl = true
+                        trait_name = impl_head[0..for_pos].trim()
+                        let after_for = impl_head[for_pos + 3..].trim()
+                        let (target_owner, _) = read_ident(after_for, 0)
+                        owner = target_owner
+                    }
+                    .None => {
+                        let (direct_owner, _) = read_ident(impl_head, 0)
+                        owner = direct_owner
+                    }
+                }
                 let (docs, tags) = split_doc_and_tags(doc_buf.view_of(), "$file:impl $owner")?
                 if has_tag(tags.view_of(), "expression_module") {
                     match find_struct_mut_index(structs.view_of(), ns, owner) {
@@ -849,6 +1327,10 @@ pub fn scan_source_into(
                             for tp in impl_tp {
                                 merged_tp.push(tp.clone())
                             }
+                            let merged_bounds = s.type_param_bounds.clone()
+                            for tb in impl_bounds {
+                                merged_bounds.push(tb.clone())
+                            }
                             let updated = StructSpec {
                                 name: s.name.clone(),
                                 qualified_name: s.qualified_name.clone(),
@@ -856,9 +1338,12 @@ pub fn scan_source_into(
                                 file: s.file.clone(),
                                 kind: s.kind,
                                 type_params: move merged_tp,
+                                type_param_bounds: move merged_bounds,
                                 fields: s.fields.clone(),
                                 docs: move merged_docs,
                                 raw_tags: move merged_tags,
+                                is_trait_impl: s.is_trait_impl || is_trait_impl,
+                                trait_name: if is_trait_impl { trait_name.clone() } else { s.trait_name.clone() },
                             }
                             structs.set(idx, move updated) catch { std.NotFound { .. } => assert false }
                         }
@@ -871,9 +1356,12 @@ pub fn scan_source_into(
                                 file: file.clone(),
                                 kind: .StructNamed,
                                 type_params: move impl_tp,
+                                type_param_bounds: move impl_bounds,
                                 fields: [],
                                 docs: move docs,
                                 raw_tags: move tags,
+                                is_trait_impl: is_trait_impl,
+                                trait_name: trait_name,
                             })
                         }
                     }
@@ -889,21 +1377,31 @@ pub fn scan_source_into(
                 continue
             }
         }
-        // Top-level or impl-block function declarations.
-        if brace_depth == 0 || (in_impl && brace_depth == impl_depth) {
-            let fn_ctx = FnParseCtx {
-                ns: ns.clone(),
-                impl_owner: if in_impl { impl_owner.clone() } else { "" },
-                file: file.clone(),
-            }
-            match parse_fn_header(trimmed, fn_ctx, doc_buf.view_of())? {
-                .Some(fn_spec) => {
-                    fns.push(move fn_spec)
-                    doc_buf.clear()
-                    brace_depth += brace_delta(trimmed)
-                    continue
+        // Top-level or impl-block function declarations (single-line or multi-line).
+        if (brace_depth == 0 || (in_impl && brace_depth == impl_depth)) && starts_fn_decl(trimmed) {
+            let clean_piece = strip_line_comment(trimmed).trim()
+            if fn_sig_is_complete(clean_piece) {
+                let fn_ctx = FnParseCtx {
+                    ns: ns.clone(),
+                    impl_owner: if in_impl { impl_owner.clone() } else { "" },
+                    file: file.clone(),
                 }
-                .None => {}
+                match parse_fn_header(clean_piece, fn_ctx, doc_buf.view_of())? {
+                    .Some(fn_spec) => {
+                        fns.push(move fn_spec)
+                        doc_buf.clear()
+                        brace_depth += brace_delta(trimmed)
+                        continue
+                    }
+                    .None => {}
+                }
+            } else {
+                in_fn_sig = true
+                fn_sig_buf = clean_piece
+                fn_sig_docs = doc_buf.clone()
+                fn_sig_delta = brace_delta(trimmed)
+                doc_buf.clear()
+                continue
             }
         }
         // Skip attribute lines like `@derive(...)` without clearing doc comments.
@@ -965,6 +1463,7 @@ pub fn scan_with_map(
                 type_params: f.type_params.clone(),
                 params: f.params.clone(),
                 return_ty: f.return_ty.clone(),
+                fails_types: f.fails_types.clone(),
                 docs: f.docs.clone(),
                 raw_tags: f.raw_tags.clone(),
             }

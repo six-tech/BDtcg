@@ -35,157 +35,587 @@ priv fn model_token_type(model: str) -> Option<str> {
         "Shadow" => .Some("shadow"),
         "Gradient" => .Some("gradient"),
         "Typography" => .Some("typography"),
+        "Blur" => .Some("dxn.dtcg.blur"),
         _ => .None,
     }
 }
 
-priv fn int_cast_suffix(seg: str) -> str {
-    match seg {
-        "f64" => "",
-        "f32" => ".to_f32()",
-        "i8" => ".to_i8()",
-        "i16" => ".to_i16()",
-        "i32" => ".to_i32()",
-        "i64" => ".to_i64()",
-        "i128" => ".to_i128()",
-        "isize" => ".to_i64()",
-        "u8" => ".to_u8()",
-        "u16" => ".to_u16()",
-        "u32" => ".to_u32()",
-        "u64" => ".to_u64()",
-        "u128" => ".to_u128()",
-        "usize" => ".to_u64()",
-        _ => "",
-    }
-}
-
-priv fn emit_arg_decoder(mut out: std.bytes.Bytes, idx: u64, raw_ty: str) -> bool {
+priv fn is_slice_param(raw_ty: str) -> bool {
     let t = strip_outer_parens(strip_ref_or_view(raw_ty))
-    let var_name = "__bdtcg_arg_$idx"
-    let human_idx = idx + 1
-
-    match option_inner(t) {
-        .Some(inner_raw) => {
-            let inner = strip_outer_parens(strip_ref_or_view(inner_raw))
-            let seg = last_path_segment(inner)
-            if seg == "f64" {
-                push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_opt_f64(args, $idx) {")
-                push_mod_line(mut out, "        .Ok(v) => v,")
-                push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
-                push_mod_line(mut out, "    }")
-                return true
-            }
-            if seg == "bool" {
-                push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_opt_bool(args, $idx) {")
-                push_mod_line(mut out, "        .Ok(v) => v,")
-                push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
-                push_mod_line(mut out, "    }")
-                return true
-            }
-            if seg == "str" || seg == "String" {
-                push_mod_line(mut out, "    let $var_name: Option<str> = match bdtcg_expressions.native_arg_at(args, $idx) {")
-                push_mod_line(mut out, "        .Null => .None,")
-                push_mod_line(mut out, "        .Str { value } => .Some(value),")
-                push_mod_line(mut out, "        _ => return .Err(.Type { message: \"argument $human_idx must be a string\" }),")
-                push_mod_line(mut out, "    }")
-                return true
-            }
-            match model_token_type(seg) {
-                .Some(tok_ty) => {
-                    push_mod_line(mut out, "    let $var_name: $t = match bdtcg_expressions.native_arg_at(args, $idx) {")
-                    push_mod_line(mut out, "        .Null => .None,")
-                    push_mod_line(mut out, "        _ => match bdtcg_expressions.native_arg_typed(args, $idx, \"$tok_ty\") {")
-                    push_mod_line(mut out, "            .Ok(.$seg { value }) => .Some(value),")
-                    push_mod_line(mut out, "            .Ok(_) => return .Err(.Type { message: \"argument $human_idx is not a valid $tok_ty\" }),")
-                    push_mod_line(mut out, "            .Err(e) => return .Err(e.clone()),")
-                    push_mod_line(mut out, "        },")
-                    push_mod_line(mut out, "    }")
-                    return true
-                }
-                .None => {}
-            }
-            push_mod_line(mut out, "    return .Err(.Type { message: \"argument $human_idx has unsupported type `$t`\" })")
-            return false
-        }
-        .None => {}
+    if t.len() < 2 || t.byte(0) != '[' || t.byte(t.len() - 1) != ']' {
+        return false
     }
-
-    let seg = last_path_segment(t)
-    if is_numeric_type(seg) {
-        let cast = int_cast_suffix(seg)
-        push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_f64(args, $idx) {")
-        push_mod_line(mut out, "        .Ok(n) => n$cast,")
-        push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
-        push_mod_line(mut out, "    }")
-        return true
-    }
-    if seg == "str" || seg == "String" {
-        push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_str(args, $idx) {")
-        push_mod_line(mut out, "        .Ok(s) => s,")
-        push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
-        push_mod_line(mut out, "    }")
-        return true
-    }
-    if seg == "bool" {
-        push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_at(args, $idx) {")
-        push_mod_line(mut out, "        .Bool { value } => value,")
-        push_mod_line(mut out, "        _ => return .Err(.Type { message: \"argument $human_idx must be a boolean\" }),")
-        push_mod_line(mut out, "    }")
-        return true
-    }
-    if seg == "Value" {
-        push_mod_line(mut out, "    let $var_name = bdtcg_expressions.native_arg_at(args, $idx)")
-        return true
-    }
-    match model_token_type(seg) {
-        .Some(tok_ty) => {
-            push_mod_line(mut out, "    let $var_name = match bdtcg_expressions.native_arg_typed(args, $idx, \"$tok_ty\") {")
-            push_mod_line(mut out, "        .Ok(.$seg { value }) => value,")
-            push_mod_line(mut out, "        .Ok(_) => return .Err(.Type { message: \"argument $human_idx is not a valid $tok_ty\" }),")
-            push_mod_line(mut out, "        .Err(e) => return .Err(e.clone()),")
-            push_mod_line(mut out, "    }")
-            return true
-        }
-        .None => {}
-    }
-    push_mod_line(mut out, "    return .Err(.Type { message: \"argument $human_idx has unsupported type `$t`\" })")
-    false
+    split_fixed_array(t).is_none()
 }
 
-priv fn encode_json_expr(val_expr: str, raw_ty: str) -> str {
+priv fn is_signed_int_seg(seg: str) -> bool {
+    seg == "i8" || seg == "i16" || seg == "i32" || seg == "i64" || seg == "isize"
+}
+
+priv fn is_unsigned_int_seg(seg: str) -> bool {
+    seg == "u8" || seg == "u16" || seg == "u32" || seg == "u64" || seg == "usize"
+}
+
+priv fn is_char_type(t: str, seg: str) -> bool {
+    let norm = strip_leading_colons(t).replace("::", ".")
+    seg == "char" || norm == "std.text.Char"
+}
+
+priv fn is_tuple_type(t: str) -> bool {
+    t.len() >= 2 && t.byte(0) == '(' && t.byte(t.len() - 1) == ')' && t != "()"
+}
+
+priv fn next_tmp(mut counter: u64) -> u64 {
+    let id = counter
+    counter += 1
+    id
+}
+
+/// Converts a Blood or Rust type spelling into a valid Blood concrete type
+/// expression suitable for local variable annotations (`Option<T>`, `Vec<T>`).
+priv fn blood_type_spelling(raw_ty: str) -> str {
     let t = strip_outer_parens(strip_ref_or_view(raw_ty))
     if t.is_empty() || t == "()" {
-        return ".Null"
+        return "()"
+    }
+    match option_inner(t) {
+        .Some(inner) => return "Option<${blood_type_spelling(inner)}>",
+        .None => {}
     }
     match split_generic_type(t) {
         .Some((head, inner)) => {
-            let seg = last_path_segment(head)
-            let inner_seg = last_path_segment(strip_outer_parens(strip_ref_or_view(inner)))
-            if seg == "Vec" && (inner_seg == "str" || inner_seg == "String") {
-                return "bdtcg.json_str_list($val_expr)"
+            let hseg = last_path_segment(head)
+            let gargs = split_top_level_commas(inner)
+            if hseg == "Vec" && gargs.len() == 1 {
+                return "Vec<${blood_type_spelling(gargs[0])}>"
             }
-            if seg == "Vec" && inner_seg == "Value" {
-                return "bdtcg.json_list_from_vec(move $val_expr)"
+            if hseg == "Box" && gargs.len() == 1 {
+                return "std.Box<${blood_type_spelling(gargs[0])}>"
             }
-            return val_expr.clone()
+            if (hseg == "Shared" || hseg == "Arc" || hseg == "Rc") && gargs.len() == 1 {
+                return "std.sync.Shared<${blood_type_spelling(gargs[0])}>"
+            }
+            let mapped: Vec<str> = []
+            for a in gargs {
+                mapped.push(blood_type_spelling(a))
+            }
+            let norm_head = strip_leading_colons(head).replace("::", ".")
+            let joined = std.text.join(mapped, ", ")
+            return "$norm_head<$joined>"
         }
         .None => {}
     }
+    if t.len() >= 2 && t.byte(0) == '[' && t.byte(t.len() - 1) == ']' {
+        match split_fixed_array(t) {
+            .Some((elem_ty, len_str)) => return "[${blood_type_spelling(elem_ty)}; $len_str]",
+            .None => {
+                let elem_ty = t[1..t.len() - 1].trim()
+                return "Vec<${blood_type_spelling(elem_ty)}>"
+            }
+        }
+    }
+    if is_tuple_type(t) {
+        let inner = t[1..t.len() - 1].trim()
+        let parts = split_top_level_commas(inner)
+        let mapped: Vec<str> = []
+        for p in parts {
+            mapped.push(blood_type_spelling(p))
+        }
+        let joined = std.text.join(mapped, ", ")
+        return "($joined)"
+    }
     let seg = last_path_segment(t)
+    if seg == "str" || seg == "String" {
+        return "str"
+    }
+    if seg == "usize" {
+        return "u64"
+    }
+    if seg == "isize" {
+        return "i64"
+    }
+    if is_char_type(t, seg) {
+        return "std.text.Char"
+    }
+    if seg == "Value" {
+        return "std.json.Value"
+    }
+    if seg == "LineHeight" {
+        return "bdtcg.LineHeight"
+    }
+    if model_token_type(seg).is_some() {
+        return "bdtcg.$seg"
+    }
+    strip_leading_colons(t).replace("::", ".")
+}
+
+/// Recursively emits statements decoding `val_expr` (`std.json.Value`) into a
+/// newly bound local `target_var` of Blood type `raw_ty` (slices `[T]` decode
+/// into `Vec<T>` so the call site passes `.view_of()`).
+priv fn emit_decode_value(
+    mut out: std.bytes.Bytes,
+    mut counter: u64,
+    target_var: str,
+    val_expr: str,
+    raw_ty: str,
+    human_idx: u64,
+    indent: str,
+) {
+    let t = strip_outer_parens(strip_ref_or_view(raw_ty))
+    let id = next_tmp(mut counter)
+
+    // Unit `()`
+    if t.is_empty() || t == "()" {
+        push_mod_line(mut out, "${indent}if !$val_expr.is_null() {")
+        push_mod_line(mut out, "$indent    return .Err(.Type { message: \"argument $human_idx must be null\" })")
+        push_mod_line(mut out, "$indent}")
+        push_mod_line(mut out, "${indent}let $target_var: () = ()")
+        return
+    }
+
+    // `Option<T>` for ANY `T`
+    match option_inner(t) {
+        .Some(inner_raw) => {
+            let opt_inner_var = "__bdtcg_oi_$id"
+            let inner_blood = blood_type_spelling(inner_raw)
+            push_mod_line(mut out, "${indent}let $target_var: Option<$inner_blood> = if !$val_expr.is_null() {")
+            emit_decode_value(mut out, mut counter, opt_inner_var, val_expr, inner_raw, human_idx, "$indent    ")
+            push_mod_line(mut out, "$indent    .Some($opt_inner_var)")
+            push_mod_line(mut out, "$indent} else {")
+            push_mod_line(mut out, "$indent    .None")
+            push_mod_line(mut out, "$indent}")
+            return
+        }
+        .None => {}
+    }
+
+    // Generic wrappers: `Box<T>`, `Shared<T>`, `Vec<T>`
+    match split_generic_type(t) {
+        .Some((head, inner)) => {
+            let hseg = last_path_segment(head)
+            let gargs = split_top_level_commas(inner)
+            if hseg == "Box" && gargs.len() == 1 {
+                let inner_var = "__bdtcg_bx_$id"
+                emit_decode_value(mut out, mut counter, inner_var, val_expr, gargs[0], human_idx, indent)
+                push_mod_line(mut out, "${indent}let $target_var = std.Box.new(move $inner_var)")
+                return
+            }
+            if (hseg == "Shared" || hseg == "Arc" || hseg == "Rc") && gargs.len() == 1 {
+                let inner_var = "__bdtcg_sh_$id"
+                emit_decode_value(mut out, mut counter, inner_var, val_expr, gargs[0], human_idx, indent)
+                push_mod_line(mut out, "${indent}let $target_var = std.sync.Shared.new(move $inner_var)")
+                return
+            }
+            if hseg == "Vec" && gargs.len() == 1 {
+                let items_var = "__bdtcg_items_$id"
+                let vec_var = "__bdtcg_vec_$id"
+                let len_var = "__bdtcg_len_$id"
+                let idx_var = "__bdtcg_i_$id"
+                let elem_raw = "__bdtcg_eraw_$id"
+                let elem_var = "__bdtcg_el_$id"
+                let elem_blood = blood_type_spelling(gargs[0])
+                push_mod_line(mut out, "${indent}let $target_var = match $val_expr {")
+                push_mod_line(mut out, "$indent    .List { items: $items_var } => {")
+                push_mod_line(mut out, "$indent        let $vec_var: Vec<$elem_blood> = []")
+                push_mod_line(mut out, "$indent        let $len_var = std.buf.len<std.json.Value>($items_var)")
+                push_mod_line(mut out, "$indent        for $idx_var in 0u64..$len_var {")
+                push_mod_line(mut out, "$indent            let $elem_raw = std.buf.get<std.json.Value>($items_var, $idx_var)")
+                emit_decode_value(mut out, mut counter, elem_var, elem_raw, gargs[0], human_idx, "$indent            ")
+                push_mod_line(mut out, "$indent            $vec_var.push(move $elem_var)")
+                push_mod_line(mut out, "$indent        }")
+                push_mod_line(mut out, "$indent        move $vec_var")
+                push_mod_line(mut out, "$indent    }")
+                push_mod_line(mut out, "$indent    _ => return .Err(.Type { message: \"argument $human_idx must be an array\" }),")
+                push_mod_line(mut out, "$indent}")
+                return
+            }
+        }
+        .None => {}
+    }
+
+    // Fixed array `[T; N]` or slice `[T]`
+    if t.len() >= 2 && t.byte(0) == '[' && t.byte(t.len() - 1) == ']' {
+        match split_fixed_array(t) {
+            .Some((elem_ty, len_str)) => {
+                let items_var = "__bdtcg_items_$id"
+                let n_val = std.num.parse_u64(len_str) catch {
+                    std.Malformed { .. } => 0,
+                    std.Overflow { .. } => 0,
+                }
+                push_mod_line(mut out, "${indent}let $target_var = match $val_expr {")
+                push_mod_line(mut out, "$indent    .List { items: $items_var } => {")
+                push_mod_line(mut out, "$indent        if std.buf.len<std.json.Value>($items_var) != ${n_val}u64 {")
+                push_mod_line(mut out, "$indent            return .Err(.Type { message: \"argument $human_idx must be an array of length $n_val\" })")
+                push_mod_line(mut out, "$indent        }")
+                let elem_vars: Vec<str> = []
+                for k in 0u64..n_val {
+                    let k_raw = "__bdtcg_ar_${id}_$k"
+                    let k_var = "__bdtcg_ae_${id}_$k"
+                    push_mod_line(mut out, "$indent        let $k_raw = std.buf.get<std.json.Value>($items_var, ${k}u64)")
+                    emit_decode_value(mut out, mut counter, k_var, k_raw, elem_ty, human_idx, "$indent        ")
+                    elem_vars.push(k_var)
+                }
+                let joined = std.text.join(elem_vars, ", ")
+                push_mod_line(mut out, "$indent        [$joined]")
+                push_mod_line(mut out, "$indent    }")
+                push_mod_line(mut out, "$indent    _ => return .Err(.Type { message: \"argument $human_idx must be an array of length $n_val\" }),")
+                push_mod_line(mut out, "$indent}")
+                return
+            }
+            .None => {
+                // Slice `[T]` -> decode as `Vec<T>`, call site passes `.view_of()`
+                let elem_ty = t[1..t.len() - 1].trim()
+                emit_decode_value(mut out, mut counter, target_var, val_expr, "Vec<$elem_ty>", human_idx, indent)
+                return
+            }
+        }
+    }
+
+    // Tuple `(A, B, ...)`
+    if is_tuple_type(t) {
+        let inner = t[1..t.len() - 1].trim()
+        let parts = split_top_level_commas(inner)
+        let arity = parts.len()
+        let items_var = "__bdtcg_items_$id"
+        push_mod_line(mut out, "${indent}let $target_var = match $val_expr {")
+        push_mod_line(mut out, "$indent    .List { items: $items_var } => {")
+        push_mod_line(mut out, "$indent        if std.buf.len<std.json.Value>($items_var) != ${arity}u64 {")
+        push_mod_line(mut out, "$indent            return .Err(.Type { message: \"argument $human_idx must be an array of length $arity\" })")
+        push_mod_line(mut out, "$indent        }")
+        let elem_vars: Vec<str> = []
+        for k in 0u64..arity {
+            let k_raw = "__bdtcg_tr_${id}_$k"
+            let k_var = "__bdtcg_te_${id}_$k"
+            push_mod_line(mut out, "$indent        let $k_raw = std.buf.get<std.json.Value>($items_var, ${k}u64)")
+            emit_decode_value(mut out, mut counter, k_var, k_raw, parts[k], human_idx, "$indent        ")
+            elem_vars.push(k_var)
+        }
+        let joined = std.text.join(elem_vars, ", ")
+        push_mod_line(mut out, "$indent        ($joined)")
+        push_mod_line(mut out, "$indent    }")
+        push_mod_line(mut out, "$indent    _ => return .Err(.Type { message: \"argument $human_idx must be an array of length $arity\" }),")
+        push_mod_line(mut out, "$indent}")
+        return
+    }
+
+    let seg = last_path_segment(t)
+
+    // `f64`
     if seg == "f64" {
-        "bdtcg.json_number($val_expr)"
-    } else if is_numeric_type(seg) {
-        "bdtcg.json_number($val_expr.to_f64())"
-    } else if seg == "str" || seg == "String" {
-        "bdtcg.json_str($val_expr)"
+        push_mod_line(mut out, "${indent}let $target_var = match $val_expr.as_f64() {")
+        push_mod_line(mut out, "$indent    .Some(__n_$id) => if std.f64.is_finite(__n_$id) {")
+        push_mod_line(mut out, "$indent        __n_$id")
+        push_mod_line(mut out, "$indent    } else {")
+        push_mod_line(mut out, "$indent        return .Err(.Type { message: \"argument $human_idx must be a finite number\" })")
+        push_mod_line(mut out, "$indent    },")
+        push_mod_line(mut out, "$indent    .None => return .Err(.Type { message: \"argument $human_idx must be a number\" }),")
+        push_mod_line(mut out, "$indent}")
+        return
+    }
+
+    // `f32`
+    if seg == "f32" {
+        push_mod_line(mut out, "${indent}let $target_var = match $val_expr.as_f64() {")
+        push_mod_line(mut out, "$indent    .Some(__n_$id) => {")
+        push_mod_line(mut out, "$indent        let __f_$id = __n_$id.to_f32()")
+        push_mod_line(mut out, "$indent        if std.f32.is_finite(__f_$id) {")
+        push_mod_line(mut out, "$indent            __f_$id")
+        push_mod_line(mut out, "$indent        } else {")
+        push_mod_line(mut out, "$indent            return .Err(.Type { message: \"argument $human_idx is out of f32 range\" })")
+        push_mod_line(mut out, "$indent        }")
+        push_mod_line(mut out, "$indent    }")
+        push_mod_line(mut out, "$indent    .None => return .Err(.Type { message: \"argument $human_idx must be a number\" }),")
+        push_mod_line(mut out, "$indent}")
+        return
+    }
+
+    // Checked signed integers (`i8`, `i16`, `i32`, `i64`, `isize`)
+    if is_signed_int_seg(seg) {
+        let wide_var = "__bdtcg_si_$id"
+        push_mod_line(mut out, "${indent}let $wide_var = match $val_expr.as_i64() {")
+        push_mod_line(mut out, "$indent    .Some(__v_$id) => __v_$id,")
+        push_mod_line(mut out, "$indent    .None => match $val_expr.as_f64() {")
+        push_mod_line(mut out, "$indent        .Some(__f_$id) => if std.f64.is_finite(__f_$id) && std.f64.fract(__f_$id) == 0.0 && std.f64.abs(__f_$id) <= 9_007_199_254_740_992.0 {")
+        push_mod_line(mut out, "$indent            __f_$id.to_i64()")
+        push_mod_line(mut out, "$indent        } else {")
+        push_mod_line(mut out, "$indent            return .Err(.Type { message: \"argument $human_idx must be an integer ($seg)\" })")
+        push_mod_line(mut out, "$indent        },")
+        push_mod_line(mut out, "$indent        .None => return .Err(.Type { message: \"argument $human_idx must be an integer ($seg)\" }),")
+        push_mod_line(mut out, "$indent    },")
+        push_mod_line(mut out, "$indent}")
+        if seg == "i64" || seg == "isize" {
+            push_mod_line(mut out, "${indent}let $target_var = $wide_var")
+        } else {
+            push_mod_line(mut out, "${indent}if $wide_var < std.$seg.MIN.to_i64() || $wide_var > std.$seg.MAX.to_i64() {")
+            push_mod_line(mut out, "$indent    return .Err(.Type { message: \"argument $human_idx is out of $seg range\" })")
+            push_mod_line(mut out, "$indent}")
+            push_mod_line(mut out, "${indent}let $target_var = $wide_var.to_$seg()")
+        }
+        return
+    }
+
+    // Checked unsigned integers (`u8`, `u16`, `u32`, `u64`, `usize`)
+    if is_unsigned_int_seg(seg) {
+        let wide_var = "__bdtcg_ui_$id"
+        push_mod_line(mut out, "${indent}let $wide_var = match $val_expr.as_u64() {")
+        push_mod_line(mut out, "$indent    .Some(__v_$id) => __v_$id,")
+        push_mod_line(mut out, "$indent    .None => match $val_expr.as_f64() {")
+        push_mod_line(mut out, "$indent        .Some(__f_$id) => if std.f64.is_finite(__f_$id) && std.f64.fract(__f_$id) == 0.0 && __f_$id >= 0.0 && __f_$id <= 9_007_199_254_740_992.0 {")
+        push_mod_line(mut out, "$indent            __f_$id.to_u64()")
+        push_mod_line(mut out, "$indent        } else {")
+        push_mod_line(mut out, "$indent            return .Err(.Type { message: \"argument $human_idx must be a non-negative integer ($seg)\" })")
+        push_mod_line(mut out, "$indent        },")
+        push_mod_line(mut out, "$indent        .None => return .Err(.Type { message: \"argument $human_idx must be a non-negative integer ($seg)\" }),")
+        push_mod_line(mut out, "$indent    },")
+        push_mod_line(mut out, "$indent}")
+        if seg == "u64" || seg == "usize" {
+            push_mod_line(mut out, "${indent}let $target_var = $wide_var")
+        } else {
+            push_mod_line(mut out, "${indent}if $wide_var > std.$seg.MAX.to_u64() {")
+            push_mod_line(mut out, "$indent    return .Err(.Type { message: \"argument $human_idx is out of $seg range\" })")
+            push_mod_line(mut out, "$indent}")
+            push_mod_line(mut out, "${indent}let $target_var = $wide_var.to_$seg()")
+        }
+        return
+    }
+
+    // `str` / `String`
+    if seg == "str" || seg == "String" {
+        push_mod_line(mut out, "${indent}let $target_var = match $val_expr.as_str() {")
+        push_mod_line(mut out, "$indent    .Some(__s_$id) => __s_$id,")
+        push_mod_line(mut out, "$indent    .None => return .Err(.Type { message: \"argument $human_idx must be a string\" }),")
+        push_mod_line(mut out, "$indent}")
+        return
+    }
+
+    // `bool`
+    if seg == "bool" {
+        push_mod_line(mut out, "${indent}let $target_var = match $val_expr.as_bool() {")
+        push_mod_line(mut out, "$indent    .Some(__b_$id) => __b_$id,")
+        push_mod_line(mut out, "$indent    .None => return .Err(.Type { message: \"argument $human_idx must be a boolean\" }),")
+        push_mod_line(mut out, "$indent}")
+        return
+    }
+
+    // `char` / `std.text.Char` (1-scalar UTF-8 string)
+    if is_char_type(t, seg) {
+        push_mod_line(mut out, "${indent}let $target_var = match $val_expr.as_str() {")
+        push_mod_line(mut out, "$indent    .Some(__cs_$id) => {")
+        push_mod_line(mut out, "$indent        if __cs_$id.is_empty() {")
+        push_mod_line(mut out, "$indent            return .Err(.Type { message: \"argument $human_idx must be a single character string\" })")
+        push_mod_line(mut out, "$indent        }")
+        push_mod_line(mut out, "$indent        let __cd_$id = std.text.decode_char(__cs_$id, 0)")
+        push_mod_line(mut out, "$indent        if __cd_$id.len != __cs_$id.len() {")
+        push_mod_line(mut out, "$indent            return .Err(.Type { message: \"argument $human_idx must be a single character string\" })")
+        push_mod_line(mut out, "$indent        }")
+        push_mod_line(mut out, "$indent        __cd_$id.c")
+        push_mod_line(mut out, "$indent    }")
+        push_mod_line(mut out, "$indent    .None => return .Err(.Type { message: \"argument $human_idx must be a single character string\" }),")
+        push_mod_line(mut out, "$indent}")
+        return
+    }
+
+    // `std.json.Value`
+    if seg == "Value" {
+        push_mod_line(mut out, "${indent}let $target_var = $val_expr.clone()")
+        return
+    }
+
+    // `LineHeight` (number or Dimension)
+    if seg == "LineHeight" {
+        push_mod_line(mut out, "${indent}let $target_var: bdtcg.LineHeight = match $val_expr.as_f64() {")
+        push_mod_line(mut out, "$indent    .Some(__m_$id) => if std.f64.is_finite(__m_$id) {")
+        push_mod_line(mut out, "$indent        .Multiplier { value: __m_$id }")
+        push_mod_line(mut out, "$indent    } else {")
+        push_mod_line(mut out, "$indent        return .Err(.Type { message: \"argument $human_idx must be a finite number or dimension\" })")
+        push_mod_line(mut out, "$indent    },")
+        push_mod_line(mut out, "$indent    .None => {")
+        push_mod_line(mut out, "$indent        let __d_$id = bdtcg.Dimension.from_json($val_expr) catch {")
+        push_mod_line(mut out, "$indent            __e_$id => return .Err(.Type { message: \"argument $human_idx is not a valid lineHeight: $${__e_$id.to_str()}\" }),")
+        push_mod_line(mut out, "$indent        }")
+        push_mod_line(mut out, "$indent        .Dimension { value: __d_$id }")
+        push_mod_line(mut out, "$indent    }")
+        push_mod_line(mut out, "$indent}")
+        return
+    }
+
+    // All 12 core DTCG models + `Blur`
+    match model_token_type(seg) {
+        .Some(tok_ty) => {
+            push_mod_line(mut out, "${indent}let $target_var = bdtcg.$seg.from_json($val_expr) catch {")
+            push_mod_line(mut out, "$indent    __e_$id => return .Err(.Type { message: \"argument $human_idx is not a valid $tok_ty: $${__e_$id.to_str()}\" }),")
+            push_mod_line(mut out, "$indent}")
+            return
+        }
+        .None => {}
+    }
+
+    // Custom structs implementing `T.from_json(value: std.json.Value) -> T fails { E }`
+    let blood_ty = strip_leading_colons(t).replace("::", ".")
+    push_mod_line(mut out, "${indent}let $target_var = $blood_ty.from_json($val_expr) catch {")
+    push_mod_line(mut out, "$indent    __e_$id => return .Err(.Type { message: \"argument $human_idx is not a valid $blood_ty: $${__e_$id.to_str()}\" }),")
+    push_mod_line(mut out, "$indent}")
+}
+
+/// Recursively emits statements encoding local `val_local` of Blood type `raw_ty`
+/// into a newly bound `target_var: std.json.Value`.
+priv fn emit_encode_value(
+    mut out: std.bytes.Bytes,
+    mut counter: u64,
+    target_var: str,
+    val_local: str,
+    raw_ty: str,
+    is_borrowed: bool,
+    indent: str,
+) {
+    let t = strip_outer_parens(strip_ref_or_view(raw_ty))
+    let id = next_tmp(mut counter)
+
+    if t.is_empty() || t == "()" {
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_null()")
+        return
+    }
+
+    // `Option<T>`
+    match option_inner(t) {
+        .Some(inner_raw) => {
+            let opt_var = "__bdtcg_ov_$id"
+            let enc_var = "__bdtcg_oe_$id"
+            let match_scrut = if is_borrowed { val_local.clone() } else { "move $val_local" }
+            push_mod_line(mut out, "${indent}let $target_var = match $match_scrut {")
+            push_mod_line(mut out, "$indent    .None => bdtcg.json_null(),")
+            push_mod_line(mut out, "$indent    .Some($opt_var) => {")
+            emit_encode_value(mut out, mut counter, enc_var, opt_var, inner_raw, is_borrowed, "$indent        ")
+            push_mod_line(mut out, "$indent        $enc_var")
+            push_mod_line(mut out, "$indent    }")
+            push_mod_line(mut out, "$indent}")
+            return
+        }
+        .None => {}
+    }
+
+    // Generic containers: `Box<T>`, `Vec<T>`
+    match split_generic_type(t) {
+        .Some((head, inner)) => {
+            let hseg = last_path_segment(head)
+            let gargs = split_top_level_commas(inner)
+            if hseg == "Box" && gargs.len() == 1 {
+                let bx_var = "__bdtcg_bu_$id"
+                if is_borrowed {
+                    push_mod_line(mut out, "${indent}let $bx_var = $val_local.get()")
+                } else {
+                    push_mod_line(mut out, "${indent}let $bx_var = $val_local.take()")
+                }
+                emit_encode_value(mut out, mut counter, target_var, bx_var, gargs[0], false, indent)
+                return
+            }
+            if hseg == "Vec" && gargs.len() == 1 {
+                let inner_t = strip_outer_parens(strip_ref_or_view(gargs[0]))
+                let inner_seg = last_path_segment(inner_t)
+                if inner_seg == "str" || inner_seg == "String" {
+                    push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_str_list($val_local)")
+                    return
+                }
+                if inner_seg == "Value" && !is_borrowed {
+                    push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_list_from_vec(move $val_local)")
+                    return
+                }
+                let items_var = "__bdtcg_elist_$id"
+                let el_var = "__bdtcg_eel_$id"
+                let enc_var = "__bdtcg_eenc_$id"
+                let iter_src = if is_borrowed { val_local.clone() } else { "move $val_local" }
+                push_mod_line(mut out, "${indent}let $items_var: Vec<std.json.Value> = []")
+                push_mod_line(mut out, "${indent}for $el_var in $iter_src {")
+                emit_encode_value(mut out, mut counter, enc_var, el_var, gargs[0], is_borrowed, "$indent    ")
+                push_mod_line(mut out, "$indent    $items_var.push(move $enc_var)")
+                push_mod_line(mut out, "$indent}")
+                push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_list_from_vec(move $items_var)")
+                return
+            }
+        }
+        .None => {}
+    }
+
+    // Slice `[T]` or fixed array `[T; N]`
+    if t.len() >= 2 && t.byte(0) == '[' && t.byte(t.len() - 1) == ']' {
+        let elem_ty = match split_fixed_array(t) {
+            .Some((et, _)) => et,
+            .None => t[1..t.len() - 1].trim(),
+        }
+        let items_var = "__bdtcg_elist_$id"
+        let el_var = "__bdtcg_eel_$id"
+        let enc_var = "__bdtcg_eenc_$id"
+        push_mod_line(mut out, "${indent}let $items_var: Vec<std.json.Value> = []")
+        push_mod_line(mut out, "${indent}for $el_var in $val_local {")
+        emit_encode_value(mut out, mut counter, enc_var, el_var, elem_ty, true, "$indent    ")
+        push_mod_line(mut out, "$indent    $items_var.push(move $enc_var)")
+        push_mod_line(mut out, "$indent}")
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_list_from_vec(move $items_var)")
+        return
+    }
+
+    // Tuple `(A, B, ...)`
+    if is_tuple_type(t) {
+        let inner = t[1..t.len() - 1].trim()
+        let parts = split_top_level_commas(inner)
+        let items_var = "__bdtcg_tlist_$id"
+        let binders: Vec<str> = []
+        for k in 0u64..parts.len() {
+            binders.push("__bdtcg_tp_${id}_$k")
+        }
+        let pat = std.text.join(binders, ", ")
+        let rhs = if is_borrowed { val_local.clone() } else { "move $val_local" }
+        push_mod_line(mut out, "${indent}let ($pat) = $rhs")
+        push_mod_line(mut out, "${indent}let $items_var: Vec<std.json.Value> = []")
+        for k in 0u64..parts.len() {
+            let bvar = "__bdtcg_tp_${id}_$k"
+            let evar = "__bdtcg_tpe_${id}_$k"
+            emit_encode_value(mut out, mut counter, evar, bvar, parts[k], is_borrowed, indent)
+            push_mod_line(mut out, "${indent}$items_var.push(move $evar)")
+        }
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_list_from_vec(move $items_var)")
+        return
+    }
+
+    let seg = last_path_segment(t)
+
+    if seg == "f64" {
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_number($val_local)")
+    } else if seg == "f32" {
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_number($val_local.to_f64())")
+    } else if seg == "i64" || seg == "isize" {
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_i64($val_local)")
+    } else if seg == "i8" || seg == "i16" || seg == "i32" {
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_i64($val_local.to_i64())")
+    } else if seg == "u64" || seg == "usize" {
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_u64($val_local)")
+    } else if seg == "u8" || seg == "u16" || seg == "u32" {
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_u64($val_local.to_u64())")
     } else if seg == "bool" {
-        "bdtcg.json_bool($val_expr)"
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_bool($val_local)")
+    } else if seg == "str" || seg == "String" {
+        if is_borrowed {
+            push_mod_line(mut out, "${indent}let __bdtcg_so_$id = $val_local.clone()")
+            push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_str(move __bdtcg_so_$id)")
+        } else {
+            push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_str(move $val_local)")
+        }
+    } else if is_char_type(t, seg) {
+        push_mod_line(mut out, "${indent}let __bdtcg_cs_$id = std.text.from_scalar($val_local)")
+        push_mod_line(mut out, "${indent}let $target_var = bdtcg.json_str(move __bdtcg_cs_$id)")
     } else if seg == "Value" {
-        val_expr.clone()
-    } else if is_value_model(seg) {
-        "$val_expr.to_json()"
+        if is_borrowed {
+            push_mod_line(mut out, "${indent}let $target_var = $val_local.clone()")
+        } else {
+            push_mod_line(mut out, "${indent}let $target_var = move $val_local")
+        }
+    } else if seg == "LineHeight" {
+        push_mod_line(mut out, "${indent}let $target_var = match $val_local {")
+        push_mod_line(mut out, "$indent    .Multiplier { value: __lhm_$id } => bdtcg.json_number(__lhm_$id),")
+        push_mod_line(mut out, "$indent    .Dimension { value: __lhd_$id } => __lhd_$id.to_json(),")
+        push_mod_line(mut out, "$indent}")
     } else {
-        "$val_expr.to_json()"
+        push_mod_line(mut out, "${indent}let $target_var = $val_local.to_json()")
     }
 }
 
@@ -206,6 +636,29 @@ priv fn wrapper_fn_name(owner_name: str, export_name: str) -> str {
     "__bdtcg_wrap_${clean_owner}_$clean_export"
 }
 
+priv fn emit_fails_catch(mut out: std.bytes.Bytes, fails_types: [str], indent: str) {
+    if fails_types.len() == 1 {
+        let err_seg = last_path_segment(strip_outer_parens(strip_ref_or_view(fails_types[0])))
+        if err_seg == "NativeError" {
+            push_mod_line(mut out, "$indent    __bdtcg_ferr => return .Err(__bdtcg_ferr),")
+        } else if err_seg == "str" || err_seg == "String" {
+            push_mod_line(mut out, "$indent    __bdtcg_ferr => return .Err(.Error { message: __bdtcg_ferr }),")
+        } else {
+            push_mod_line(mut out, "$indent    __bdtcg_ferr => return .Err(.Error { message: __bdtcg_ferr.to_str() }),")
+        }
+        return
+    }
+    for ft in fails_types {
+        let blood_ft = strip_leading_colons(strip_outer_parens(ft)).replace("::", ".")
+        let err_seg = last_path_segment(blood_ft)
+        if err_seg == "NativeError" {
+            push_mod_line(mut out, "$indent    __bdtcg_ferr => return .Err(__bdtcg_ferr),")
+            return
+        }
+        push_mod_line(mut out, "$indent    $blood_ft { .. } => return .Err(.Error { message: \"$blood_ft\" }),")
+    }
+}
+
 priv fn emit_export_wrapper(mut out: std.bytes.Bytes, owner: str, owner_name: str, exp: ValidatedExportFn) {
     let wname = wrapper_fn_name(owner_name, exp.export_name)
     let args_param = if exp.params.is_empty() { "_args" } else { "args" }
@@ -213,41 +666,78 @@ priv fn emit_export_wrapper(mut out: std.bytes.Bytes, owner: str, owner_name: st
         mut out,
         "priv fn $wname($args_param: [std.json.Value]) -> Result<std.json.Value, bdtcg_expressions.NativeError> {",
     )
-    let all_supported = true
+    let counter: u64 = 0
     let call_args: Vec<str> = []
     for idx in 0u64..exp.params.len() {
         let p = exp.params[idx]
-        if !emit_arg_decoder(mut out, idx, p.ty) {
-            all_supported = false
-            break
+        let raw_var = "__bdtcg_raw_$idx"
+        let arg_var = "__bdtcg_arg_$idx"
+        push_mod_line(mut out, "    let $raw_var = bdtcg_expressions.native_arg_at(args, $idx)")
+        emit_decode_value(mut out, mut counter, arg_var, raw_var, p.ty, idx + 1, "    ")
+        if is_slice_param(p.ty) {
+            call_args.push("$arg_var.view_of()")
+        } else if p.is_move {
+            call_args.push("move $arg_var")
+        } else if p.is_mut {
+            call_args.push("mut $arg_var")
+        } else {
+            call_args.push(arg_var)
         }
-        call_args.push("__bdtcg_arg_$idx")
     }
-    if all_supported {
-        let args_str = std.text.join(call_args, ", ")
-        let call = "$owner.${exp.blood_name}($args_str)"
-        if exp.return_ty.trim() == "()" {
-            push_mod_line(mut out, "    $call")
-            push_mod_line(mut out, "    .Ok(.Null)")
-        } else if exp.is_result {
-            let ok_encoded = encode_json_expr("__bdtcg_res", exp.result_ok_ty)
-            let err_ty = result_err_type(exp.return_ty)
-            let err_seg = last_path_segment(strip_outer_parens(strip_ref_or_view(err_ty)))
-            let err_arm = if err_seg == "NativeError" {
-                ".Err(__bdtcg_err) => .Err(__bdtcg_err),"
-            } else if err_seg == "str" || err_seg == "String" {
-                ".Err(__bdtcg_err) => .Err(.Error { message: __bdtcg_err }),"
-            } else {
-                ".Err(__bdtcg_err) => .Err(.Error { message: __bdtcg_err.to_str() }),"
-            }
-            push_mod_line(mut out, "    match $call {")
-            push_mod_line(mut out, "        .Ok(__bdtcg_res) => .Ok($ok_encoded),")
-            push_mod_line(mut out, "        $err_arm")
+    let args_str = std.text.join(call_args, ", ")
+    let call = "$owner.${exp.blood_name}($args_str)"
+    let has_fails = !exp.fails_types.is_empty()
+    let is_unit = exp.return_ty.trim() == "()" || exp.return_ty.trim().is_empty()
+
+    if is_unit {
+        if has_fails {
+            push_mod_line(mut out, "    try {")
+            push_mod_line(mut out, "        $call?")
+            push_mod_line(mut out, "    } catch {")
+            emit_fails_catch(mut out, exp.fails_types.view_of(), "    ")
             push_mod_line(mut out, "    }")
         } else {
-            let encoded = encode_json_expr(call, exp.return_ty)
-            push_mod_line(mut out, "    .Ok($encoded)")
+            push_mod_line(mut out, "    $call")
         }
+        push_mod_line(mut out, "    .Ok(bdtcg.json_null())")
+    } else if exp.is_result {
+        if has_fails {
+            push_mod_line(mut out, "    let __bdtcg_raw_res = try {")
+            push_mod_line(mut out, "        $call?")
+            push_mod_line(mut out, "    } catch {")
+            emit_fails_catch(mut out, exp.fails_types.view_of(), "    ")
+            push_mod_line(mut out, "    }")
+        } else {
+            push_mod_line(mut out, "    let __bdtcg_raw_res = $call")
+        }
+        let err_ty = result_err_type(exp.return_ty)
+        let err_seg = last_path_segment(strip_outer_parens(strip_ref_or_view(err_ty)))
+        let err_arm = if err_seg == "NativeError" {
+            ".Err(__bdtcg_err) => .Err(__bdtcg_err),"
+        } else if err_seg == "str" || err_seg == "String" {
+            ".Err(__bdtcg_err) => .Err(.Error { message: __bdtcg_err }),"
+        } else {
+            ".Err(__bdtcg_err) => .Err(.Error { message: __bdtcg_err.to_str() }),"
+        }
+        push_mod_line(mut out, "    match move __bdtcg_raw_res {")
+        push_mod_line(mut out, "        .Ok(__bdtcg_res) => {")
+        emit_encode_value(mut out, mut counter, "__bdtcg_out", "__bdtcg_res", exp.result_ok_ty, false, "            ")
+        push_mod_line(mut out, "            .Ok(__bdtcg_out)")
+        push_mod_line(mut out, "        }")
+        push_mod_line(mut out, "        $err_arm")
+        push_mod_line(mut out, "    }")
+    } else {
+        if has_fails {
+            push_mod_line(mut out, "    let __bdtcg_res = try {")
+            push_mod_line(mut out, "        $call?")
+            push_mod_line(mut out, "    } catch {")
+            emit_fails_catch(mut out, exp.fails_types.view_of(), "    ")
+            push_mod_line(mut out, "    }")
+        } else {
+            push_mod_line(mut out, "    let __bdtcg_res = $call")
+        }
+        emit_encode_value(mut out, mut counter, "__bdtcg_out", "__bdtcg_res", exp.return_ty, false, "    ")
+        push_mod_line(mut out, "    .Ok(__bdtcg_out)")
     }
     push_mod_line(mut out, "}")
     push_mod_line(mut out, "")
@@ -290,20 +780,69 @@ pub fn emit_expr_module_fn(module: ValidatedExprModule, target_ns: str) -> str {
 }
 
 /// Emits a combined deterministic `.blood` file containing both token projection
-/// impls and expression module builders for a validated bundle.
+/// impls and expression module builders for a validated bundle, grouped by each
+/// item's namespace (falling back to `namespace_name` when an item has none).
 pub fn emit_generated_blood(namespace_name: str, bundle: ValidatedBundle) -> str {
     let out = std.bytes.Bytes.new()
     push_mod_line(mut out, "// Generated by bdtcg_gen -- do not edit manually.")
-    if !namespace_name.is_empty() {
-        push_mod_line(mut out, "namespace $namespace_name")
-    }
+    let groups: Vec<str> = []
+    let has_empty = false
     for spec in bundle.token_structs {
-        push_mod_line(mut out, "")
-        out.push_str(emit_token_struct_impl(spec, namespace_name))
+        if spec.namespace_name.is_empty() {
+            if namespace_name.is_empty() {
+                has_empty = true
+            } else if !groups.contains(namespace_name) {
+                groups.push(namespace_name.clone())
+            }
+        } else if !groups.contains(spec.namespace_name) {
+            groups.push(spec.namespace_name.clone())
+        }
     }
     for module in bundle.expr_modules {
-        push_mod_line(mut out, "")
-        out.push_str(emit_expr_module_fn(module, namespace_name))
+        if module.namespace_name.is_empty() {
+            if namespace_name.is_empty() {
+                has_empty = true
+            } else if !groups.contains(namespace_name) {
+                groups.push(namespace_name.clone())
+            }
+        } else if !groups.contains(module.namespace_name) {
+            groups.push(module.namespace_name.clone())
+        }
+    }
+    if has_empty {
+        for spec in bundle.token_structs {
+            if effective_ns_matches(spec.namespace_name, namespace_name, "") {
+                push_mod_line(mut out, "")
+                out.push_str(emit_token_struct_impl(spec, ""))
+            }
+        }
+        for module in bundle.expr_modules {
+            if effective_ns_matches(module.namespace_name, namespace_name, "") {
+                push_mod_line(mut out, "")
+                out.push_str(emit_expr_module_fn(module, ""))
+            }
+        }
+    }
+    for ns in groups {
+        if has_empty || groups[0] != ns {
+            push_mod_line(mut out, "")
+        }
+        push_mod_line(mut out, "namespace $ns")
+        for spec in bundle.token_structs {
+            if effective_ns_matches(spec.namespace_name, namespace_name, ns) {
+                push_mod_line(mut out, "")
+                out.push_str(emit_token_struct_impl(spec, ns))
+            }
+        }
+        for module in bundle.expr_modules {
+            if effective_ns_matches(module.namespace_name, namespace_name, ns) {
+                push_mod_line(mut out, "")
+                out.push_str(emit_expr_module_fn(module, ns))
+            }
+        }
+    }
+    if !has_empty && groups.is_empty() && !namespace_name.is_empty() {
+        push_mod_line(mut out, "namespace $namespace_name")
     }
     std.text.from_utf8_lossy(out.view_of())
 }
