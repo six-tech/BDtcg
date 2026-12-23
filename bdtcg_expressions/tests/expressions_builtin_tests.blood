@@ -1,0 +1,127 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_builtin.rs` (4 tests).
+
+priv fn ebi_eval_with(
+    token_type: str,
+    snapshot_json: str,
+    js: str,
+    rt_opts: bdtcg.RuntimeOptions,
+) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let q = ets_quote(js)
+    let doc = """
+{
+  "computed": {
+    "$$type": "$token_type",
+    "$$value": $snapshot_json,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { "dxn.dtcg": "dtcg" },
+        "js": $q
+      }
+    }
+  }
+}
+"""
+    let tokens = ets_resolve_json(doc, ExpressionOptions.default(), rt_opts)?
+    ets_token_value(tokens, "computed")
+}
+
+priv fn ebi_eval(token_type: str, snapshot_json: str, js: str) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    ebi_eval_with(token_type, snapshot_json, js, bdtcg.RuntimeOptions.default())?
+}
+
+priv fn ebi_num(js: str) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    ebi_eval("number", "0", js)?
+}
+
+priv fn ebi_text(js: str) -> str needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    ebi_eval("fontFamily", "\"x\"", js)?.as_str() ?? ""
+}
+
+test "expressions_builtin: constructors return valid dtcg values" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let dim = "{\"value\":0,\"unit\":\"px\"}"
+        let dur = "{\"value\":0,\"unit\":\"ms\"}"
+        assert bdtcg.json_eq(ebi_eval("dimension", dim, "dtcg.px(4)")?, ets_parse("{\"value\":4,\"unit\":\"px\"}"))
+        assert bdtcg.json_eq(ebi_eval("dimension", dim, "dtcg.rem(1.5)")?, ets_parse("{\"value\":1.5,\"unit\":\"rem\"}"))
+        assert bdtcg.json_eq(ebi_eval("dimension", dim, "dtcg.dimension(2, 'rem')")?, ets_parse("{\"value\":2,\"unit\":\"rem\"}"))
+        assert bdtcg.json_eq(ebi_eval("duration", dur, "dtcg.ms(150)")?, ets_parse("{\"value\":150,\"unit\":\"ms\"}"))
+        assert bdtcg.json_eq(ebi_eval("duration", dur, "dtcg.s(0.2)")?, ets_parse("{\"value\":0.2,\"unit\":\"s\"}"))
+        assert bdtcg.json_eq(ebi_eval("duration", dur, "dtcg.duration(2, 's')")?, ets_parse("{\"value\":2,\"unit\":\"s\"}"))
+
+        let named = """
+{
+  "computed": {
+    "$$type": "dimension",
+    "$$value": {"value":0,"unit":"px"},
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { "dxn.dtcg": ["px", "rem"] },
+        "js": "px(rem(2).value * 8)"
+      }
+    }
+  }
+}
+"""
+        let tokens = ets_resolve_default(named)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "computed"), ets_parse("{\"value\":16,\"unit\":\"px\"}"))
+    }
+}
+
+test "expressions_builtin: conversions rounding and clamping" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(ebi_num("dtcg.toPx(dtcg.rem(1.5), 16)")?, bdtcg.json_i64(24))
+        assert bdtcg.json_eq(ebi_num("dtcg.toPx({ value: 12, unit: 'px' }, 16)")?, bdtcg.json_i64(12))
+        assert bdtcg.json_eq(ebi_num("dtcg.toMillis(dtcg.s(0.25))")?, bdtcg.json_i64(250))
+        assert bdtcg.json_eq(ebi_num("dtcg.toMillis({ value: 80, unit: 'ms' })")?, bdtcg.json_i64(80))
+        assert bdtcg.json_eq(ebi_num("dtcg.round(13, 4)")?, bdtcg.json_i64(12))
+        assert bdtcg.json_eq(ebi_num("dtcg.round(14, 4)")?, bdtcg.json_i64(16))
+        assert bdtcg.json_eq(ebi_num("dtcg.round(1.26, 0.25)")?, ets_parse("1.25"))
+        assert bdtcg.json_eq(ebi_num("dtcg.round(2.5)")?, bdtcg.json_i64(3))
+        assert bdtcg.json_eq(ebi_num("dtcg.clamp(12, 0, 10)")?, bdtcg.json_i64(10))
+        assert bdtcg.json_eq(ebi_num("dtcg.clamp(-1, 0, 10)")?, bdtcg.json_i64(0))
+        assert bdtcg.json_eq(ebi_num("dtcg.clamp(5, 0, 10)")?, bdtcg.json_i64(5))
+    }
+}
+
+test "expressions_builtin: isValid validates with runtime value extensions" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert ebi_text("String(dtcg.isValid('dimension', dtcg.px(4)))")? == "true"
+        assert ebi_text("String(dtcg.isValid('dimension', { value: 4, unit: 'em' }))")? == "false"
+        assert ebi_text("String(dtcg.isValid('color', { colorSpace: 'srgb', components: [1, 0, 0] }))")? == "true"
+        assert ebi_text("String(dtcg.isValid('number', 'four'))")? == "false"
+        let blur = "String(dtcg.isValid('dxn.dtcg.blur', { kind: 'layer', radius: dtcg.px(4) }))"
+        assert ebi_text(blur)? == "false"
+        let extended = bdtcg.RuntimeOptions.default().with_extensions(bdtcg.ValueExtensions.all())
+        assert ebi_eval_with("fontFamily", "\"x\"", blur, extended)?.as_str() == .Some("true")
+    }
+}
+
+test "expressions_builtin: invalid arguments throw type errors with one prefix" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str); 15] = [
+            ("dtcg.px('4')", "dxn.dtcg.px: argument 1 must be a number"),
+            ("dtcg.rem()", "dxn.dtcg.rem: argument 1 must be a number"),
+            ("dtcg.dimension(4, 'em')", "dxn.dtcg.dimension: unit `em` is not one of px, rem"),
+            ("dtcg.dimension('4', 'px')", "dxn.dtcg.dimension: argument 1 must be a number"),
+            ("dtcg.ms(null)", "dxn.dtcg.ms: argument 1 must be a number"),
+            ("dtcg.s(NaN)", "dxn.dtcg.s: argument 1 must be a finite number"),
+            ("dtcg.duration(1, 'min')", "dxn.dtcg.duration: unit `min` is not one of ms, s"),
+            ("dtcg.toPx({ value: 1, unit: 'em' }, 16)", "dxn.dtcg.toPx: argument 1 is not a valid dimension: resolved value does not match DTCG type `dimension`"),
+            ("dtcg.toPx(dtcg.px(1), 'x')", "dxn.dtcg.toPx: argument 2 must be a number"),
+            ("dtcg.toMillis(dtcg.px(1))", "dxn.dtcg.toMillis: argument 1 is not a valid duration: resolved value does not match DTCG type `duration`"),
+            ("dtcg.round('1')", "dxn.dtcg.round: argument 1 must be a number"),
+            ("dtcg.round(1, 0)", "dxn.dtcg.round: step must be a positive number"),
+            ("dtcg.clamp(1, 'a', 2)", "dxn.dtcg.clamp: argument 2 must be a number"),
+            ("dtcg.clamp(1, 3, 2)", "dxn.dtcg.clamp: min must not exceed max"),
+            ("dtcg.isValid(4, 1)", "dxn.dtcg.isValid: argument 1 must be a string"),
+        ]
+        for pair in cases {
+            let js = pair.0
+            let expected = pair.1
+            let caught = ebi_text("(() => { try { $js; return 'no error'; } catch (e) { return (e instanceof TypeError ? 'TypeError' : 'other') + '|' + e.message; } })()")?
+            assert caught == "TypeError|$expected"
+        }
+    }
+}

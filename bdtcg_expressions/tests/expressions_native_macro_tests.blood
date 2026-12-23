@@ -1,0 +1,230 @@
+namespace bdtcg_expressions
+
+// Port of the 2 runtime tests in `crates/dxn_dtcg/tests/expressions_native_macro.rs`.
+// Note: the 1 `trybuild` compile-fail test (`misuse_is_a_compile_error`) is
+// covered by `bdtcg_gen`'s 8 `expression_module_ui` negative tests (`4b2af2f`).
+
+priv fn enmc_double_it(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let v = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok(bdtcg.json_number(v * 2.0))
+}
+
+priv fn enmc_greeting(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let name = match native_arg_str(args, 0) {
+        .Ok(s) => s,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let excited = match native_arg_opt_bool(args, 1) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let bang = if excited == .Some(true) { "!" } else { "" }
+    .Ok(bdtcg.json_str("hello $name$bang"))
+}
+
+priv fn enmc_safe_divide(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let a = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let b = match native_arg_f64(args, 1) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    if b == 0.0 {
+        .Err(.Error { message: "division by zero" })
+    } else {
+        .Ok(bdtcg.json_number(a / b))
+    }
+}
+
+priv fn enmc_scale(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let dim = match native_arg_typed(args, 0, "dimension") {
+        .Ok(.Dimension { value }) => value,
+        .Ok(_) => return .Err(.Type { message: "argument 1 is not a valid dimension" }),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let factor = match native_arg_f64(args, 1) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok((bdtcg.Dimension { value: dim.value * factor, unit: dim.unit }).to_json())
+}
+
+priv fn enmc_sum(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let arr = native_arg_at(args, 0)
+    match arr {
+        .List { items } => {
+            let total: f64 = 0.0
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                match std.buf.get<std.json.Value>(items, i).as_f64() {
+                    .Some(n) => total += n,
+                    .None => return .Err(.Type { message: "argument 1 must be a number array" }),
+                }
+            }
+            .Ok(bdtcg.json_number(total))
+        }
+        _ => .Err(.Type { message: "argument 1 must be a number array" }),
+    }
+}
+
+priv fn enmc_names(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let count = match native_arg_f64(args, 0) {
+        .Ok(n) => n.to_u64(),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let out: Vec<str> = []
+    for i in 0u64..count {
+        out.push("n$i")
+    }
+    .Ok(bdtcg.json_str_list(out))
+}
+
+priv fn enmc_identity(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    .Ok(native_arg_at(args, 0))
+}
+
+priv fn enmc_describe(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    match native_arg_typed(args, 0, "color") {
+        .Ok(.Color { value }) => .Ok(bdtcg.json_str(value.color_space.name())),
+        .Ok(_) => .Err(.Type { message: "argument 1 is not a valid color" }),
+        .Err(e) => .Err(e.clone()),
+    }
+}
+
+priv fn enmc_nothing(_args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    .Ok(.Null)
+}
+
+priv fn enmc_swap(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let pair = native_arg_at(args, 0)
+    let a = pair.get_view("a").and_then { move v => v.as_f64() } ?? 0.0
+    let b = pair.get_view("b").and_then { move v => v.as_f64() } ?? 0.0
+    let out = bdtcg.JsonObject.with_capacity(2)
+    out.insert("a", bdtcg.json_number(b))
+    out.insert("b", bdtcg.json_number(a))
+    .Ok(out.into_value())
+}
+
+priv fn enmc_text_shadow(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let typo = match native_arg_typed(args, 0, "typography") {
+        .Ok(.Typography { value }) => value,
+        .Ok(_) => return .Err(.Type { message: "argument 1 is not valid typography" }),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let sh = match native_arg_typed(args, 1, "shadow") {
+        .Ok(.Shadow { value }) => value,
+        .Ok(_) => return .Err(.Type { message: "argument 2 is not valid shadow" }),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let count: u64 = if typo.font_weight.value > 500.0 { 2 } else { 1 }
+    let list: Vec<std.json.Value> = []
+    for _ in 0u64..count {
+        list.push(sh.to_json())
+    }
+    .Ok(bdtcg.json_list_from_vec(move list))
+}
+
+priv fn enmc_type(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    match native_arg_at(args, 0) {
+        .Bool { value } => .Ok(bdtcg.json_bool(!value)),
+        _ => .Err(.Type { message: "argument 1 must be a boolean" }),
+    }
+}
+
+priv fn enmc_brand_module() -> NativeModule needs { bjs.TsCompiler } {
+    NativeModule.new("brand/macro")
+        .with_docs("Brand helpers for expressions.")
+        .function("doubleIt", enmc_double_it)
+        .describe("doubleIt", "(value: number) => number", "Doubles a number.\n\nUsed for spacing scales.")
+        .function("greeting", enmc_greeting)
+        .describe("greeting", "(name: string, excited: boolean | null) => string", "Greets someone.")
+        .function("safeDivide", enmc_safe_divide)
+        .describe("safeDivide", "(a: number, b: number) => number", "")
+        .function("scale", enmc_scale)
+        .describe("scale", "(dimension: Dimension, factor: number) => Dimension", "")
+        .function("sum", enmc_sum)
+        .describe("sum", "(values: number[]) => number", "")
+        .function("names", enmc_names)
+        .describe("names", "(count: number) => string[]", "")
+        .function("identity", enmc_identity)
+        .describe("identity", "(value: unknown) => unknown", "")
+        .function("describe", enmc_describe)
+        .describe("describe", "(color: Color) => string", "")
+        .function("nothing", enmc_nothing)
+        .describe("nothing", "() => void", "")
+        .function("swap", enmc_swap)
+        .describe("swap", "(pair: unknown) => unknown", "")
+        .function("textShadow", enmc_text_shadow)
+        .describe("textShadow", "(typography: Typography, shadow: Shadow) => Shadow[]", "")
+        .function("type", enmc_type)
+        .describe("type", "(value: boolean) => boolean", "")
+}
+
+priv fn enmc_eval(token_type: str, snapshot_json: str, js: str) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let q = ets_quote(js)
+    let doc = """
+{
+  "computed": {
+    "$$type": "$token_type",
+    "$$value": $snapshot_json,
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "brand/macro": "brand" }, "js": $q } }
+  }
+}
+"""
+    let tokens = ets_resolve_with_opts(doc, ExpressionOptions.default().with_native_module(enmc_brand_module()))?
+    ets_token_value(tokens, "computed")
+}
+
+test "expressions_native_macro: public functions become camel case exports" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert enmc_brand_module().specifier() == "brand/macro"
+        assert bdtcg.json_eq(enmc_eval("number", "0", "brand.doubleIt(21)")?, bdtcg.json_i64(42))
+        assert enmc_eval("fontFamily", "\"x\"", "brand.greeting('dtcg', true)")?.as_str() == .Some("hello dtcg!")
+        assert bdtcg.json_eq(enmc_eval("number", "0", "brand.safeDivide(9, 3)")?, bdtcg.json_i64(3))
+        assert enmc_eval("fontFamily", "\"x\"", "(() => { try { brand.safeDivide(1, 0); } catch (e) { return e.message; } })()")?.as_str() == .Some("brand/macro.safeDivide: division by zero")
+        assert bdtcg.json_eq(enmc_eval("dimension", "{\"value\":0,\"unit\":\"px\"}", "brand.scale({ value: 2, unit: 'rem' }, 3)")?, ets_parse("{\"value\":6,\"unit\":\"rem\"}"))
+        assert bdtcg.json_eq(enmc_eval("number", "0", "brand.sum([1, 2, 3.5])")?, ets_parse("6.5"))
+        assert bdtcg.json_eq(enmc_eval("fontFamily", "\"x\"", "brand.names(2)")?, ets_parse("[\"n0\",\"n1\"]"))
+        assert bdtcg.json_eq(enmc_eval("number", "0", "brand.identity(7)")?, bdtcg.json_i64(7))
+        assert enmc_eval("fontFamily", "\"x\"", "brand.describe({ colorSpace: 'oklch', components: [0.5, 0.1, 30] })")?.as_str() == .Some("oklch")
+        assert enmc_eval("fontFamily", "\"x\"", "String(brand.nothing())")?.as_str() == .Some("null")
+        assert bdtcg.json_eq(enmc_eval("number", "0", "brand.swap({ a: 1, b: 2 }).a")?, bdtcg.json_i64(2))
+        let ts_js = "brand.textShadow({ fontFamily: 'Inter', fontSize: { value: 16, unit: 'px' }, fontWeight: 'bold', letterSpacing: { value: 0, unit: 'px' }, lineHeight: 1.5 }, { color: { colorSpace: 'srgb', components: [0, 0, 0] }, offsetX: { value: 0, unit: 'px' }, offsetY: { value: 1, unit: 'px' }, blur: { value: 2, unit: 'px' }, spread: { value: 0, unit: 'px' } }).length"
+        assert bdtcg.json_eq(enmc_eval("number", "0", ts_js)?, bdtcg.json_i64(2))
+        assert enmc_eval("fontFamily", "\"x\"", "String(brand.type(false))")?.as_str() == .Some("true")
+        assert enmc_eval("fontFamily", "\"x\"", "typeof brand.privateHelper + typeof brand.greet")?.as_str() == .Some("undefinedundefined")
+    }
+}
+
+test "expressions_native_macro: declarations carry docs and mapped signatures" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let decls = ExpressionOptions.default()
+            .with_native_module(enmc_brand_module())
+            .typescript_declarations()
+        let start = decls.find("declare module \"brand/macro\"")?
+        let mod_dts: view str = decls[start..decls.len()]
+        let expected: [str; 12] = [
+            "  /**\n   * Doubles a number.\n   *\n   * Used for spacing scales.\n   */\n  export const doubleIt: (value: number) => number;",
+            "  /**\n   * Greets someone.\n   */\n  export const greeting: (name: string, excited: boolean | null) => string;",
+            "export const safeDivide: (a: number, b: number) => number;",
+            "export const scale: (dimension: Dimension, factor: number) => Dimension;",
+            "export const sum: (values: number[]) => number;",
+            "export const names: (count: number) => string[];",
+            "export const identity: (value: unknown) => unknown;",
+            "export const describe: (color: Color) => string;",
+            "export const nothing: () => void;",
+            "export const swap: (pair: unknown) => unknown;",
+            "export const textShadow: (typography: Typography, shadow: Shadow) => Shadow[];",
+            "export const type: (value: boolean) => boolean;",
+        ]
+        for s in expected {
+            assert mod_dts.contains(s)
+        }
+        assert decls.contains("/**\n * Brand helpers for expressions.\n */\ndeclare module \"brand/macro\"")
+        assert !mod_dts.contains("privateHelper")
+    }
+}

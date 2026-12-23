@@ -1,0 +1,477 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_evaluation.rs` (19 tests).
+
+priv fn eeval_computed(token_type: str, value_json: str, expr_json: str) -> str {
+    """
+{
+  "$$type": "$token_type",
+  "$$value": $value_json,
+  "$$extensions": { "dxn.dtcg.expressions": $expr_json }
+}
+"""
+}
+
+priv fn eeval_doc(computed_json: str) -> str {
+    """
+{
+  "base": { "$$type": "number", "$$value": 4 },
+  "ratio": { "$$type": "number", "$$value": 1.5 },
+  "computed": $computed_json
+}
+"""
+}
+
+priv fn eeval_eval(token_type: str, snapshot_json: str, js: str) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let q = ets_quote(js)
+    let expr = "{ \"inputs\": { \"base\": \"{base}\", \"ratio\": \"{ratio}\" }, \"js\": $q }"
+    let res = ets_try_resolve(eeval_doc(eeval_computed(token_type, snapshot_json, expr)), ExpressionOptions.default(), bdtcg.RuntimeOptions.default())
+    match res {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, "computed")),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn eeval_expr_msg(res: Result<std.json.Value, bdtcg.DtcgError>) -> str {
+    match res {
+        .Err(.Expression { path, message, .. }) => {
+            assert path == "computed"
+            message.clone()
+        }
+        .Err(other) => {
+            let _ = other.to_str()
+            assert false
+            ""
+        }
+        .Ok(_) => {
+            assert false
+            ""
+        }
+    }
+}
+
+test "expressions_evaluation: result replaces value and resolved becomes snapshot" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = eeval_doc(eeval_computed("number", "\"{base}\"", "{ \"inputs\": { \"base\": \"{base}\", \"ratio\": \"{ratio}\" }, \"js\": \"base * ratio\" }"))
+        let tokens = ets_resolve_default(doc)?
+        match tokens.get("computed") {
+            .Some(tok) => {
+                assert bdtcg.json_eq(tok.value, bdtcg.json_i64(6))
+                assert tok.snapshot is .Some(snap) && bdtcg.json_eq(snap, bdtcg.json_i64(4))
+                assert bdtcg.json_eq(tok.authored_value, bdtcg.json_str("{base}"))
+                assert tok.token_type == .Some("number")
+            }
+            .None => assert false,
+        }
+        match tokens.get("base") {
+            .Some(b) => assert b.snapshot.is_none(),
+            .None => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: snapshot is still resolved and validated" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        match eeval_eval("number", "\"not a number\"", "base") {
+            .Err(.TokenType { path, .. }) => assert path == "computed",
+            _ => assert false,
+        }
+        match eeval_eval("number", "\"{missing}\"", "base") {
+            .Err(.UnresolvedReference { .. }) => assert true,
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: result is validated against effective type" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let dim = "{\"value\":4,\"unit\":\"px\"}"
+        match eeval_eval("dimension", dim, "base") {
+            .Err(.TokenType { path, message, .. }) => {
+                assert path == "computed"
+                assert message.contains("expression result")
+            }
+            _ => assert false,
+        }
+        match eeval_eval("dimension", dim, "({ value: base * 2, unit: 'rem' })") {
+            .Ok(val) => assert bdtcg.json_eq(val, ets_parse("{\"value\":8,\"unit\":\"rem\"}")),
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: effective type comes from snapshot alias" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "space": { "$$type": "dimension", "$$value": { "value": 4, "unit": "px" } },
+  "computed": {
+    "$$value": "{space}",
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "space": "{space}" },
+        "js": "({ ...space, value: space.value * 3 })"
+      }
+    }
+  }
+}
+"""
+        let tokens = ets_resolve_default(doc)?
+        match tokens.get("computed") {
+            .Some(tok) => {
+                assert tok.token_type == .Some("dimension")
+                assert bdtcg.json_eq(tok.value, ets_parse("{\"value\":12,\"unit\":\"px\"}"))
+            }
+            .None => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: results validate with runtime value extensions" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "text": {
+    "$$type": "typography",
+    "$$value": {
+      "fontFamily": "Inter",
+      "fontSize": { "value": 16, "unit": "px" },
+      "fontWeight": 400,
+      "letterSpacing": { "value": 0, "unit": "px" },
+      "lineHeight": 1.5
+    },
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "js": "({ fontFamily: 'Inter', fontSize: { value: 16, unit: 'px' }, fontWeight: 400, letterSpacing: { value: 0, unit: 'px' }, lineHeight: { value: 24, unit: 'px' } })"
+      }
+    }
+  }
+}
+"""
+        match ets_try_resolve(doc, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+            .Err(.TokenType { .. }) => assert true,
+            _ => assert false,
+        }
+        let ext = bdtcg.RuntimeOptions.default().with_extensions(bdtcg.ValueExtensions.default().with_line_height_dimension(true))
+        let tokens = ets_resolve_json(doc, ExpressionOptions.default(), ext)?
+        let lh = ets_token_value(tokens, "text").get_view("lineHeight")
+        assert lh is .Some(v) && bdtcg.json_eq(v, ets_parse("{\"value\":24,\"unit\":\"px\"}"))
+    }
+}
+
+test "expressions_evaluation: inputs resolve aliases pointers and nested literals" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "$$extensions": { "vendor.palette": { "scale": [1, 2, 3] } },
+  "base": { "$$type": "number", "$$value": 4 },
+  "space": { "$$type": "dimension", "$$value": { "value": 8, "unit": "px" } },
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": {
+          "alias": "{base}",
+          "pointer": { "$$ref": "#/space/$$value/value" },
+          "document": { "$$ref": "#/$$extensions/vendor.palette/scale" },
+          "nested": { "list": ["{base}", { "$$ref": "#/base/$$value" }, 5], "literal": "text" }
+        },
+        "js": "alias + pointer + document[2] + nested.list[0] + nested.list[1] + nested.list[2] + nested.literal.length"
+      }
+    }
+  }
+}
+"""
+        let tokens = ets_resolve_default(doc)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "computed"), bdtcg.json_i64(32))
+    }
+}
+
+test "expressions_evaluation: missing input target is unresolved reference" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = eeval_doc(eeval_computed("number", "0", "{ \"inputs\": { \"x\": \"{nowhere}\" }, \"js\": \"x\" }"))
+        match ets_try_resolve(doc, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+            .Err(.UnresolvedReference { path, target, .. }) => {
+                assert path == "computed"
+                assert target == "nowhere"
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: input references count toward alias depth" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "a": { "$$type": "number", "$$value": 1 },
+  "b": { "$$type": "number", "$$value": "{a}" },
+  "c": { "$$type": "number", "$$value": "{b}" },
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "c": "{c}" }, "js": "c" } }
+  }
+}
+"""
+        let limited = bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_alias_depth(2))
+        match ets_try_resolve(doc, ExpressionOptions.default(), limited) {
+            .Err(.LimitExceeded { kind, .. }) => assert kind == "alias depth",
+            _ => assert false,
+        }
+        let enough = bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_alias_depth(3))
+        let tokens = ets_resolve_json(doc, ExpressionOptions.default(), enough)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "computed"), bdtcg.json_i64(1))
+    }
+}
+
+test "expressions_evaluation: input references count toward value nodes and depth" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let items: Vec<str> = []
+        for i in 0u64..50 {
+            items.push("\"f$i\"")
+        }
+        let big_list = "[${std.text.join(items, ",")}]"
+        let doc = """
+{
+  "big": { "$$type": "fontFamily", "$$value": $big_list },
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "a": "{big}", "b": "{big}" }, "js": "a.length + b.length" } }
+  }
+}
+"""
+        let tokens = ets_resolve_default(doc)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "computed"), bdtcg.json_i64(100))
+        let limited = bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_value_nodes(100))
+        match ets_try_resolve(doc, ExpressionOptions.default(), limited) {
+            .Err(.LimitExceeded { kind, .. }) => assert kind == "value nodes",
+            _ => assert false,
+        }
+
+        let deep = "${ets_repeat("[", 99)}1${ets_repeat("]", 99)}"
+        let inp = "${ets_repeat("[", 40)}{\"$$ref\":\"#/$$extensions/vendor.deep\"}${ets_repeat("]", 40)}"
+        let doc2 = """
+{
+  "$$extensions": { "vendor.deep": $deep },
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "x": $inp }, "js": "1" } }
+  }
+}
+"""
+        match ets_try_resolve(doc2, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+            .Err(.LimitExceeded { kind, .. }) => assert kind == "value depth",
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: cycle through inputs is an alias cycle" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let own = eeval_doc(eeval_computed("number", "0", "{ \"inputs\": { \"me\": \"{computed}\" }, \"js\": \"me + 1\" }"))
+        match ets_try_resolve(own, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+            .Err(.Token { message, .. }) => assert message.contains("alias cycle"),
+            _ => assert false,
+        }
+        let mutual = """
+{
+  "a": { "$$type": "number", "$$value": 0, "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "b": "{b}" }, "js": "b + 1" } } },
+  "b": { "$$type": "number", "$$value": 0, "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "a": { "$$ref": "#/a/$$value" } }, "js": "a + 1" } } }
+}
+"""
+        match ets_try_resolve(mutual, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+            .Err(.Token { message, .. }) => assert message.contains("alias cycle"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: references to expression token receive evaluated value" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "base": { "$$type": "number", "$$value": 4 },
+  "space": {
+    "$$type": "dimension",
+    "$$value": { "value": 4, "unit": "px" },
+    "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "base": "{base}" }, "js": "({ value: base * 2, unit: 'px' })" } }
+  },
+  "alias": { "$$type": "dimension", "$$value": "{space}" },
+  "pointer": { "$$type": "number", "$$value": { "$$ref": "#/space/$$value/value" } },
+  "chained": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "space": "{space}" }, "js": "space.value + 1" } }
+  }
+}
+"""
+        let tokens = ets_resolve_default(doc)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "alias"), ets_parse("{\"value\":8,\"unit\":\"px\"}"))
+        match tokens.get("alias") {
+            .Some(a) => assert a.snapshot.is_none(),
+            .None => assert false,
+        }
+        assert bdtcg.json_eq(ets_token_value(tokens, "pointer"), bdtcg.json_i64(8))
+        assert bdtcg.json_eq(ets_token_value(tokens, "chained"), bdtcg.json_i64(9))
+    }
+}
+
+test "expressions_evaluation: inputs are bound by name as json values" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(eeval_eval("number", "0", "typeof base === 'number' && typeof ratio === 'number' ? base + ratio : -1")?, ets_parse("5.5"))
+        let doc = """
+{
+  "accent": { "$$type": "color", "$$value": { "colorSpace": "srgb", "components": [0.1, 0.2, 0.3], "alpha": 0.5 } },
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "accent": "{accent}" }, "js": "Object.keys(accent).length * 10 + accent.components.length" } }
+  }
+}
+"""
+        let tokens = ets_resolve_default(doc)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "computed"), bdtcg.json_i64(33))
+    }
+}
+
+test "expressions_evaluation: results convert to json" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(eeval_eval("cubicBezier", "[0,0,1,1]", "[0.25, 0.1, 0.25, 1.0]")?, ets_parse("[0.25,0.1,0.25,1]"))
+        assert bdtcg.json_eq(eeval_eval("fontFamily", "\"Inter\"", "['Inter', 'sans-' + 'serif']")?, ets_parse("[\"Inter\",\"sans-serif\"]"))
+        let snap = "{\"color\":{\"colorSpace\":\"srgb\",\"components\":[0,0,0]},\"offsetX\":{\"value\":0,\"unit\":\"px\"},\"offsetY\":{\"value\":0,\"unit\":\"px\"},\"blur\":{\"value\":0,\"unit\":\"px\"},\"spread\":{\"value\":0,\"unit\":\"px\"}}"
+        let shadow = eeval_eval("shadow", snap, "({ color: { colorSpace: 'srgb', components: [0, 0, 0], alpha: 0.25 }, offsetX: { value: 0, unit: 'px' }, offsetY: { value: base / 2, unit: 'px' }, blur: { value: base * ratio, unit: 'px' }, spread: { value: 0, unit: 'px' } })")?
+        assert shadow.get_view("offsetY") is .Some(oy) && oy.get_view("value") is .Some(oyv) && bdtcg.json_eq(oyv, bdtcg.json_i64(2))
+        assert shadow.get_view("blur") is .Some(bl) && bl.get_view("value") is .Some(blv) && bdtcg.json_eq(blv, bdtcg.json_i64(6))
+        let bad_vals: [str; 4] = ["null", "true", "({ value: 1 })", "Object.create(null)"]
+        for js in bad_vals {
+            match eeval_eval("number", "0", js) {
+                .Err(.TokenType { .. }) => assert true,
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "expressions_evaluation: integral numbers become integers" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let v1 = eeval_eval("number", "0", "base * 0.5")?
+        assert v1.as_i64() == .Some(2)
+        assert bdtcg.json_eq(v1, bdtcg.json_i64(2))
+        let v2 = eeval_eval("number", "0", "2 ** 53")?
+        assert v2.as_i64() == .Some(9_007_199_254_740_992)
+        let v3 = eeval_eval("number", "0", "-(2 ** 53)")?
+        assert v3.as_i64() == .Some(-9_007_199_254_740_992)
+        let v4 = eeval_eval("number", "0", "2 ** 53 + 2")?
+        match v4 {
+            .Number { value } => assert value.text.contains(".") || value.text.contains("e") || value.text.contains("E") || v4.as_f64() == .Some(9_007_199_254_740_994.0),
+            _ => assert false,
+        }
+        let v5 = eeval_eval("number", "0", "-0")?
+        assert bdtcg.json_eq(v5, bdtcg.json_i64(0))
+    }
+}
+
+test "expressions_evaluation: values that are not json are rejected" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str); 9] = [
+            ("undefined", "undefined"),
+            ("() => 1", "a function"),
+            ("Symbol('x')", "a symbol"),
+            ("10n", "a bigint"),
+            ("0 / 0", "NaN"),
+            ("1 / 0", "an infinity"),
+            ("-1 / 0", "an infinity"),
+            ("new Map()", "an object with a prototype"),
+            ("[1, undefined]", "undefined"),
+        ]
+        for pair in cases {
+            let msg = eeval_expr_msg(eeval_eval("number", "0", pair.0))
+            assert msg.contains(pair.1)
+            assert msg.contains("not a JSON value")
+        }
+        let nested = eeval_expr_msg(eeval_eval("cubicBezier", "[0,0,1,1]", "[0, 0, 1, { a: () => 1 }]"))
+        assert nested.contains("the result at `[3].a` is a function")
+    }
+}
+
+test "expressions_evaluation: results nest at most 128 levels and count value nodes" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let n128 = "(() => { let v = 1; for (let i = 1; i < 128; i++) v = [v]; return v; })()"
+        match eeval_eval("number", "0", n128) {
+            .Err(.TokenType { .. }) => assert true,
+            _ => assert false,
+        }
+        let n129 = "(() => { let v = 1; for (let i = 1; i < 129; i++) v = [v]; return v; })()"
+        match eeval_eval("number", "0", n129) {
+            .Err(.LimitExceeded { kind, limit }) => assert kind == "value depth" && limit == 128,
+            _ => assert false,
+        }
+        match eeval_eval("number", "0", "(() => { const v = {}; v.self = v; return v; })()") {
+            .Err(.LimitExceeded { kind, .. }) => assert kind == "value depth",
+            _ => assert false,
+        }
+
+        let doc = eeval_doc(eeval_computed("fontFamily", "\"x\"", "{ \"js\": \"Array.from({ length: 200 }, (_, i) => 'f' + i)\" }"))
+        let tokens = ets_resolve_default(doc)?
+        match ets_token_value(tokens, "computed") {
+            .List { items } => assert std.buf.len<std.json.Value>(items) == 200,
+            _ => assert false,
+        }
+        let limited = bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_value_nodes(100))
+        match ets_try_resolve(doc, ExpressionOptions.default(), limited) {
+            .Err(.LimitExceeded { kind, limit }) => assert kind == "value nodes" && limit == 100,
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_evaluation: non integral numbers round to configured precision" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(eeval_eval("number", "0", "1 / 3")?, ets_parse("0.333333"))
+        assert bdtcg.json_eq(eeval_eval("number", "0", "2 / 3")?, ets_parse("0.666667"))
+        assert bdtcg.json_eq(eeval_eval("number", "0", "0.1 + 0.2")?, ets_parse("0.3"))
+        assert bdtcg.json_eq(eeval_eval("number", "0", "1.0000001")?, bdtcg.json_i64(1))
+        let doc = eeval_doc(eeval_computed("number", "0", "{ \"js\": \"1 / 3\" }"))
+        let unrounded = ets_resolve_with_opts(doc, ExpressionOptions.default().with_precision(.None))?
+        let raw_v = ets_token_value(unrounded, "computed").as_f64() ?? 0.0
+        assert std.f64.abs(raw_v - (1.0 / 3.0)) < 1e-12
+        let two = ets_resolve_with_opts(doc, ExpressionOptions.default().with_precision(.Some(2)))?
+        assert bdtcg.json_eq(ets_token_value(two, "computed"), ets_parse("0.33"))
+    }
+}
+
+test "expressions_evaluation: strings in results are literals" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(eeval_eval("fontFamily", "\"x\"", "'{base}'")?, bdtcg.json_str("{base}"))
+        assert bdtcg.json_eq(eeval_eval("fontFamily", "[\"x\"]", "['{ratio}']")?, ets_parse("[\"{ratio}\"]"))
+    }
+}
+
+test "expressions_evaluation: replaces whole value and groups are not evaluated" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "group": {
+    "$$extensions": { "dxn.dtcg.expressions": { "js": "throw new Error('groups never evaluate')" } },
+    "base": { "$$type": "number", "$$value": 4 }
+  },
+  "border": {
+    "$$type": "border",
+    "$$value": { "color": { "colorSpace": "srgb", "components": [0, 0, 0] }, "width": { "value": 1, "unit": "px" }, "style": "solid" },
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "base": "{group.base}" },
+        "js": "({ color: { colorSpace: 'srgb', components: [1, 0, 0] }, width: { value: base / 4, unit: 'px' }, style: 'dashed' })"
+      }
+    }
+  }
+}
+"""
+        let tokens = ets_resolve_default(doc)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "border"), ets_parse("{\"color\":{\"colorSpace\":\"srgb\",\"components\":[1,0,0]},\"width\":{\"value\":1,\"unit\":\"px\"},\"style\":\"dashed\"}"))
+    }
+}

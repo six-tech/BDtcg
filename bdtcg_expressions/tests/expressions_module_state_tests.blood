@@ -1,0 +1,215 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_module_state.rs` (11 tests).
+
+priv fn emst_expr(js: str, imports_json: str, inputs_json: str) -> str {
+    let q = ets_quote(js)
+    """
+{
+  "$$type": "number",
+  "$$value": 0,
+  "$$extensions": {
+    "dxn.dtcg.expressions": {
+      "imports": $imports_json,
+      "inputs": $inputs_json,
+      "js": $q
+    }
+  }
+}
+"""
+}
+
+priv fn emst_resolve(doc_json: str, mod_val: ExpressionModule) -> Result<(std.json.Value, std.json.Value), bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let opts = ExpressionOptions.default().with_module("lib/shared", mod_val.clone())
+    match ets_try_resolve(doc_json, opts, bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok((ets_token_value(tokens, "a"), ets_token_value(tokens, "b"))),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn emst_after(module_src: str, imports_json: str, attempt: str, read: str) -> (std.json.Value, std.json.Value) needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let js = "(() => { try { $attempt; } catch (e) {} return $read; })()"
+    let tok = emst_expr(js, imports_json, "{}")
+    let doc = "{\"a\":$tok,\"b\":$tok}"
+    emst_resolve(doc, ExpressionModule.javascript(module_src))?
+}
+
+test "expressions_module_state: exported values cannot change" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let imports = "{\"lib/shared\":[\"box\",\"list\",\"Point\",\"scale\"]}"
+        let module_src = "export const box = { n: 0, inner: { n: 0 } };\nexport const list = [1];\nexport class Point { static count = 0; norm() { return 1; } }\nexport function scale(x) { return x * 2; }"
+        let cases: [(str, str); 7] = [
+            ("box.n += 1", "box.n"),
+            ("box.inner.n += 1", "box.inner.n"),
+            ("box.extra = 1", "box.extra ?? 0"),
+            ("list.push(2)", "list.length"),
+            ("Point.count += 1", "Point.count"),
+            ("Point.prototype.norm = () => 5", "new Point().norm()"),
+            ("scale.factor = 3", "scale.factor ?? 0"),
+        ]
+        for pair in cases {
+            let (v0, v1) = emst_after(module_src, imports, pair.0, pair.1)?
+            assert bdtcg.json_eq(v0, v1)
+            assert bdtcg.json_eq(v0, bdtcg.json_i64(0)) || bdtcg.json_eq(v0, bdtcg.json_i64(1))
+        }
+    }
+}
+
+test "expressions_module_state: private module values cannot change" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let module_src = "const cache = { hits: 0 };\nexport default { n: 0 };\nexport function hit() { cache.hits += 1; return cache.hits; }\nexport function hits() { return cache.hits; }"
+        let (a1, b1) = emst_after(module_src, "{\"lib/shared\":[\"hit\",\"hits\"]}", "hit()", "hits()")?
+        assert bdtcg.json_eq(a1, bdtcg.json_i64(0)) && bdtcg.json_eq(b1, bdtcg.json_i64(0))
+        let (a2, b2) = emst_after(module_src, "{\"lib/shared\":\"lib\"}", "lib.default.n += 1", "lib.default.n")?
+        assert bdtcg.json_eq(a2, bdtcg.json_i64(0)) && bdtcg.json_eq(b2, bdtcg.json_i64(0))
+    }
+}
+
+test "expressions_module_state: changing frozen value throws type error" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = "{\"a\":${emst_expr("(box.n += 1, box.n)", "{\"lib/shared\":[\"box\"]}", "{}")},\"b\":${emst_expr("1", "{}", "{}")}}"
+        match emst_resolve(doc, ExpressionModule.javascript("export const box = { n: 0 };")) {
+            .Err(.Expression { path, message, .. }) => assert path == "a" && message.starts_with("TypeError"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_module_state: affected resolution equals full resolution" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let js = "(() => { try { box.n += 1; } catch (e) {} return box.n + source; })()"
+        let tok = emst_expr(js, "{\"lib/shared\":[\"box\"]}", "{\"source\":\"{src}\"}")
+        let doc1 = "{\"src\":{\"$$type\":\"number\",\"$$value\":1},\"a\":$tok,\"b\":$tok}"
+        let doc2 = "{\"src\":{\"$$type\":\"number\",\"$$value\":2},\"a\":$tok,\"b\":$tok}"
+        let opts = ExpressionOptions.default().with_module("lib/shared", ExpressionModule.javascript("export const box = { n: 0 };"))
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc1)?
+        let tokens = match resolve_with_expressions(rt, [], opts)? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        let ch: [str; 1] = ["src"]
+        let affected = match replace_json_and_resolve_affected_with_expressions(mut rt, "tokens.json", doc2, [], ch, opts)? {
+            .Ready(a) => a,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        tokens.apply_affected(affected)
+        let full = match resolve_with_expressions(rt, [], opts)? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert tokens.eq_semantic(full)
+        assert bdtcg.json_eq(ets_token_value(full, "a"), bdtcg.json_i64(2))
+        assert bdtcg.json_eq(ets_token_value(full, "b"), bdtcg.json_i64(2))
+    }
+}
+
+test "expressions_module_state: modules still work normally" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let module_src = "interface Scale { steps: number[] }\ntype Step = number;\nconst __dxn_dtcg_self = 2;\nconst __dxn_dtcg_freeze = 3;\nexport const scale: Scale = { steps: [] };\nfor (let i = 1; i <= 4; i++) scale.steps.push(i * __dxn_dtcg_self);\nexport const sum = (): Step => scale.steps.reduce((a, b) => a + b, 0) + __dxn_dtcg_freeze;"
+        let doc = "{\"a\":${emst_expr("sum()", "{\"lib/shared\":[\"sum\"]}", "{}")},\"b\":${emst_expr("scale.steps.length", "{\"lib/shared\":[\"scale\"]}", "{}")}}"
+        let (a, b) = emst_resolve(doc, ExpressionModule.typescript(module_src))?
+        assert bdtcg.json_eq(a, bdtcg.json_i64(23)) && bdtcg.json_eq(b, bdtcg.json_i64(4))
+    }
+}
+
+test "expressions_module_state: document modules are frozen too" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let tok = emst_expr("(() => { try { box.n += 1; } catch (e) {} return box.n; })()", "{\"brand\":[\"box\"]}", "{}")
+        let doc = "{\"$$extensions\":{\"dxn.dtcg.expressions\":{\"modules\":{\"brand\":\"brand.js\"}}},\"a\":$tok,\"b\":$tok}"
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        let reqs = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Missing(r) => r,
+            .Ready(_) => {
+                assert false
+                return
+            }
+        }
+        assert reqs[0].kind == .Module
+        rt.provide_requested_module(reqs[0], "export const box = { n: 0 };")?
+        let tokens = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(tokens, "a"), bdtcg.json_i64(0))
+        assert bdtcg.json_eq(ets_token_value(tokens, "b"), bdtcg.json_i64(0))
+    }
+}
+
+test "expressions_module_state: prototypes still let inheritors assign" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let module_src = "export class Counter {\n  constructor() { this.next = this.next.bind(this); this.step = 2; }\n  next() { return this.step; }\n}\nCounter.prototype.step = 1;\nconst base = { size: 1 };\nexport const sized = Object.create(base);\nexport function make() { const counter = new Counter(); counter.step = 3; return counter.next(); }"
+        let doc = "{\"a\":${emst_expr("make()", "{\"lib/shared\":[\"make\"]}", "{}")},\"b\":${emst_expr("(() => { const o = Object.create(Object.getPrototypeOf(sized)); o.size = 5; return o.size; })()", "{\"lib/shared\":[\"sized\"]}", "{}")}}"
+        let (a, b) = emst_resolve(doc, ExpressionModule.javascript(module_src))?
+        assert bdtcg.json_eq(a, bdtcg.json_i64(3)) && bdtcg.json_eq(b, bdtcg.json_i64(5))
+    }
+}
+
+test "expressions_module_state: non prototype object stays read only for inheritors" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let module_src = "export const defaults = { size: 1 };"
+        let doc = "{\"a\":${emst_expr("(() => { const o = Object.create(defaults); try { o.size = 5; } catch (e) {} return o.size; })()", "{\"lib/shared\":[\"defaults\"]}", "{}")},\"b\":${emst_expr("(() => { const o = Object.create(defaults); Object.defineProperty(o, 'size', { value: 5 }); return o.size; })()", "{\"lib/shared\":[\"defaults\"]}", "{}")}}"
+        let (a, b) = emst_resolve(doc, ExpressionModule.javascript(module_src))?
+        assert bdtcg.json_eq(a, bdtcg.json_i64(1)) && bdtcg.json_eq(b, bdtcg.json_i64(5))
+    }
+}
+
+test "expressions_module_state: internal freeze module cannot be imported" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let d1 = "{\"a\":${emst_expr("1", "{\"dxn.dtcg/freeze\":[\"check\"]}", "{}")},\"b\":${emst_expr("1", "{}", "{}")}}"
+        match emst_resolve(d1, ExpressionModule.javascript("export const x = 1;")) {
+            .Err(.Expression { message, .. }) => assert message.contains("unknown module `dxn.dtcg/freeze`"),
+            _ => assert false,
+        }
+        let d2 = "{\"a\":${emst_expr("x", "{\"lib/shared\":[\"x\"]}", "{}")},\"b\":${emst_expr("1", "{}", "{}")}}"
+        match emst_resolve(d2, ExpressionModule.javascript("import { check } from 'dxn.dtcg/freeze';\nexport const x = 1;")) {
+            .Err(.Expression { message, .. }) => assert message.contains("unknown module `dxn.dtcg/freeze`"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_module_state: freezing is charged to module step budget" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let table = ExpressionModule.javascript("export const table = [];\nfor (let i = 0; i < 20000; i++) table.push({ name: 'r' + i, value: i });")
+        let doc = "{\"a\":${emst_expr("table.length", "{\"lib/shared\":[\"table\"]}", "{}")},\"b\":${emst_expr("1", "{}", "{}")}}"
+        let (a, b) = emst_resolve(doc, table)?
+        assert bdtcg.json_eq(a, bdtcg.json_i64(20_000)) && bdtcg.json_eq(b, bdtcg.json_i64(1))
+        let tight = ExpressionOptions.default().with_step_budget(50).with_module("lib/shared", table)
+        match ets_try_resolve(doc, tight, bdtcg.RuntimeOptions.default()) {
+            .Err(.LimitExceeded { kind, .. }) => assert kind == "expression steps",
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_module_state: collections are shared within one resolution" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let module_src = "export const seen = new Map();\nexport const bytes = new Uint8Array(1);\nlet calls = 0;\nexport function call() { calls += 1; return calls; }"
+        let doc = "{\"a\":${emst_expr("(seen.set('a', 1), bytes[0] += 1, call(), seen.size)", "{\"lib/shared\":[\"seen\",\"bytes\",\"call\"]}", "{}")},\"b\":${emst_expr("seen.size * 100 + bytes[0] * 10 + call()", "{\"lib/shared\":[\"seen\",\"bytes\",\"call\"]}", "{}")}}"
+        let opts = ExpressionOptions.default().with_module("lib/shared", ExpressionModule.javascript(module_src))
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        for _ in 0u64..2 {
+            let tokens = match resolve_with_expressions(rt, [], opts)? {
+                .Ready(t) => t,
+                .Missing(_) => {
+                    assert false
+                    return
+                }
+            }
+            assert bdtcg.json_eq(ets_token_value(tokens, "a"), bdtcg.json_i64(1))
+            assert bdtcg.json_eq(ets_token_value(tokens, "b"), bdtcg.json_i64(112))
+        }
+    }
+}

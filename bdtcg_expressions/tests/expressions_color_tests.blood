@@ -1,0 +1,108 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_color.rs` (3 tests).
+
+priv fn ecol_eval(token_type: str, snapshot_json: str, js: str) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let q = ets_quote(js)
+    let doc = """
+{
+  "accent": { "$$type": "color", "$$value": { "colorSpace": "srgb", "components": [0.2, 0.4, 0.9] } },
+  "computed": {
+    "$$type": "$token_type",
+    "$$value": $snapshot_json,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { "dxn.dtcg/color": "color" },
+        "inputs": { "accent": "{accent}" },
+        "js": $q
+      }
+    }
+  }
+}
+"""
+    let opts = ExpressionOptions.default().with_precision(.None)
+    let tokens = ets_resolve_with_opts(doc, opts)?
+    ets_token_value(tokens, "computed")
+}
+
+priv fn ecol_color(js: str) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError, bdtcg.ValueValidationError } {
+    let val = ecol_eval("color", "{\"colorSpace\":\"srgb\",\"components\":[0,0,0]}", js)?
+    bdtcg.validate_value_with("color", val, bdtcg.ValueExtensions.default())?
+    val
+}
+
+priv fn ecol_accent() -> bdtcg.Color {
+    bdtcg.Color.new(.Srgb, [0.2, 0.4, 0.9], 1.0)
+}
+
+test "expressions_color: the module matches the core color api" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let accent = ecol_accent()
+        let white = bdtcg.Color.new(.Srgb, [1.0, 1.0, 1.0], 1.0)
+        assert bdtcg.json_eq(ecol_color("color.convert(accent, 'oklch')")?, accent.convert(.Oklch).to_json())
+        assert bdtcg.json_eq(ecol_color("color.convert(accent, 'display-p3')")?, accent.convert(.DisplayP3).to_json())
+        assert bdtcg.json_eq(
+            ecol_color("color.mix(accent, { colorSpace: 'srgb', components: [1, 1, 1] })")?,
+            accent.mix(white, 0.5).to_json(),
+        )
+        assert bdtcg.json_eq(
+            ecol_color("color.mix(accent, { colorSpace: 'srgb', components: [1, 1, 1] }, 0.25, 'srgb')")?,
+            accent.mix_in(white, 0.25, .Srgb).to_json(),
+        )
+        assert bdtcg.json_eq(ecol_color("color.lighten(accent, 0.1)")?, accent.lighten(0.1).to_json())
+        assert bdtcg.json_eq(ecol_color("color.darken(accent, 0.1)")?, accent.darken(0.1).to_json())
+        assert bdtcg.json_eq(ecol_color("color.withAlpha(accent, 0.5)")?, accent.with_alpha(0.5).to_json())
+        assert ecol_eval("fontFamily", "\"x\"", "color.toHex(accent)")?.as_str() == .Some("#3366e6")
+        match bdtcg.Color.from_hex("#3366e6") {
+            .Some(expected) => assert bdtcg.json_eq(ecol_color("color.fromHex('#3366e6')")?, expected.to_json()),
+            .None => assert false,
+        }
+        let contrast = ecol_eval("number", "0", "color.contrast(accent, { colorSpace: 'srgb', components: [1, 1, 1] })")?
+        let cv = contrast.as_f64() ?? 0.0
+        assert std.f64.abs(cv - 5.0261420912568235) < 1e-9
+        assert ecol_eval("fontFamily", "\"x\"", "[color.inGamut(accent, 'srgb'), color.inGamut({ colorSpace: 'display-p3', components: [0, 1, 0] }, 'srgb')].join()")?.as_str() == .Some("true,false")
+        let p3 = bdtcg.Color.new(.DisplayP3, [0.0, 1.0, 0.0], 1.0)
+        assert bdtcg.json_eq(
+            ecol_color("color.clampToGamut({ colorSpace: 'display-p3', components: [0, 1, 0] }, 'srgb')")?,
+            p3.clamp_to_gamut(.Srgb).to_json(),
+        )
+    }
+}
+
+test "expressions_color: conversions match css color 4 reference values" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let oklch = ecol_color("color.convert(accent, 'oklch')")?
+        let expected: [f64; 3] = [0.5518026071036082, 0.20148432547243425, 264.262272720753]
+        match oklch.get_view("components") {
+            .Some(.List { items }) => {
+                assert std.buf.len<std.json.Value>(items) == 3
+                for i in 0u64..3 {
+                    let actual = std.buf.get<std.json.Value>(items, i).as_f64() ?? 0.0
+                    assert std.f64.abs(actual - expected[i]) < 1e-5
+                }
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_color: invalid arguments throw type errors with one prefix" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str); 8] = [
+            ("color.convert({ colorSpace: 'srgb', components: [2, 0, 0] }, 'oklch')", "dxn.dtcg/color.convert: argument 1 is not a valid color: resolved value does not match DTCG type `color`"),
+            ("color.convert(accent, 'p3')", "dxn.dtcg/color.convert: `p3` is not a DTCG color space"),
+            ("color.mix(accent, 'white')", "dxn.dtcg/color.mix: argument 2 is not a valid color: resolved value does not match DTCG type `color`"),
+            ("color.lighten(accent, 'more')", "dxn.dtcg/color.lighten: argument 2 must be a number"),
+            ("color.withAlpha(accent)", "dxn.dtcg/color.withAlpha: argument 2 must be a number"),
+            ("color.fromHex('#fff')", "dxn.dtcg/color.fromHex: expected a `#rrggbb` hex string"),
+            ("color.toHex(null)", "dxn.dtcg/color.toHex: argument 1 is not a valid color: resolved value does not match DTCG type `color`"),
+            ("color.inGamut(accent, 'rgb')", "dxn.dtcg/color.inGamut: `rgb` is not a DTCG color space"),
+        ]
+        for pair in cases {
+            let js = pair.0
+            let expected = pair.1
+            let caught = ecol_eval("fontFamily", "\"x\"", "(() => { try { $js; return 'no error'; } catch (e) { return (e instanceof TypeError ? 'TypeError' : 'other') + '|' + e.message; } })()")?
+            assert caught.as_str() == .Some("TypeError|$expected")
+        }
+    }
+}

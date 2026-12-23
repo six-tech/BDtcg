@@ -1,0 +1,194 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_stack_top.rs` (9 tests).
+
+priv const ESTP_CAUGHT_RECURSION: str = "(() => { let depth = 0; const f = () => { depth++; f(); }; try { f(); } catch (e) {} return depth; })()"
+
+priv fn estp_expr(js: str, inputs_json: str) -> str {
+    let q = ets_quote(js)
+    """
+{
+  "$$type": "number",
+  "$$value": 0,
+  "$$extensions": {
+    "dxn.dtcg.expressions": {
+      "inputs": $inputs_json,
+      "js": $q
+    }
+  }
+}
+"""
+}
+
+priv fn estp_resolve(doc_json: str, path: str) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    match ets_try_resolve(doc_json, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, path)),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn estp_through_aliases(js: str, hops: u64, early: bool) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let parts: Vec<str> = []
+    if early {
+        parts.push("\"early\":${estp_expr("1", "{}")}")
+    }
+    for hop in 0u64..hops {
+        let next = if hop + 1 == hops { "deep" } else { "c${hop + 1}" }
+        parts.push("\"c$hop\":{\"$$type\":\"number\",\"$$value\":\"{$next}\"}")
+    }
+    parts.push("\"deep\":${estp_expr(js, "{}")}")
+    estp_resolve("{${std.text.join(parts, ",")}}", "deep")
+}
+
+priv fn estp_assert_overflow(res: Result<std.json.Value, bdtcg.DtcgError>) {
+    match res {
+        .Err(.Expression { message, .. }) => assert message.contains("stack overflow"),
+        _ => assert false,
+    }
+}
+
+test "expressions_stack_top: ordinary code runs however deep evaluation starts" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let early_vals: [bool; 2] = [false, true]
+        let hops_vals: [u64; 4] = [0, 8, 32, 63]
+        for early in early_vals {
+            for hops in hops_vals {
+                let v = estp_through_aliases("[1, 2, 3].map((x) => x * 2).reduce((a, b) => a + b)", hops, early)?
+                assert bdtcg.json_eq(v, bdtcg.json_i64(12))
+            }
+        }
+    }
+}
+
+test "expressions_stack_top: caught recursion fails however deep evaluation starts" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let early_vals: [bool; 2] = [false, true]
+        let hops_vals: [u64; 4] = [0, 8, 32, 63]
+        for early in early_vals {
+            for hops in hops_vals {
+                estp_assert_overflow(estp_through_aliases(ESTP_CAUGHT_RECURSION, hops, early))
+            }
+        }
+    }
+}
+
+test "expressions_stack_top: evaluations nested in input resolution get whole stack" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let ok_parts: Vec<str> = ["\"e0\":${estp_expr("1", "{}")}"]
+        for i in 1u64..40 {
+            ok_parts.push("\"e$i\":${estp_expr("previous + 1", "{\"previous\":\"{e${i - 1}}\"}")}")
+        }
+        assert bdtcg.json_eq(estp_resolve("{${std.text.join(ok_parts, ",")}}", "e39")?, bdtcg.json_i64(40))
+
+        let bad_parts: Vec<str> = ["\"e0\":${estp_expr(ESTP_CAUGHT_RECURSION, "{}")}"]
+        for i in 1u64..40 {
+            bad_parts.push("\"e$i\":${estp_expr("previous + 1", "{\"previous\":\"{e${i - 1}}\"}")}")
+        }
+        estp_assert_overflow(estp_resolve("{${std.text.join(bad_parts, ",")}}", "e39"))
+    }
+}
+
+test "expressions_stack_top: engine recursion through nested arrays is uncatchable" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let convs: [str; 3] = ["String(a)", "a.join()", "`$${a}`"]
+        let early_vals: [bool; 2] = [false, true]
+        for conv in convs {
+            let js = "(() => { let a = [1]; for (let i = 0; i < 100000; i++) a = [a]; try { $conv; } catch (e) {} return 1; })()"
+            for early in early_vals {
+                estp_assert_overflow(estp_through_aliases(js, 8, early))
+            }
+        }
+    }
+}
+
+test "expressions_stack_top: no catch or finally form handles stack overflow" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bodies: [str; 7] = [
+            "try { return f(); } catch (e) { return 1; }",
+            "try { return f(); } catch { return 1; }",
+            "try { return f(); } catch ({ message }) { return message.length; }",
+            "try { return f(); } finally { return 1; }",
+            "try { return f(); } catch (e) { return f(); } finally { return 1; }",
+            "for (;;) { try { return f(); } catch (e) { break; } } return 1;",
+            "try { try { return f(); } finally {} } catch (e) { return 1; }",
+        ]
+        let early_vals: [bool; 2] = [false, true]
+        for body in bodies {
+            let js = "(() => { const f = () => f() + 1; $body })()"
+            for early in early_vals {
+                estp_assert_overflow(estp_through_aliases(js, 8, early))
+            }
+        }
+    }
+}
+
+test "expressions_stack_top: module cannot handle stack overflow either" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let m = ExpressionModule.javascript("const f = () => f() + 1;\nlet depth = 0;\ntry { f(); } catch (e) { depth = 1; }\nexport const caught = depth;")
+        let doc = """
+{
+  "early": ${estp_expr("1", "{}")},
+  "deep": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "lib/deep": ["caught"] }, "js": "caught" } }
+  }
+}
+"""
+        let opts = ExpressionOptions.default().with_module("lib/deep", m)
+        match ets_try_resolve(doc, opts, bdtcg.RuntimeOptions.default()) {
+            .Err(.Expression { message, .. }) => assert message.contains("stack overflow"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_stack_top: errors keep authored positions around try statements" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, u64, u64); 3] = [
+            ("(() => { try { return 1; } catch (e) { return 2; } finally { null.a; } })()", 62, 62),
+            ("(() => { let x = 0; try { x = 1; } catch { x = 2; } return null.c; })()", 44, 44),
+            ("(() => { try { null.a; } catch (e) { return null.b; } })()", 16, 45),
+        ]
+        for triple in cases {
+            match estp_through_aliases(triple.0, 0, false) {
+                .Err(.Expression { message, .. }) => {
+                    let col_s = std.text.rsplit_once(message, "at line 1, column ")?.after.trim()
+                    let col = std.num.parse_u64(col_s)?
+                    assert col >= triple.1 && col <= triple.2
+                }
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "expressions_stack_top: deeply nested patterns fail same way at any depth" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let compiles: [str; 2] = [
+            "new RegExp('(?:'.repeat(5000) + ')'.repeat(5000))",
+            "'a'.match('(?:'.repeat(5000) + 'a' + ')'.repeat(5000))",
+        ]
+        let early_vals: [bool; 2] = [false, true]
+        let hops_vals: [u64; 3] = [0, 8, 63]
+        for comp in compiles {
+            let js = "(() => { try { $comp; return 1; } catch (e) { return e.message.includes('nests too deeply') ? 2 : 3; } })()"
+            for early in early_vals {
+                for hops in hops_vals {
+                    assert bdtcg.json_eq(estp_through_aliases(js, hops, early)?, bdtcg.json_i64(2))
+                }
+            }
+        }
+        assert bdtcg.json_eq(estp_through_aliases("new RegExp('(?:'.repeat(20) + 'a' + ')'.repeat(20)).test('a') ? 1 : 0", 0, false)?, bdtcg.json_i64(1))
+    }
+}
+
+test "expressions_stack_top: columns count characters after non ascii text" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let js = "(() => { const s = 'éééééé'; null.a; })()"
+        match estp_through_aliases(js, 0, false) {
+            .Err(.Expression { message, .. }) => assert message.ends_with("at line 1, column 30"),
+            _ => assert false,
+        }
+    }
+}

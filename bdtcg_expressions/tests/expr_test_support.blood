@@ -1,0 +1,113 @@
+namespace bdtcg_expressions
+
+// Shared helpers for `bdtcg_expressions/tests/`. Remember: all `priv` items in
+// sibling test files share `namespace bdtcg_expressions`, so every helper here
+// is prefixed with `ets_` and per-file helpers use file-specific prefixes.
+
+priv fn ets_parse(text: str) -> std.json.Value {
+    bdtcg.parse_json_last_wins(text) catch {
+        err => {
+            assert false
+            .Null
+        }
+    }
+}
+
+priv fn ets_quote(text: str) -> str {
+    bdtcg.json_encode_value(bdtcg.json_str(text.clone()))
+}
+
+priv fn ets_repeat(s: str, count: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() * count)
+    for _ in 0u64..count {
+        out.push_str(s)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn ets_resolve_json(
+    doc_json: str,
+    expr_opts: ExpressionOptions,
+    rt_opts: bdtcg.RuntimeOptions,
+) -> bdtcg.ResolvedTokens needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", doc_json, rt_opts)?
+    match resolve_with_expressions(rt, [], expr_opts)? {
+        .Ready(tokens) => tokens,
+        .Missing(_) => fail .InvalidInput { message: "unexpected missing documents" },
+    }
+}
+
+priv fn ets_resolve_default(doc_json: str) -> bdtcg.ResolvedTokens needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    ets_resolve_json(doc_json, ExpressionOptions.default(), bdtcg.RuntimeOptions.default())?
+}
+
+priv fn ets_resolve_with_opts(
+    doc_json: str,
+    expr_opts: ExpressionOptions,
+) -> bdtcg.ResolvedTokens needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    ets_resolve_json(doc_json, expr_opts, bdtcg.RuntimeOptions.default())?
+}
+
+priv fn ets_token_value(tokens: bdtcg.ResolvedTokens, path: str) -> std.json.Value {
+    match tokens.get(path) {
+        .Some(tok) => tok.value.clone(),
+        .None => {
+            assert false
+            .Null
+        }
+    }
+}
+
+priv fn ets_token_str(tokens: bdtcg.ResolvedTokens, path: str) -> str {
+    ets_token_value(tokens, path).as_str() ?? ""
+}
+
+priv fn ets_read_tinycolor() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let p1 = "BDtcg/bdtcg_expressions/tests/fixtures/tinycolor.js"
+    let p2 = "bdtcg_expressions/tests/fixtures/tinycolor.js"
+    let p3 = "tests/fixtures/tinycolor.js"
+    let chosen: str = if std.sys.Fs.exists(p1)? {
+        p1
+    } else if std.sys.Fs.exists(p2)? {
+        p2
+    } else {
+        p3
+    }
+    std.sys.Fs.read_text(chosen)?
+}
+
+priv fn ets_expect_expr_err(
+    res: Result<bdtcg.ResolvedTokens, bdtcg.DtcgError>,
+    expected_res: str,
+    expected_path: str,
+) -> str {
+    match res {
+        .Err(.Expression { resource, path, message }) => {
+            assert resource.as_str() == expected_res
+            assert path == expected_path
+            message.clone()
+        }
+        .Err(other) => {
+            let _ = other.to_str()
+            assert false
+            ""
+        }
+        .Ok(_) => {
+            assert false
+            ""
+        }
+    }
+}
+
+priv fn ets_try_resolve(
+    doc_json: str,
+    expr_opts: ExpressionOptions,
+    rt_opts: bdtcg.RuntimeOptions,
+) -> Result<bdtcg.ResolvedTokens, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let res: Result<bdtcg.ResolvedTokens, bdtcg.DtcgError> = try {
+        .Ok(ets_resolve_json(doc_json, expr_opts, rt_opts)?)
+    } catch {
+        err => .Err(err)
+    }
+    res
+}

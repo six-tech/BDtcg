@@ -1,0 +1,476 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_document_modules.rs` (17 tests).
+
+priv fn edocm_doc(modules_json: str, imports_json: str, js: str) -> str {
+    let q = ets_quote(js)
+    """
+{
+  "$$extensions": { "dxn.dtcg.expressions": { "modules": $modules_json } },
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": { "imports": $imports_json, "js": $q }
+    }
+  }
+}
+"""
+}
+
+priv fn edocm_find_mod(modules: [(str, str)], id: str) -> Option<str> {
+    for pair in modules {
+        if pair.0 == id {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+priv fn edocm_resolve_providing(
+    mut rt: bdtcg.DtcgRuntime,
+    modules: [(str, str)],
+    opts: ExpressionOptions,
+) -> (Result<std.json.Value, bdtcg.DtcgError>, Vec<Vec<(str, str, str, bdtcg.DocumentKind)>>) needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let rounds: Vec<Vec<(str, str, str, bdtcg.DocumentKind)>> = []
+    loop {
+        let res: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try {
+            .Ok(resolve_with_expressions(rt, [], opts)?)
+        } catch {
+            err => .Err(err)
+        }
+        match move res {
+            .Ok(.Ready(tokens)) => return (.Ok(ets_token_value(tokens, "computed")), rounds),
+            .Ok(.Missing(reqs)) => {
+                let round: Vec<(str, str, str, bdtcg.DocumentKind)> = []
+                for req in reqs {
+                    round.push((
+                        req.resource_id.as_str(),
+                        req.referenced_from.as_str(),
+                        req.original_reference.clone(),
+                        req.kind,
+                    ))
+                    let .Some(src) = edocm_find_mod(modules, req.resource_id.as_str()) else {
+                        assert false
+                        return (.Err(.InvalidInput { message: "unknown test module" }), rounds)
+                    }
+                    rt.provide_requested_module(req, src) catch { err => return (.Err(err), rounds) }
+                }
+                rounds.push(move round)
+                assert rounds.len() < 10
+            }
+            .Err(err) => return (.Err(err), rounds),
+        }
+    }
+}
+
+priv fn edocm_decl_err(modules_json: str) -> (str, str, str) needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let doc = """
+{
+  "$$extensions": { "dxn.dtcg.expressions": { "modules": $modules_json } },
+  "computed": { "$$type": "number", "$$value": 0, "$$extensions": { "dxn.dtcg.expressions": { "js": "1" } } }
+}
+"""
+    let res: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try {
+        let rt = bdtcg.DtcgRuntime.from_json("themes/tokens.json", doc)?
+        .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?)
+    } catch {
+        err => .Err(err)
+    }
+    match res {
+        .Err(.Expression { resource, path, message }) => (resource.as_str(), path.clone(), message.clone()),
+        _ => {
+            assert false
+            ("", "", "")
+        }
+    }
+}
+
+priv fn edocm_context_resolver() -> str {
+    """
+{
+  "version": "2025.10",
+  "sets": { "base": { "sources": [{ "$$ref": "base.json" }] } },
+  "modifiers": {
+    "theme": {
+      "contexts": {
+        "light": [{ "$$ref": "light.json" }],
+        "dark": [{ "$$ref": "dark.json" }]
+      },
+      "default": "light"
+    }
+  },
+  "resolutionOrder": [{ "$$ref": "#/sets/base" }, { "$$ref": "#/modifiers/theme" }]
+}
+"""
+}
+
+test "expressions_document_modules: imported modules requested until graph loaded" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = edocm_doc("{\"brand\":\"lib/brand.js\"}", "{\"brand\":[\"scaled\"]}", "scaled(2)")
+        let rt = bdtcg.DtcgRuntime.from_json("themes/tokens.json", doc)?
+        let mods: [(str, str); 2] = [
+            ("themes/lib/brand.js", "import { ratio } from './util/ratio.ts';\nexport const scaled = (n) => n * ratio;"),
+            ("themes/lib/util/ratio.ts", "export const ratio: number = 4;"),
+        ]
+        let (res, rounds) = edocm_resolve_providing(mut rt, mods, ExpressionOptions.default())
+        assert bdtcg.json_eq(res?, bdtcg.json_i64(8))
+        assert rounds.len() == 2
+        assert rounds[0].len() == 1 && rounds[0][0].0 == "themes/lib/brand.js" && rounds[0][0].1 == "themes/tokens.json" && rounds[0][0].2 == "lib/brand.js" && rounds[0][0].3 == .Module
+        assert rounds[1].len() == 1 && rounds[1][0].0 == "themes/lib/util/ratio.ts" && rounds[1][0].1 == "themes/lib/brand.js" && rounds[1][0].2 == "./util/ratio.ts" && rounds[1][0].3 == .Module
+    }
+}
+
+test "expressions_document_modules: json documents are requested as json" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let resolver = "{\"version\":\"2025.10\",\"sets\":{\"base\":{\"sources\":[{\"$$ref\":\"tokens.json\"}]}},\"resolutionOrder\":[{\"$$ref\":\"#/sets/base\"}]}"
+        let rt = bdtcg.DtcgRuntime.from_json("root.resolver.json", resolver)?
+        let reqs = resolve_with_expressions(rt, [], ExpressionOptions.default())?.missing_cloned() ?? []
+        assert reqs.len() == 1 && reqs[0].kind == .Json
+    }
+}
+
+test "expressions_document_modules: resolution importing no module requests none" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, bdtcg.ExprHook.Disabled, NativeCallHook.None } {
+        let doc = "{\"$$extensions\":{\"dxn.dtcg.expressions\":{\"modules\":{\"brand\":\"lib/brand.js\",\"unused\":\"lib/unused.ts\"}}},\"other\":{\"$$type\":\"number\",\"$$value\":2},\"computed\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"imports\":{},\"js\":\"1\"}}}}"
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        assert resolve_with_expressions(rt, [], ExpressionOptions.default())?.is_ready()
+        assert provide { bdtcg.ExprHook.Disabled } { rt.resolve([])? }.is_ready()
+    }
+}
+
+test "expressions_document_modules: module catalog mutations are atomic" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = edocm_doc("{\"brand\":\"brand.js\"}", "{\"brand\":[\"one\"]}", "one")
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        let reqs = resolve_with_expressions(rt, [], ExpressionOptions.default())?.missing_cloned() ?? []
+        let request = reqs[0].clone()
+        let rev = rt.catalog_revision()
+
+        let r_json: Result<(), bdtcg.DtcgError> = try { rt.provide_requested_json(request, "{}")?; .Ok(()) } catch { err => .Err(err) }
+        assert r_json.is_err()
+        assert !rt.contains_document("brand.js")?
+        assert rt.catalog_revision() == rev
+
+        let r_pm: Result<(), bdtcg.DtcgError> = try { rt.provide_module("tokens.json", "export const x = 1;")?; .Ok(()) } catch { err => .Err(err) }
+        let r_rm: Result<(), bdtcg.DtcgError> = try { rt.replace_module("brand.js", "export const one = 1;")?; .Ok(()) } catch { err => .Err(err) }
+        let r_bad: Result<(), bdtcg.DtcgError> = try { rt.provide_module("#bad", "")?; .Ok(()) } catch { err => .Err(err) }
+        assert r_pm.is_err() && r_rm.is_err() && r_bad.is_err()
+        assert rt.catalog_revision() == rev
+
+        rt.provide_requested_module(request, "export const one = 1;")?
+        let r_pj: Result<(), bdtcg.DtcgError> = try { rt.provide_json("brand.js", "{}")?; .Ok(()) } catch { err => .Err(err) }
+        let r_rj: Result<(), bdtcg.DtcgError> = try { rt.replace_json("brand.js", "{}")?; .Ok(()) } catch { err => .Err(err) }
+        assert r_pj.is_err() && r_rj.is_err()
+        let t1 = resolve_with_expressions(rt, [], ExpressionOptions.default())?.ready()
+        assert t1 is .Some(v1) && bdtcg.json_eq(ets_token_value(v1, "computed"), bdtcg.json_i64(1))
+
+        rt.replace_module("brand.js", "export const one = 11;")?
+        let t2 = resolve_with_expressions(rt, [], ExpressionOptions.default())?.ready()
+        assert t2 is .Some(v2) && bdtcg.json_eq(ets_token_value(v2, "computed"), bdtcg.json_i64(11))
+
+        rt.remove_document("brand.js")?
+        assert !rt.contains_document("brand.js")?
+        assert resolve_with_expressions(rt, [], ExpressionOptions.default())?.is_missing()
+
+        let resolver = "{\"version\":\"2025.10\",\"sets\":{\"base\":{\"sources\":[{\"$$ref\":\"tokens.json\"}]}},\"resolutionOrder\":[{\"$$ref\":\"#/sets/base\"}]}"
+        let rt2 = bdtcg.DtcgRuntime.from_json("root.resolver.json", resolver)?
+        let reqs2 = resolve_with_expressions(rt2, [], ExpressionOptions.default())?.missing_cloned() ?? []
+        let r_mod: Result<(), bdtcg.DtcgError> = try { rt2.provide_requested_module(reqs2[0], "export {}")?; .Ok(()) } catch { err => .Err(err) }
+        assert r_mod.is_err()
+        assert !rt2.contains_document("tokens.json")?
+    }
+}
+
+test "expressions_document_modules: kind mismatch between module and json errors" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let resolver = "{\"version\":\"2025.10\",\"sets\":{\"base\":{\"sources\":[{\"$$ref\":\"tokens.js\"}]}},\"resolutionOrder\":[{\"$$ref\":\"#/sets/base\"}]}"
+        let rt1 = bdtcg.DtcgRuntime.from_json("root.resolver.json", resolver)?
+        rt1.provide_module("tokens.js", "export {}")?
+        let r1: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt1, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        assert r1 is .Err(.InvalidDocument { .. })
+
+        let rt2 = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.js\"}", "{\"brand\":[\"one\"]}", "one"))?
+        rt2.provide_json("brand.js", "{}")?
+        let r2: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt2, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        match r2 {
+            .Err(.Expression { path, .. }) => assert path == "brand",
+            _ => assert false,
+        }
+        rt2.remove_document("brand.js")?
+    }
+}
+
+test "expressions_document_modules: language follows file extension" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str, i64); 4] = [
+            ("brand.js", "export const one = 1;", 1),
+            ("brand.mjs", "export const one = 2;", 2),
+            ("brand.ts", "export const one: number = 3;", 3),
+            ("brand.mts", "export const one = 4 as number;", 4),
+        ]
+        for triple in cases {
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"${triple.0}\"}", "{\"brand\":[\"one\"]}", "one"))?
+            let mods: [(str, str); 1] = [(triple.0.clone(), triple.1.clone())]
+            let (res, _) = edocm_resolve_providing(mut rt, mods, ExpressionOptions.default())
+            assert bdtcg.json_eq(res?, bdtcg.json_i64(triple.2))
+        }
+        let cjs_rt = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.cjs\"}", "{\"brand\":[\"one\"]}", "one"))?
+        let cjs_res: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(cjs_rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        match cjs_res {
+            .Err(.Expression { message, .. }) => assert message.contains("must end in `.js`, `.mjs`, `.ts` or `.mts`"),
+            _ => assert false,
+        }
+        let json_rt = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.js\"}", "{\"brand\":[\"one\"]}", "one"))?
+        json_rt.provide_module("brand.js", "export { one } from './data.json';")?
+        let json_res: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(json_rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        match json_res {
+            .Err(.Expression { message, .. }) => assert message.contains(".json"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_document_modules: module declarations are validated" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let (r0, _, m0) = edocm_decl_err("[\"brand.js\"]")
+        assert r0 == "themes/tokens.json" && m0.contains("`modules` must be an object")
+        let cases: [(str, str, str); 9] = [
+            ("", "brand.js", "must not be empty"),
+            ("./brand", "brand.js", "bare, not relative"),
+            ("../brand", "brand.js", "bare, not relative"),
+            ("dxn.dtcg", "brand.js", "reserved"),
+            ("dxn.dtcg/color", "brand.js", "reserved"),
+            ("brand", "../../outside.js", "not a valid relative reference"),
+            ("brand", "brand.js#/fragment", "no fragment"),
+            ("brand", "./brand.js", "not a valid relative reference"),
+            ("brand", "", "not a valid relative reference"),
+        ]
+        for triple in cases {
+            let sq = ets_quote(triple.0)
+            let rq = ets_quote(triple.1)
+            let (res, path, msg) = edocm_decl_err("{$sq:$rq}")
+            assert res == "themes/tokens.json" && path == triple.0
+            assert msg.contains(triple.2)
+        }
+        let (_, path_n, msg_n) = edocm_decl_err("{\"brand\":7}")
+        assert path_n == "brand" && msg_n.contains("must be a string")
+
+        let extra_doc = "{\"$$extensions\":{\"dxn.dtcg.expressions\":{\"modules\":{},\"other\":1}},\"computed\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"1\"}}}}"
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", extra_doc)?
+        let r: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        assert r is .Err(.Expression { .. })
+    }
+}
+
+test "expressions_document_modules: references canonicalize like document refs" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("themes/dark/tokens.json", edocm_doc("{\"brand\":\"../shared/brand.js\"}", "{\"brand\":[\"one\"]}", "one"))?
+        let mods: [(str, str); 1] = [("themes/shared/brand.js", "export const one = 1;")]
+        let (res, rounds) = edocm_resolve_providing(mut rt, mods, ExpressionOptions.default())
+        assert bdtcg.json_eq(res?, bdtcg.json_i64(1))
+        assert rounds[0][0].0 == "themes/shared/brand.js"
+    }
+}
+
+test "expressions_document_modules: later sources replace earlier declarations" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let resolver = "{\"version\":\"2025.10\",\"sets\":{\"base\":{\"sources\":[{\"$$ref\":\"first.json\"},{\"$$ref\":\"second.json\"}]}},\"resolutionOrder\":[{\"$$ref\":\"#/sets/base\"}]}"
+        let rt = bdtcg.DtcgRuntime.from_json("root.resolver.json", resolver)?
+        rt.provide_json("first.json", edocm_doc("{\"brand\":\"first.js\",\"shared\":\"shared.js\"}", "{\"brand\":[\"one\"],\"shared\":[\"two\"]}", "one * 10 + two"))?
+        rt.provide_json("second.json", "{\"$$extensions\":{\"dxn.dtcg.expressions\":{\"modules\":{\"brand\":\"second.js\"}}}}")?
+        let mods: [(str, str); 2] = [("second.js", "export const one = 2;"), ("shared.js", "export const two = 3;")]
+        let (res, rounds) = edocm_resolve_providing(mut rt, mods, ExpressionOptions.default())
+        assert bdtcg.json_eq(res?, bdtcg.json_i64(23))
+        let requested: Vec<str> = []
+        for round in rounds {
+            for r in round {
+                requested.push(r.0.clone())
+            }
+        }
+        requested.sort_by { a, b => std.text.cmp(a, b) }
+        assert requested.len() == 2 && requested[0] == "second.js" && requested[1] == "shared.js"
+    }
+}
+
+test "expressions_document_modules: host and document specifier collision errors" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default().with_module("brand", ExpressionModule.javascript("export const one = 1;"))
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.js\"}", "{\"brand\":[\"one\"]}", "one"))?
+        let res: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], opts)?) } catch { err => .Err(err) }
+        match res {
+            .Err(.Expression { resource, path, message }) => {
+                assert resource.as_str() == "tokens.json" && path == "brand"
+                assert message.contains("both registered by the host and declared by a document")
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_document_modules: module errors name module and specifier" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.js\"}", "{\"brand\":[\"one\"]}", "one"))?
+        rt.provide_module("brand.js", "export const one = ;")?
+        let r1: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        match r1 {
+            .Err(.Expression { resource, path, message }) => {
+                assert resource.as_str() == "brand.js" && path == "brand"
+                assert message.contains("SyntaxError") && message.contains("at line 1, column 20")
+            }
+            _ => assert false,
+        }
+        rt.replace_module("brand.js", "export const one = 1;\nthrow new TypeError('broken');")?
+        let r2: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        match r2 {
+            .Err(.Expression { resource, path, message }) => {
+                assert resource.as_str() == "brand.js" && path == "brand"
+                assert message.contains("TypeError: broken at line 2")
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_document_modules: host imports doc modules and relative stays in docs" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default()
+            .with_module("host/scale", ExpressionModule.javascript("import { base } from 'brand';\nexport const scale = (n) => n * base;"))
+            .with_module("host/relative", ExpressionModule.javascript("import { base } from './brand.js';\nexport const x = base;"))
+        let rt1 = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.js\"}", "{\"host/scale\":[\"scale\"]}", "scale(3)"))?
+        let mods: [(str, str); 1] = [("brand.js", "export const base = 5;")]
+        let (res1, _) = edocm_resolve_providing(mut rt1, mods, opts)
+        assert bdtcg.json_eq(res1?, bdtcg.json_i64(15))
+
+        let rt2 = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.js\"}", "{\"host/relative\":[\"x\"]}", "x"))?
+        rt2.provide_module("brand.js", "export const base = 5;")?
+        let res2: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt2, [], opts)?) } catch { err => .Err(err) }
+        match res2 {
+            .Err(.Expression { message, .. }) => assert message.contains("module `host/relative`") && message.contains("relative import"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_document_modules: validate_complete requests modules of every context" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("root.resolver.json", edocm_context_resolver())?
+        rt.provide_json("base.json", "{\"base\":{\"$$type\":\"number\",\"$$value\":1}}")?
+        rt.provide_json("light.json", edocm_doc("{\"palette\":\"light.js\"}", "{\"palette\":[\"value\"]}", "value"))?
+        rt.provide_json("dark.json", edocm_doc("{\"palette\":\"dark.js\"}", "{\"palette\":[\"value\"]}", "value"))?
+        let reqs = validate_complete_with_expressions(rt, ExpressionOptions.default())?.missing_cloned() ?? []
+        let names: Vec<str> = []
+        for req in reqs {
+            assert req.kind == .Module
+            names.push(req.resource_id.as_str())
+        }
+        names.sort_by { a, b => std.text.cmp(a, b) }
+        assert names.len() == 2 && names[0] == "dark.js" && names[1] == "light.js"
+
+        let sel: [(str, str); 1] = [("theme", "dark")]
+        let dark_reqs = resolve_with_expressions(rt, sel, ExpressionOptions.default())?.missing_cloned() ?? []
+        assert dark_reqs.len() == 1 && dark_reqs[0].resource_id.as_str() == "dark.js"
+
+        rt.provide_module("light.js", "import { tone } from './shared/tone.js';\nexport const value = tone;")?
+        rt.provide_module("dark.js", "import { tone } from './shared/tone.js';\nexport const value = tone;")?
+        let shared_reqs = validate_complete_with_expressions(rt, ExpressionOptions.default())?.missing_cloned() ?? []
+        assert shared_reqs.len() == 1 && shared_reqs[0].resource_id.as_str() == "shared/tone.js"
+        rt.provide_requested_module(shared_reqs[0], "export const tone = 7;")?
+        assert validate_complete_with_expressions(rt, ExpressionOptions.default())?.is_ready()
+
+        let plain = bdtcg.DtcgRuntime.from_json("root.resolver.json", edocm_context_resolver())?
+        plain.provide_json("base.json", "{}")?
+        plain.provide_json("light.json", "{}")?
+        plain.provide_json("dark.json", edocm_doc("{\"palette\":\"dark.js\"}", "{}", "1"))?
+        assert plain.validate_complete()?.is_ready()
+    }
+}
+
+test "expressions_document_modules: previews request document modules" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("root.resolver.json", edocm_context_resolver())?
+        rt.provide_json("base.json", "{\"$$extensions\":{\"dxn.dtcg.expressions\":{\"modules\":{\"palette\":\"palette.js\"}}},\"base\":{\"$$type\":\"number\",\"$$value\":1}}")?
+        rt.provide_json("light.json", "{}")?
+        rt.provide_json("dark.json", "{}")?
+        let draft = ets_parse("{\"computed\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"imports\":{\"palette\":[\"value\"]},\"js\":\"value\"}}}}")
+        let reqs = preview_source_with_expressions(rt, draft, [], ExpressionOptions.default())?.missing_cloned() ?? []
+        assert reqs.len() == 1 && reqs[0].resource_id.as_str() == "palette.js" && reqs[0].kind == .Module
+        rt.provide_requested_module(reqs[0], "export const value = 9;")?
+        let p1 = preview_source_with_expressions(rt, draft, [], ExpressionOptions.default())?.ready()
+        assert p1 is .Some(t1) && bdtcg.json_eq(ets_token_value(t1, "computed"), bdtcg.json_i64(9))
+        let occs = rt.inspect_source(draft, [])?.ready() ?? []
+        let p2 = preview_occurrence_with_expressions(rt, occs[0], [], ExpressionOptions.default())?.ready()
+        assert p2 is .Some(t2) && bdtcg.json_eq(ets_token_value(t2, "computed"), bdtcg.json_i64(9))
+    }
+}
+
+test "expressions_document_modules: color library works unmodified as document module" {
+    provide { std.sys.SystemFs, bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let tc = ets_read_tinycolor()?
+        let doc = "{\"$$extensions\":{\"dxn.dtcg.expressions\":{\"modules\":{\"tinycolor\":\"vendor/tinycolor.js\"}}},\"accent\":{\"$$type\":\"color\",\"$$value\":{\"colorSpace\":\"srgb\",\"components\":[0.2,0.4,0.9]}},\"computed\":{\"$$type\":\"color\",\"$$value\":{\"colorSpace\":\"srgb\",\"components\":[0.2,0.4,0.9]},\"$$extensions\":{\"dxn.dtcg.expressions\":{\"imports\":{\"tinycolor\":[\"mix\"]},\"inputs\":{\"accent\":\"{accent}\"},\"js\":\"mix(accent, { colorSpace: 'srgb', components: [1, 1, 1] }, 0.5)\"}}}}"
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        let mods: [(str, str); 1] = [("vendor/tinycolor.js", tc)]
+        let (res, rounds) = edocm_resolve_providing(mut rt, mods, ExpressionOptions.default())
+        assert bdtcg.json_eq(res?, ets_parse("{\"colorSpace\":\"srgb\",\"components\":[0.6,0.7,0.95]}"))
+        assert rounds.len() == 1
+    }
+}
+
+test "expressions_document_modules: unused host module requests no document module" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default()
+            .with_module("host/unused", ExpressionModule.javascript("import { base } from 'brand';\nexport const x = base;"))
+            .with_module("host/used", ExpressionModule.javascript("export const y = 1;"))
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"brand\":\"brand.js\"}", "{\"host/used\":[\"y\"]}", "y"))?
+        let t = resolve_with_expressions(rt, [], opts)?.ready()
+        assert t is .Some(tokens) && bdtcg.json_eq(ets_token_value(tokens, "computed"), bdtcg.json_i64(1))
+    }
+}
+
+test "expressions_document_modules: document cycles name the module that threw" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", edocm_doc("{\"first\":\"a.js\"}", "{\"first\":[\"a\"]}", "a"))?
+        rt.provide_module("a.js", "import { b } from './b.js';\nexport const a = 1;\nthrow new RangeError('from a');")?
+        rt.provide_module("b.js", "import { a } from './a.js';\nimport { c } from './c.js';\nexport const b = 2;")?
+        rt.provide_module("c.js", "export const c = 3;")?
+        let r1: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        match r1 {
+            .Err(.Expression { resource, path, message }) => {
+                assert resource.as_str() == "a.js" && path == "first"
+                assert message.starts_with("RangeError: from a at line 3, column")
+            }
+            _ => assert false,
+        }
+        rt.replace_module("a.js", "import { b } from './b.js';\nexport const a = 1;")?
+        rt.replace_module("c.js", "export const c = 3;\nthrow new TypeError('from c');")?
+        let r2: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+        match r2 {
+            .Err(.Expression { resource, path, message }) => {
+                assert resource.as_str() == "c.js" && path == "./c.js"
+                assert message.starts_with("TypeError: from c at line 2, column")
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_document_modules: module documents bounded by max_documents" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let mods: [(str, str); 3] = [
+            ("a.js", "import { b } from './b.js'; export const a = b + 1;"),
+            ("b.js", "import { c } from './c.js'; export const b = c + 1;"),
+            ("c.js", "export const c = 1;"),
+        ]
+        let doc = edocm_doc("{\"chain\":\"a.js\"}", "{\"chain\":[\"a\"]}", "a")
+        let rt_ok = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", doc, bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_documents(3)))?
+        let (res_ok, _) = edocm_resolve_providing(mut rt_ok, mods, ExpressionOptions.default())
+        assert bdtcg.json_eq(res_ok?, bdtcg.json_i64(3))
+
+        let rt_err = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", doc, bdtcg.RuntimeOptions.default().with_limits(bdtcg.RuntimeLimits.default().with_max_documents(2)))?
+        let (res_err, _) = edocm_resolve_providing(mut rt_err, mods, ExpressionOptions.default())
+        match res_err {
+            .Err(.LimitExceeded { kind, limit }) => assert kind == "documents" && limit == 2,
+            _ => assert false,
+        }
+    }
+}

@@ -1,0 +1,92 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_standalone.rs` (3 tests).
+
+test "expressions_standalone: evaluates arbitrary json without synthetic tokens" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let evaluator = ExpressionEvaluator.new(ExpressionOptions.default(), bdtcg.ValueExtensions.all())?
+        defer evaluator.close()
+
+        let str_expr = StandaloneExpression.js("`$${prefix}-$${count * 2}`")
+            .with_input("prefix", bdtcg.json_str("gap"))
+            .with_input("count", bdtcg.json_i64(4))
+        assert bdtcg.json_eq(evaluator.evaluate(str_expr)?, bdtcg.json_str("gap-8"))
+
+        let obj_expr = StandaloneExpression.js("({ ok: flag, items: [a, b, null] })")
+            .with_input("flag", bdtcg.json_bool(true))
+            .with_input("a", bdtcg.json_i64(10))
+            .with_input("b", bdtcg.json_str("px"))
+        assert bdtcg.json_eq(evaluator.evaluate(obj_expr)?, ets_parse("{\"ok\":true,\"items\":[10,\"px\",null]}"))
+
+        let dim_names: [str; 1] = ["px"]
+        let dim_expr = StandaloneExpression.js("px(base * 2)")
+            .with_input("base", bdtcg.json_i64(8))
+            .with_import_names("dxn.dtcg", dim_names)
+        assert bdtcg.json_eq(evaluator.evaluate_typed(dim_expr, "dimension")?, ets_parse("{\"value\":16,\"unit\":\"px\"}"))
+
+        let color_names: [str; 2] = ["mix", "toHex"]
+        let color_expr = StandaloneExpression.js("toHex(mix(a, b, 0.5))")
+            .with_input("a", ets_parse("{\"colorSpace\":\"srgb\",\"components\":[1,0,0]}"))
+            .with_input("b", ets_parse("{\"colorSpace\":\"srgb\",\"components\":[0,0,1]}"))
+            .with_import_names("dxn.dtcg/color", color_names)
+        let mixed = evaluator.evaluate(color_expr)?
+        let hex = mixed.as_str() ?? ""
+        assert hex.starts_with("#")
+    }
+}
+
+test "expressions_standalone: typescript and extension object binding" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let aliases: Map<str, std.json.Value> = Map.new()
+        aliases.insert("spacing.base", ets_parse("{\"value\":4,\"unit\":\"px\"}"))
+        let ext = ets_parse("{\"ts\":\"(() => { const v: number = base.value * 3; return px(v); })()\",\"inputs\":{\"base\":\"{spacing.base}\"},\"imports\":{\"dxn.dtcg\":[\"px\"]}}")
+        let expr = StandaloneExpression.from_extension_object(ext, aliases)?
+        let result = evaluate_expression(expr, ExpressionOptions.default(), bdtcg.ValueExtensions.all())?
+        assert bdtcg.json_eq(result, ets_parse("{\"value\":12,\"unit\":\"px\"}"))
+    }
+}
+
+test "expressions_standalone: reports structured diagnostics on syntax and type errors" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let evaluator = ExpressionEvaluator.new(ExpressionOptions.default(), bdtcg.ValueExtensions.all())?
+        defer evaluator.close()
+
+        let syn_res: Result<std.json.Value, bdtcg.DtcgError> = try {
+            .Ok(evaluator.evaluate(StandaloneExpression.js("1 + * 2"))?)
+        } catch {
+            err => .Err(err)
+        }
+        match syn_res {
+            .Err(err) => {
+                let diag = err.diagnostic()
+                assert diag.code() == .Expression
+                assert diag.expression_kind() == .Some(.SyntaxError)
+            }
+            .Ok(_) => assert false,
+        }
+
+        let ty_res: Result<std.json.Value, bdtcg.DtcgError> = try {
+            .Ok(evaluator.evaluate_typed(StandaloneExpression.js("'not-a-number'"), "number")?)
+        } catch {
+            err => .Err(err)
+        }
+        match ty_res {
+            .Err(err) => {
+                let diag = err.diagnostic()
+                assert diag.code() == .Token
+                assert diag.detail() == .Some(.TokenType)
+            }
+            .Ok(_) => assert false,
+        }
+
+        let bad_res: Result<std.json.Value, bdtcg.DtcgError> = try {
+            .Ok(evaluator.evaluate(StandaloneExpression.js("1").with_input("not valid", bdtcg.json_i64(1)))?)
+        } catch {
+            err => .Err(err)
+        }
+        match bad_res {
+            .Err(err) => assert err.diagnostic_code() == .Expression,
+            .Ok(_) => assert false,
+        }
+    }
+}

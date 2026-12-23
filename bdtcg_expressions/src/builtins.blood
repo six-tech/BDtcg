@@ -1,0 +1,450 @@
+namespace bdtcg_expressions
+
+// The built-in modules `dxn.dtcg` (DTCG value helpers) and `dxn.dtcg/color`
+// (the CSS Color 4 API of `bdtcg.Color`).
+
+priv fn add_builtin(
+    move mod_val: NativeModule,
+    name: str,
+    op: BuiltinOp,
+    typescript: str,
+    docs: str,
+) -> NativeModule {
+    mod_val.raw_export_unchecked(NativeExport {
+        name: name.clone(),
+        kind: .Builtin { op },
+        typescript: .Some(typescript.clone()),
+        docs: .Some(docs.clone()),
+    })
+}
+
+/// Returns both built-in modules, with `dxn.dtcg.isValid` using `extensions`.
+pub fn builtin_modules(extensions: bdtcg.ValueExtensions) -> [NativeModule; 2] {
+    [dtcg_module(extensions), color_module()]
+}
+
+/// The `dxn.dtcg` built-in module, validating with `extensions`.
+pub fn dtcg_module(extensions: bdtcg.ValueExtensions) -> NativeModule {
+    let m = NativeModule.new("dxn.dtcg")
+    let m = add_builtin(m, "px", .Px, "(value: number) => Dimension", "A `px` dimension.")
+    let m = add_builtin(m, "rem", .Rem, "(value: number) => Dimension", "A `rem` dimension.")
+    let m = add_builtin(
+        m,
+        "dimension",
+        .Dimension,
+        "(value: number, unit: \"px\" | \"rem\") => Dimension",
+        "A dimension of `value` in `unit`.",
+    )
+    let m = add_builtin(m, "ms", .Ms, "(value: number) => Duration", "A duration in milliseconds.")
+    let m = add_builtin(m, "s", .S, "(value: number) => Duration", "A duration in seconds.")
+    let m = add_builtin(
+        m,
+        "duration",
+        .Duration,
+        "(value: number, unit: \"ms\" | \"s\") => Duration",
+        "A duration of `value` in `unit`.",
+    )
+    let m = add_builtin(
+        m,
+        "toPx",
+        .ToPx,
+        "(dimension: Dimension, remBase: number) => number",
+        "The length of `dimension` in pixels, with `remBase` pixels per `rem`.",
+    )
+    let m = add_builtin(
+        m,
+        "toMillis",
+        .ToMillis,
+        "(duration: Duration) => number",
+        "The length of `duration` in milliseconds.",
+    )
+    let m = add_builtin(
+        m,
+        "round",
+        .Round,
+        "(value: number, step?: number) => number",
+        "`value` rounded to the nearest multiple of `step` (default 1).",
+    )
+    let m = add_builtin(
+        m,
+        "clamp",
+        .Clamp,
+        "(value: number, min: number, max: number) => number",
+        "`value` limited to `[min, max]`.",
+    )
+    let m = add_builtin(
+        m,
+        "isValid",
+        .IsValid { extensions },
+        "(type: string, value: unknown) => boolean",
+        "Whether `value` is a valid DTCG value of `type`, with the runtime's value extensions.",
+    )
+    m.with_docs("Helpers for DTCG values: dimension and duration constructors and conversions, rounding, clamping and validation.")
+}
+
+/// The `dxn.dtcg/color` built-in module.
+pub fn color_module() -> NativeModule {
+    let m = NativeModule.new("dxn.dtcg/color")
+    let m = add_builtin(
+        m,
+        "convert",
+        .ColorConvert,
+        "(color: Color, space: ColorSpace) => Color",
+        "`color` in `space`, clipped into the space's ranges.",
+    )
+    let m = add_builtin(
+        m,
+        "mix",
+        .ColorMix,
+        "(color: Color, other: Color, amount?: number, space?: ColorSpace) => Color",
+        "`other` mixed into `color` by `amount` (default 0.5) in `space` (default `oklch`), with the shorter hue arc.",
+    )
+    let m = add_builtin(
+        m,
+        "lighten",
+        .ColorLighten,
+        "(color: Color, amount: number) => Color",
+        "`color` with its OKLCH lightness raised by `amount`.",
+    )
+    let m = add_builtin(
+        m,
+        "darken",
+        .ColorDarken,
+        "(color: Color, amount: number) => Color",
+        "`color` with its OKLCH lightness lowered by `amount`.",
+    )
+    let m = add_builtin(
+        m,
+        "withAlpha",
+        .ColorWithAlpha,
+        "(color: Color, alpha: number) => Color",
+        "`color` with `alpha`.",
+    )
+    let m = add_builtin(
+        m,
+        "toHex",
+        .ColorToHex,
+        "(color: Color) => string",
+        "The `#rrggbb` sRGB form of `color`.",
+    )
+    let m = add_builtin(
+        m,
+        "fromHex",
+        .ColorFromHex,
+        "(hex: string) => Color",
+        "The sRGB color of a `#rrggbb` hex string.",
+    )
+    let m = add_builtin(
+        m,
+        "contrast",
+        .ColorContrast,
+        "(color: Color, other: Color) => number",
+        "The WCAG 2.x contrast ratio of two colors, from 1 to 21.",
+    )
+    let m = add_builtin(
+        m,
+        "inGamut",
+        .ColorInGamut,
+        "(color: Color, space: RgbColorSpace) => boolean",
+        "Whether `color` lies inside the gamut of an RGB or XYZ space.",
+    )
+    let m = add_builtin(
+        m,
+        "clampToGamut",
+        .ColorClampToGamut,
+        "(color: Color, space: RgbColorSpace) => Color",
+        "`color` in an RGB or XYZ space, clipped into its gamut.",
+    )
+    m.with_docs("Color conversions between the DTCG color spaces and the operations of CSS Color 4.")
+}
+
+priv fn dimension_json(value: f64, unit: str) -> std.json.Value {
+    let obj = bdtcg.JsonObject.with_capacity(2)
+    obj.insert("value", bdtcg.json_number(value))
+    obj.insert("unit", bdtcg.json_str(unit.clone()))
+    obj.into_value()
+}
+
+priv fn duration_json(value: f64, unit: str) -> std.json.Value {
+    let obj = bdtcg.JsonObject.with_capacity(2)
+    obj.insert("value", bdtcg.json_number(value))
+    obj.insert("unit", bdtcg.json_str(unit.clone()))
+    obj.into_value()
+}
+
+priv fn builtin_unit(args: [std.json.Value], index: u64, first: str, second: str) -> Result<str, NativeError> {
+    let u = match native_arg_str(args, index) {
+        .Ok(s) => s,
+        .Err(err) => return .Err(err.clone()),
+    }
+    if u == first || u == second {
+        .Ok(u)
+    } else {
+        .Err(.Type { message: "unit `$u` is not one of $first, $second" })
+    }
+}
+
+priv fn builtin_color(args: [std.json.Value], index: u64) -> Result<bdtcg.Color, NativeError> {
+    match native_arg_typed(args, index, "color") {
+        .Ok(.Color { value }) => .Ok(value),
+        .Ok(_) => .Err(.Type { message: "argument ${index + 1} is not a valid color" }),
+        .Err(err) => .Err(err.clone()),
+    }
+}
+
+priv fn builtin_space(args: [std.json.Value], index: u64) -> Result<bdtcg.ColorSpace, NativeError> {
+    let name = match native_arg_str(args, index) {
+        .Ok(s) => s,
+        .Err(err) => return .Err(err.clone()),
+    }
+    match bdtcg.ColorSpace.from_name(name) {
+        .Some(sp) => .Ok(sp),
+        .None => .Err(.Type { message: "`$name` is not a DTCG color space" }),
+    }
+}
+
+/// Evaluates one defunctionalized built-in operation from `dxn.dtcg` or
+/// `dxn.dtcg/color`.
+pub fn dispatch_builtin(op: BuiltinOp, args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    match op {
+        .Px => {
+            let v = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(dimension_json(v, "px"))
+        }
+        .Rem => {
+            let v = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(dimension_json(v, "rem"))
+        }
+        .Dimension => {
+            let v = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let u = match builtin_unit(args, 1, "px", "rem") {
+                .Ok(s) => s,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(dimension_json(v, u))
+        }
+        .Ms => {
+            let v = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(duration_json(v, "ms"))
+        }
+        .S => {
+            let v = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(duration_json(v, "s"))
+        }
+        .Duration => {
+            let v = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let u = match builtin_unit(args, 1, "ms", "s") {
+                .Ok(s) => s,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(duration_json(v, u))
+        }
+        .ToPx => {
+            let dim = match native_arg_typed(args, 0, "dimension") {
+                .Ok(.Dimension { value }) => value,
+                .Ok(_) => return .Err(.Type { message: "argument 1 is not a valid dimension" }),
+                .Err(e) => return .Err(e.clone()),
+            }
+            let rem_base = match native_arg_f64(args, 1) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(bdtcg.json_number(dim.to_px(rem_base)))
+        }
+        .ToMillis => {
+            let dur = match native_arg_typed(args, 0, "duration") {
+                .Ok(.Duration { value }) => value,
+                .Ok(_) => return .Err(.Type { message: "argument 1 is not a valid duration" }),
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(bdtcg.json_number(dur.to_millis()))
+        }
+        .Round => {
+            let value = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let step = match native_arg_opt_f64(args, 1) {
+                .Ok(.Some(n)) => n,
+                .Ok(.None) => 1.0,
+                .Err(e) => return .Err(e.clone()),
+            }
+            if step <= 0.0 {
+                return .Err(.Type { message: "step must be a positive number" })
+            }
+            .Ok(bdtcg.json_number(std.f64.round(value / step) * step))
+        }
+        .Clamp => {
+            let value = match native_arg_f64(args, 0) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let lo = match native_arg_f64(args, 1) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let hi = match native_arg_f64(args, 2) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            if lo > hi {
+                return .Err(.Type { message: "min must not exceed max" })
+            }
+            .Ok(bdtcg.json_number(std.f64.clamp(value, lo, hi)))
+        }
+        .IsValid { extensions } => {
+            let token_type = match native_arg_str(args, 0) {
+                .Ok(s) => s,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let val = native_arg_at(args, 1)
+            let ok = try {
+                bdtcg.validate_value_with(token_type, val, extensions)?
+                true
+            } catch {
+                bdtcg.ValueValidationError.UnsupportedType { .. }
+                | bdtcg.ValueValidationError.InvalidValue { .. } => false,
+            }
+            .Ok(bdtcg.json_bool(ok))
+        }
+        .ColorConvert => {
+            let c = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let sp = match builtin_space(args, 1) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(c.convert(sp).to_json())
+        }
+        .ColorMix => {
+            let first = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let second = match builtin_color(args, 1) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let amount = match native_arg_opt_f64(args, 2) {
+                .Ok(.Some(n)) => n,
+                .Ok(.None) => 0.5,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let sp: bdtcg.ColorSpace = if args.len() <= 3 {
+                .Oklch
+            } else {
+                match args[3] {
+                    .Null => .Oklch,
+                    _ => match builtin_space(args, 3) {
+                        .Ok(v) => v,
+                        .Err(e) => return .Err(e.clone()),
+                    },
+                }
+            }
+            .Ok(first.mix_in(second, amount, sp).to_json())
+        }
+        .ColorLighten => {
+            let c = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let amount = match native_arg_f64(args, 1) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(c.lighten(amount).to_json())
+        }
+        .ColorDarken => {
+            let c = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let amount = match native_arg_f64(args, 1) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(c.darken(amount).to_json())
+        }
+        .ColorWithAlpha => {
+            let c = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let alpha = match native_arg_f64(args, 1) {
+                .Ok(n) => n,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(c.with_alpha(alpha).to_json())
+        }
+        .ColorToHex => {
+            let c = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(bdtcg.json_str(c.to_hex()))
+        }
+        .ColorFromHex => {
+            let hex = match native_arg_str(args, 0) {
+                .Ok(s) => s,
+                .Err(e) => return .Err(e.clone()),
+            }
+            match bdtcg.Color.from_hex(hex) {
+                .Some(c) => .Ok(c.to_json()),
+                .None => .Err(.Type { message: "expected a `#rrggbb` hex string" }),
+            }
+        }
+        .ColorContrast => {
+            let first = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let second = match builtin_color(args, 1) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(bdtcg.json_number(first.contrast(second)))
+        }
+        .ColorInGamut => {
+            let c = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let sp = match builtin_space(args, 1) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(bdtcg.json_bool(c.in_gamut(sp)))
+        }
+        .ColorClampToGamut => {
+            let c = match builtin_color(args, 0) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            let sp = match builtin_space(args, 1) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(e.clone()),
+            }
+            .Ok(c.clamp_to_gamut(sp).to_json())
+        }
+    }
+}

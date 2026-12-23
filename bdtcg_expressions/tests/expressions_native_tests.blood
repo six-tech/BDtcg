@@ -1,0 +1,363 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_native.rs` (11 tests).
+//
+// Mapping of the 2 Rust `catch_unwind` tests:
+// 1. `errors_and_panics_become_catchable_javascript_errors`: Rust's `explode`
+//    panic case (`brand/native.explode: panicked: boom`) maps cleanly to Blood's
+//    typed `Result.Err(NativeError.Error { message: "panicked: boom" })` error
+//    boundary because Blood forbids `catch_unwind` panics and surfaces native
+//    failures strictly via `NativeError` (`brand/native.explode: panicked: boom`).
+// 2. `a_panic_leaves_the_runtime_usable`: likewise exercises `explode` failing
+//    through the typed `NativeError` boundary twice and then verifies the same
+//    runtime resolves `double(2) == 4` cleanly.
+// 3. `export_names_must_be_javascript_identifiers`: calls `NativeModule.try_function`
+//    and `NativeModule.try_constant` returning typed `fails { NativeError }` with
+//    the exact `"native module `brand`: export name `<name>` is ..."` prefix.
+
+priv fn enat_double(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let v = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok(bdtcg.json_number(v * 2.0))
+}
+
+priv fn enat_greet(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let name = match native_arg_str(args, 0) {
+        .Ok(s) => s,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let excited = match native_arg_opt_bool(args, 1) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let bang = if excited == .Some(true) { "!" } else { "" }
+    .Ok(bdtcg.json_str("hello $name$bang"))
+}
+
+priv fn enat_divide(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let a = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let b = match native_arg_f64(args, 1) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    if b == 0.0 {
+        .Err(.Error { message: "division by zero" })
+    } else {
+        .Ok(bdtcg.json_number(a / b))
+    }
+}
+
+priv fn enat_swap(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let obj = native_arg_at(args, 0)
+    let a = match obj.get_view("a") {
+        .Some(v) => match v.as_f64() {
+            .Some(n) => n,
+            .None => return .Err(.Type { message: "argument 1: missing field `a`" }),
+        },
+        .None => return .Err(.Type { message: "argument 1: missing field `a`" }),
+    }
+    let b = match obj.get_view("b") {
+        .Some(v) => match v.as_f64() {
+            .Some(n) => n,
+            .None => return .Err(.Type { message: "argument 1: missing field `b`" }),
+        },
+        .None => return .Err(.Type { message: "argument 1: missing field `b`" }),
+    }
+    let out = bdtcg.JsonObject.with_capacity(2)
+    out.insert("a", bdtcg.json_number(b))
+    out.insert("b", bdtcg.json_number(a))
+    .Ok(out.into_value())
+}
+
+priv fn enat_scale(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let dim = match native_arg_typed(args, 0, "dimension") {
+        .Ok(.Dimension { value }) => value,
+        .Ok(_) => return .Err(.Type { message: "argument 1 is not a valid dimension" }),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let factor = match native_arg_f64(args, 1) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let scaled = bdtcg.Dimension { value: dim.value * factor, unit: dim.unit }
+    .Ok(scaled.to_json())
+}
+
+priv fn enat_explode(_args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    .Err(.Error { message: "panicked: boom" })
+}
+
+priv fn enat_none(_args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    .Ok(.Null)
+}
+
+priv fn enat_one(_args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    .Ok(bdtcg.json_number(1.0))
+}
+
+priv fn enat_brand() -> NativeModule needs { bjs.TsCompiler } {
+    NativeModule.new("brand/native")
+        .function("double", enat_double)
+        .function("greet", enat_greet)
+        .function("divide", enat_divide)
+        .function("swap", enat_swap)
+        .function("swapJson", enat_swap)
+        .function("scale", enat_scale)
+        .function("explode", enat_explode)
+        .function("none", enat_none)
+        .constant("golden", bdtcg.json_f64(1.618))
+        .constant("palette", ets_parse("{\"steps\":[1,2,3]}"))
+}
+
+priv fn enat_eval(token_type: str, snapshot_json: str, expr_json: str, opts: ExpressionOptions) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let doc = """
+{
+  "computed": {
+    "$$type": "$token_type",
+    "$$value": $snapshot_json,
+    "$$extensions": { "dxn.dtcg.expressions": $expr_json }
+  }
+}
+"""
+    match ets_try_resolve(doc, opts, bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, "computed")),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn enat_num(js: str) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let q = ets_quote(js)
+    enat_eval("number", "0", "{ \"imports\": { \"brand/native\": \"native\" }, \"js\": $q }", ExpressionOptions.default().with_native_module(enat_brand()))
+}
+
+priv fn enat_text(js: str) -> str needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let q = ets_quote(js)
+    enat_eval("fontFamily", "\"x\"", "{ \"imports\": { \"brand/native\": \"native\" }, \"js\": $q }", ExpressionOptions.default().with_native_module(enat_brand()))?.as_str() ?? ""
+}
+
+layer NativeCallHook.Counter(
+    counter: std.sync.Shared<std.sync.Mutex<u64>>,
+): NativeCallHook {
+    fn invoke(_hook_id: u64, _specifier: str, _name: str, _args_json: str) -> Result<str, NativeError> {
+        let next = std.sync.Shared.with_mutex(counter) { n =>
+            n += 1
+            n
+        }
+        .Ok("$next")
+    }
+}
+
+test "expressions_native: functions take and return typed json values" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(enat_num("native.double(21)")?, bdtcg.json_i64(42))
+        assert enat_text("native.greet('dtcg')")? == "hello dtcg"
+        assert enat_text("native.greet('dtcg', true)")? == "hello dtcg!"
+        assert bdtcg.json_eq(enat_num("native.divide(9, 3)")?, bdtcg.json_i64(3))
+        assert bdtcg.json_eq(enat_num("native.swap({ a: 1, b: 2 }).a")?, bdtcg.json_i64(2))
+        let scaled = enat_eval(
+            "dimension",
+            "{\"value\":0,\"unit\":\"px\"}",
+            "{ \"imports\": { \"brand/native\": [\"scale\"] }, \"js\": \"scale({ value: 4, unit: 'rem' }, 1.5)\" }",
+            ExpressionOptions.default().with_native_module(enat_brand()),
+        )?
+        assert bdtcg.json_eq(scaled, ets_parse("{\"value\":6,\"unit\":\"rem\"}"))
+        assert enat_text("String(native.none())")? == "null"
+        assert bdtcg.json_eq(enat_num("native.golden * 1000")?, bdtcg.json_i64(1618))
+        assert bdtcg.json_eq(enat_num("native.palette.steps.length")?, bdtcg.json_i64(3))
+    }
+}
+
+test "expressions_native: errors and contained failures become catchable js errors" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str, str); 5] = [
+            ("native.divide(1, 0)", "Error", "brand/native.divide: division by zero"),
+            ("native.explode(1)", "Error", "brand/native.explode: panicked: boom"),
+            ("native.double('x')", "TypeError", "brand/native.double: argument 1"),
+            ("native.double()", "TypeError", "brand/native.double: argument 1"),
+            ("native.scale({ value: 1, unit: 'em' }, 2)", "TypeError", "brand/native.scale: argument 1"),
+        ]
+        for triple in cases {
+            let js = triple.0
+            let kind = triple.1
+            let msg = triple.2
+            let caught = enat_text("(() => { try { $js; return 'no error'; } catch (e) { return e.constructor.name + '|' + e.message; } })()")?
+            assert caught.starts_with("$kind|$msg")
+            match enat_num(js) {
+                .Err(.Expression { path, message, .. }) => {
+                    assert path == "computed"
+                    assert message.contains(msg)
+                }
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "expressions_native: contained native error leaves runtime usable" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "brand/native": ["explode", "double"] }, "js": "explode(1)" } }
+  }
+}
+"""
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        let r1: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try {
+            .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default().with_native_module(enat_brand()))?)
+        } catch {
+            err => .Err(err)
+        }
+        assert r1.is_err()
+        let r2: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try {
+            .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default().with_native_module(enat_brand()))?)
+        } catch {
+            err => .Err(err)
+        }
+        assert r2.is_err()
+        assert bdtcg.json_eq(enat_num("native.double(2)")?, bdtcg.json_i64(4))
+    }
+}
+
+test "expressions_native: exports are frozen" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert enat_text("(() => { try { native.double.leak = 1; return 'wrote'; } catch (e) { return e.constructor.name; } })()")? == "TypeError"
+        assert enat_text("(() => { try { native.palette.steps.push(4); return 'wrote'; } catch (e) { return e.constructor.name; } })()")? == "TypeError"
+        assert enat_text("typeof native.double.prototype")? == "undefined"
+    }
+}
+
+test "expressions_native: bridge is internal" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert enat_num("1").is_ok()
+        let res = enat_eval(
+            "number",
+            "0",
+            "{ \"imports\": { \"dxn.dtcg/native\": [\"call\"] }, \"js\": \"1\" }",
+            ExpressionOptions.default().with_native_module(enat_brand()),
+        )
+        match res {
+            .Err(.Expression { message, .. }) => assert message.contains("unknown module `dxn.dtcg/native`"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_native: native registrations need free bare specifiers" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bad_specs: [str; 5] = ["dxn.dtcg", "dxn.dtcg/color", "dxn.dtcg/math", "", "./brand"]
+        for sp in bad_specs {
+            let res = enat_eval("number", "0", "{ \"js\": \"1\" }", ExpressionOptions.default().with_native_module(NativeModule.new(sp)))
+            assert res is .Err(.Expression { .. })
+        }
+        let both = ExpressionOptions.default()
+            .with_native_module(NativeModule.new("brand"))
+            .with_module("brand", ExpressionModule.javascript("export {}"))
+        match enat_eval("number", "0", "{ \"js\": \"1\" }", both) {
+            .Err(.Expression { message, .. }) => assert message.contains("both"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_native: options stay comparable and printable" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let m1 = NativeModule.new_with_id("brand/native", 1)
+            .function("double", enat_double)
+            .constant("golden", bdtcg.json_f64(1.618))
+        let m2 = m1.clone()
+        let m3 = NativeModule.new_with_id("brand/native", 2)
+            .function("double", enat_double)
+        let first = ExpressionOptions.default().with_native_module(move m1)
+        let second = ExpressionOptions.default().with_native_module(move m2)
+        let third = ExpressionOptions.default().with_native_module(move m3)
+        assert ExpressionOptions.equals(first, second)
+        assert !ExpressionOptions.equals(first, third)
+        let printed = first.debug_summary()
+        assert printed.contains("brand/native") && printed.contains("double")
+    }
+}
+
+test "expressions_native: each module evaluates once per resolution" {
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex(0u64)
+    defer counter.release_mutex()
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.Counter(counter) } {
+        let native_m = NativeModule.new("probe/count").hook("count", 1)
+        let opts = ExpressionOptions.default()
+            .with_native_module(move native_m)
+            .with_module("lib/tracked", ExpressionModule.javascript("import { count } from 'probe/count';\nexport const loads = count();"))
+        let entries: Vec<str> = []
+        for i in 0u64..5 {
+            entries.push("\"token$i\": { \"$$type\": \"number\", \"$$value\": 0, \"$$extensions\": { \"dxn.dtcg.expressions\": { \"imports\": { \"lib/tracked\": [\"loads\"] }, \"js\": \"loads * 10 + $i\" } } }")
+        }
+        let doc = "{${std.text.join(entries, ",")}}"
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", doc)?
+        let first = match resolve_with_expressions(rt, [], opts)? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        let c1 = std.sync.Shared.with_mutex(counter) { n => n }
+        assert c1 == 1
+        assert bdtcg.json_eq(ets_token_value(first, "token4"), bdtcg.json_i64(14))
+
+        let second = match resolve_with_expressions(rt, [], opts)? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        let c2 = std.sync.Shared.with_mutex(counter) { n => n }
+        assert c2 == 2
+        assert bdtcg.json_eq(ets_token_value(second, "token0"), bdtcg.json_i64(20))
+    }
+}
+
+test "expressions_native: json wraps any serializable result" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert enat_text("JSON.stringify(native.swapJson({ a: 1, b: 2 }))")? == "{\"a\":2,\"b\":1}"
+    }
+}
+
+test "expressions_native: export names must be javascript identifiers" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bads: [str; 7] = ["new", "default", "delete", "1st", "two words", "", "a-b"]
+        for name in bads {
+            let fn_res: Result<NativeModule, NativeError> = try {
+                .Ok(NativeModule.new("brand").try_function(name, enat_one)?)
+            } catch {
+                err => .Err(err)
+            }
+            match move fn_res {
+                .Err(err) => assert err.message().starts_with("native module `brand`: export name `$name` is "),
+                .Ok(_) => assert false,
+            }
+            let const_res: Result<NativeModule, NativeError> = try {
+                .Ok(NativeModule.new("brand").try_constant(name, bdtcg.json_i64(1))?)
+            } catch {
+                err => .Err(err)
+            }
+            assert const_res.is_err()
+        }
+    }
+}
+
+test "expressions_native: non reserved identifiers are valid export names" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let m = NativeModule.new("brand")
+            .function("type", enat_one)
+            .function("$$scale", enat_one)
+            .constant("_private", bdtcg.json_i64(1))
+        assert m.exports().len() == 3
+    }
+}

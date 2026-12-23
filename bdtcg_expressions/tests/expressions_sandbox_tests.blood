@@ -1,0 +1,527 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_sandbox.rs` (22 tests).
+
+priv fn esbx_doc(js: str) -> str {
+    let q = ets_quote(js)
+    """
+{
+  "base": { "$$type": "dimension", "$$value": { "value": 4, "unit": "px" } },
+  "computed": {
+    "$$type": "fontFamily",
+    "$$value": "x",
+    "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "base": "{base}" }, "js": $q } }
+  }
+}
+"""
+}
+
+priv fn esbx_text(js: str, opts: ExpressionOptions) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    match ets_try_resolve(esbx_doc(js), opts, bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, "computed")),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn esbx_caught(js: str) -> str needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let wrapped = "(() => { try { $js; return 'no error'; } catch (e) { return String(e); } })()"
+    esbx_text(wrapped, ExpressionOptions.default())?.as_str() ?? ""
+}
+
+priv fn esbx_uncaught(js: str) -> str needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    match esbx_text(js, ExpressionOptions.default()) {
+        .Err(.Expression { path, message, .. }) => {
+            assert path == "computed"
+            message.clone()
+        }
+        _ => {
+            assert false
+            ""
+        }
+    }
+}
+
+priv fn esbx_num(lang: str, source: str, opts: ExpressionOptions) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let q = ets_quote(source)
+    let doc = "{\"computed\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"$lang\":$q}}}}"
+    match ets_try_resolve(doc, opts, bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, "computed")),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn esbx_many(order: [u64]) -> str {
+    let parts: Vec<str> = ["\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}}"]
+    for idx in order {
+        let q1 = ets_quote("(globalThis.counter = (globalThis.counter ?? 0) + 1, base.value * $idx)")
+        parts.push("\"token$idx\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q1}}}")
+        let q2 = ets_quote("(() => { try { globalThis.shared = 1; } catch {} try { Object.prototype.shared = 1; } catch {} return typeof globalThis.shared === 'undefined' && ({}).shared === undefined ? 1 : 0; })()")
+        parts.push("\"probe$idx\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q2}}}")
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+priv fn esbx_probes(order: [u64]) -> str {
+    let parts: Vec<str> = ["\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}}"]
+    for idx in order {
+        let q1 = ets_quote("base.value * $idx / 3")
+        parts.push("\"token$idx\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q1}}}")
+        let q2 = ets_quote("(() => { try { globalThis.shared = 1; } catch {} try { Object.prototype.shared = 1; } catch {} return typeof globalThis.shared === 'undefined' && ({}).shared === undefined ? 1 : 0; })()")
+        parts.push("\"probe$idx\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q2}}}")
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+test "expressions_sandbox: there is no clock and no randomness" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert esbx_uncaught("Date.now()").contains("ReferenceError: Date is not defined")
+        assert esbx_text("typeof Date", ExpressionOptions.default())?.as_str() == .Some("undefined")
+        assert esbx_uncaught("String(Math.random())").contains("Math.random is not available")
+        assert esbx_caught("Math.random()")?.contains("Math.random is not available")
+    }
+}
+
+test "expressions_sandbox: there is no code from strings" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert esbx_uncaught("eval('1')").contains("eval is not defined")
+        let ctors: [str; 5] = [
+            "Function",
+            "(function () {}).constructor",
+            "(async function () {}).constructor",
+            "(function* () {}).constructor",
+            "(async function* () {}).constructor",
+        ]
+        for ctor in ctors {
+            let msg = esbx_caught("$ctor('return 1')")?
+            assert msg.starts_with("TypeError: the ") && msg.contains("constructor is not available")
+        }
+    }
+}
+
+test "expressions_sandbox: promises proxies weakrefs timers and dynamic import unavailable" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let got = esbx_text("[typeof Promise, typeof Proxy, typeof WeakRef, typeof FinalizationRegistry, typeof setTimeout, typeof setInterval, typeof queueMicrotask].join()", ExpressionOptions.default())?
+        assert got.as_str() == .Some("undefined,undefined,undefined,undefined,undefined,undefined,undefined")
+        assert esbx_uncaught("import('anything')").contains("dynamic `import()` is not available")
+        assert esbx_uncaught("(async () => 'x')()").contains("not a JSON value")
+    }
+}
+
+test "expressions_sandbox: globals and built in prototypes are frozen" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let writes: [str; 8] = [
+            "globalThis.leak = 1",
+            "Object.prototype.leak = 1",
+            "Array.prototype.map = null",
+            "Math.leak = 1",
+            "JSON.parse = null",
+            "String.prototype.trim = null",
+            "Object.defineProperty(globalThis, 'Math', { value: 1 })",
+            "delete globalThis.Math",
+        ]
+        for w in writes {
+            assert esbx_caught(w)?.starts_with("TypeError")
+        }
+        let own = esbx_text("(() => { class Tagged extends Error { constructor() { super('m'); this.name = 'Tagged'; } } class P { constructor() { this.toString = () => 'own'; } } return new Tagged().name + String(new P()); })()", ExpressionOptions.default())?
+        assert own.as_str() == .Some("Taggedown")
+    }
+}
+
+test "expressions_sandbox: inputs are frozen" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert esbx_caught("base.value = 9")?.starts_with("TypeError")
+        assert esbx_uncaught("(base.unit = 'rem', 'x')").contains("TypeError")
+    }
+}
+
+test "expressions_sandbox: every failure is expression error or caught value" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert esbx_caught("Date.now()")? == "ReferenceError: Date is not defined"
+        assert esbx_uncaught("null.x").starts_with("TypeError")
+        assert esbx_uncaught("(() => { throw 'plain'; })()").contains("uncaught exception: plain")
+    }
+}
+
+test "expressions_sandbox: infinite loop exceeds step budget uncatchably" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [str; 3] = [
+            "(() => { for (;;) {} })()",
+            "(() => { try { for (;;) {} } catch { return 'caught'; } })()",
+            "(() => { try { for (;;) {} } finally { return 'finally'; } })()",
+        ]
+        for js in cases {
+            match esbx_text(js, ExpressionOptions.default()) {
+                .Err(.LimitExceeded { kind, limit }) => assert kind == "expression steps" && limit == 1_000,
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "expressions_sandbox: step budget is configurable" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let work = "(() => { let n = 0; for (let i = 0; i < 2000000; i++) n += i; return String(n > 0); })()"
+        assert esbx_text(work, ExpressionOptions.default())?.as_str() == .Some("true")
+        match esbx_text(work, ExpressionOptions.default().with_step_budget(5)) {
+            .Err(.LimitExceeded { kind, limit }) => assert kind == "expression steps" && limit == 5,
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_sandbox: exhausting memory exceeds memory limit uncatchably" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [str; 3] = [
+            "(() => { const all = []; for (;;) all.push(new Array(100000).fill(1)); })()",
+            "(() => { try { const all = []; for (;;) all.push(new Array(100000).fill(1)); } catch { return 'caught'; } })()",
+            "(() => { try { return 'x'.repeat(2 ** 28); } catch { return 'caught'; } })()",
+        ]
+        for js in cases {
+            match esbx_text(js, ExpressionOptions.default()) {
+                .Err(.LimitExceeded { kind, limit }) => assert kind == "expression memory" && limit == 67_108_864,
+                _ => assert false,
+            }
+        }
+        let alloc = "(() => String(new Array(1000000).fill(0).length))()"
+        assert esbx_text(alloc, ExpressionOptions.default())?.as_str() == .Some("1000000")
+        match esbx_text(alloc, ExpressionOptions.default().with_memory_limit(4_194_304)) {
+            .Err(.LimitExceeded { kind, .. }) => assert kind == "expression memory",
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_sandbox: runaway recursion is stack overflow uncatchably" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert esbx_uncaught("(() => { const f = (n) => f(n + 1) + 1; return f(0); })()").contains("stack overflow")
+        assert esbx_uncaught("(() => { const f = (n) => { try { return f(n + 1) + 1; } catch { return 0; } }; return String(f(0)); })()").contains("stack overflow")
+        assert esbx_text("(() => { const f = (n) => n === 0 ? 0 : f(n - 1) + 1; return String(f(40)); })()", ExpressionOptions.default())?.as_str() == .Some("40")
+
+        let deepest: u64 = 40
+        let overflowing: u64 = 20_000
+        let ok_high = esbx_text("(() => { const f = (n) => n === 0 ? 0 : f(n - 1) + 1; return String(f($overflowing)); })()", ExpressionOptions.default()).is_ok()
+        if ok_high {
+            deepest = overflowing
+        } else {
+            while overflowing - deepest > 1 {
+                let mid = deepest + (overflowing - deepest) / 2
+                if esbx_text("(() => { const f = (n) => n === 0 ? 0 : f(n - 1) + 1; return String(f($mid)); })()", ExpressionOptions.default()).is_ok() {
+                    deepest = mid
+                } else {
+                    overflowing = mid
+                }
+            }
+        }
+        match esbx_text("(() => { const f = (n) => n === 0 ? 0 : f(n - 1) + 1; return String(f($deepest)); })()", ExpressionOptions.default().with_stack_limit(16_384)) {
+            .Err(.Expression { message, .. }) => assert message.contains("stack overflow"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_sandbox: runtime resolves again after every limit" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bads: [str; 3] = [
+            "(() => { for (;;) {} })()",
+            "(() => { const all = []; for (;;) all.push(new Array(100000).fill(1)); })()",
+            "(() => { const f = (n) => f(n + 1) + 1; return f(0); })()",
+        ]
+        for js in bads {
+            let rt = bdtcg.DtcgRuntime.from_json("tokens.json", esbx_doc(js))?
+            let r1: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+            let r2: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try { .Ok(resolve_with_expressions(rt, [], ExpressionOptions.default())?) } catch { err => .Err(err) }
+            assert r1.is_err() && r2.is_err()
+            rt.replace_json("tokens.json", esbx_doc("'ok'"))?
+            let ok = resolve_with_expressions(rt, [], ExpressionOptions.default())?.ready()
+            assert ok is .Some(tokens) && ets_token_str(tokens, "computed") == "ok"
+        }
+    }
+}
+
+test "expressions_sandbox: expressions cannot share state" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let ord: [u64; 3] = [1, 2, 3]
+        assert ets_try_resolve(esbx_many(ord), ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) is .Err(.Expression { .. })
+        let doc = "{\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}},\"first\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"(() => { try { globalThis.shared = 7; } catch {} return 1; })()\"}}},\"second\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"typeof globalThis.shared === 'undefined' ? 2 : 0\"}}}}"
+        let tokens = ets_resolve_default(doc)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "second"), bdtcg.json_i64(2))
+    }
+}
+
+test "expressions_sandbox: resolution repeats and is order independent" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let fwd_ord: [u64; 4] = [1, 2, 3, 4]
+        let bwd_ord: [u64; 4] = [4, 3, 2, 1]
+        let rt_fwd = bdtcg.DtcgRuntime.from_json("tokens.json", esbx_probes(fwd_ord))?
+        let first = resolve_with_expressions(rt_fwd, [], ExpressionOptions.default())?.ready()
+        let second = resolve_with_expressions(rt_fwd, [], ExpressionOptions.default())?.ready()
+        let .Some(t1) = first else { assert false; return }
+        let .Some(t2) = second else { assert false; return }
+        assert t1.eq_semantic(t2) && t1.fingerprint() == t2.fingerprint()
+        for tok in t1.items_view() {
+            if tok.path.starts_with("probe") {
+                assert bdtcg.json_eq(tok.value, bdtcg.json_i64(1))
+            }
+        }
+        let backward = ets_resolve_default(esbx_probes(bwd_ord))?
+        for tok in t1.items_view() {
+            assert bdtcg.json_eq(ets_token_value(backward, tok.path), tok.value)
+        }
+        let probes_fwd = esbx_probes(fwd_ord)
+        let alias_doc = "{\"alias\":{\"$$type\":\"number\",\"$$value\":\"{token4}\"},${probes_fwd[1..probes_fwd.len()]}"
+        let reordered = ets_resolve_default(alias_doc)?
+        for tok in t1.items_view() {
+            assert bdtcg.json_eq(ets_token_value(reordered, tok.path), tok.value)
+        }
+        assert bdtcg.json_eq(ets_token_value(reordered, "alias"), ets_token_value(t1, "token4"))
+    }
+}
+
+test "expressions_sandbox: resolution without expressions never starts engine" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let tiny = ExpressionOptions.default().with_memory_limit(1)
+        let plain = "{\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}},\"other\":{\"$$type\":\"number\",\"$$value\":1,\"$$extensions\":{\"vendor.data\":{}}}}"
+        assert ets_resolve_with_opts(plain, tiny)?.len() == 2
+        let with_expr = "{\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}},\"computed\":{\"$$type\":\"fontFamily\",\"$$value\":\"x\",\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"'y'\"}}}}"
+        match ets_try_resolve(with_expr, tiny, bdtcg.RuntimeOptions.default()) {
+            .Err(.LimitExceeded { kind, limit }) => assert kind == "expression memory" && limit == 1,
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_sandbox: deeply nested source fails without stack overflow" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let deep: u64 = 100_000
+        let cases: [str; 26] = [
+            "${ets_repeat("(", deep)}1${ets_repeat(")", deep)}",
+            "${ets_repeat("[", deep)}1${ets_repeat("]", deep)}",
+            "${ets_repeat("-", deep)}1",
+            "${ets_repeat("!", deep)}1",
+            "${ets_repeat("typeof ", deep)}1",
+            "${ets_repeat("new ", deep)}1",
+            "${ets_repeat("x ? 1 : ", deep)}1",
+            "${ets_repeat("2 ** ", deep)}1",
+            "${ets_repeat("x => ", deep)}1",
+            "${ets_repeat("`$${", deep)}1${ets_repeat("}`", deep)}",
+            "${ets_repeat("{ a: ", deep)}1${ets_repeat(" }", deep)}",
+            "(() => { ${ets_repeat("if (1) ", deep)}return 1; })()",
+            "(() => { if (0) {} ${ets_repeat("else if (0) {} else ", deep)}return 1; })()",
+            "(() => { ${ets_repeat("{", deep)}1${ets_repeat("}", deep)} })()",
+            "(() => { let x; ${ets_repeat("x = ", deep)}1; })()",
+            "(class ${ets_repeat("extends class ", deep)})",
+            "(() => { if (1)/'/; ${ets_repeat("(", deep)}1${ets_repeat(")", deep)}; '' })()",
+            "(() => { return (1)/'/ + ${ets_repeat("(", deep)}1${ets_repeat(")", deep)} + ''; })()",
+            "1${ets_repeat(" + 1", deep)}",
+            "0${ets_repeat(" || 1", deep)}",
+            "'x'${ets_repeat(".length", deep)}",
+            "(() => () => 1)${ets_repeat("()", deep)}",
+            "[[1]]${ets_repeat("[0]", deep)}",
+            "/${ets_repeat("(?:", 30_000)}x${ets_repeat(")", 30_000)}/.source.length",
+            "1 \u{1} ${ets_repeat("(", deep)}1${ets_repeat(")", deep)}",
+            "(0)! / 2 + ${ets_repeat("(", 10_000)}1${ets_repeat(")", 10_000)}",
+        ]
+        let langs: [str; 2] = ["js", "ts"]
+        for src in cases {
+            for lang in langs {
+                if src.contains(")! /") && lang == "js" {
+                    continue
+                }
+                match esbx_num(lang, src, ExpressionOptions.default()) {
+                    .Err(.Expression { message, .. }) => assert message.contains("nests too deeply"),
+                    _ => assert false,
+                }
+            }
+        }
+        let ts_deep = "(() => { let x: ${ets_repeat("Array<", deep)}number${ets_repeat(">", deep)} = 1; return x; })()"
+        match esbx_num("ts", ts_deep, ExpressionOptions.default()) {
+            .Err(.Expression { message, .. }) => assert message.contains("nests too deeply"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_sandbox: ordinary nesting evaluates" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(esbx_num("js", "${ets_repeat("(", 100)}1${ets_repeat(")", 100)}", ExpressionOptions.default())?, bdtcg.json_i64(1))
+        assert bdtcg.json_eq(esbx_num("ts", "${ets_repeat("0 ? 0 : ", 100)}1", ExpressionOptions.default())?, bdtcg.json_i64(1))
+        let stmts = std.bytes.Bytes.new()
+        for i in 0u64..600 {
+            stmts.push_str("x = $i\n")
+        }
+        let src = "(() => {\nlet x\n${std.text.from_utf8_lossy(stmts.view_of())}return x\n})()"
+        assert bdtcg.json_eq(esbx_num("js", src, ExpressionOptions.default())?, bdtcg.json_i64(599))
+    }
+}
+
+test "expressions_sandbox: tamed members promises iterators and stack hooks frozen" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let writes: [str; 8] = [
+            "({}).toString.leak = 1",
+            "Object.prototype.hasOwnProperty.leak = 1",
+            "Object.getPrototypeOf((async () => {})()).leak = 1",
+            "Object.getPrototypeOf((async () => {})()).then.leak = 1",
+            "Object.getPrototypeOf([].values().map((x) => x)).leak = 1",
+            "Object.getPrototypeOf(Iterator.from({ next() { return { done: true }; } })).leak = 1",
+            "Error.prepareStackTrace = () => 'leak'",
+            "Error.stackTraceLimit = 0",
+        ]
+        for w in writes {
+            assert esbx_caught(w)?.starts_with("TypeError")
+        }
+        assert esbx_caught("new ((async () => {})().constructor)(() => {})")?.contains("Promise is not available")
+
+        let walk = "(() => {\n  const generator = function* () {};\n  const asyncGenerator = async function* () {};\n  const own = [generator.prototype, asyncGenerator.prototype];\n  const roots = [globalThis, (async () => {})(), generator, generator(), async function () {}, asyncGenerator, asyncGenerator(), [][Symbol.iterator](), ''[Symbol.iterator](), new Map().entries(), new Set().values(), 'a'.matchAll(/a/g), [].values().map((x) => x), Iterator.from({ next() { return { done: true }; } })];\n  const seen = new Set();\n  const pending = roots.flatMap((root) => [root, Object.getPrototypeOf(root)]);\n  const open = [];\n  while (pending.length > 0) {\n    const value = pending.pop();\n    if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) continue;\n    seen.add(value);\n    if (!Object.isFrozen(value) && !roots.includes(value) && !own.includes(value)) open.push(String(value.name ?? typeof value));\n    for (const key of Reflect.ownKeys(value)) {\n      const d = Object.getOwnPropertyDescriptor(value, key);\n      if ('value' in d) pending.push(d.value); else pending.push(d.get, d.set);\n    }\n    pending.push(Object.getPrototypeOf(value));\n  }\n  return open.join(',') || 'all frozen';\n})()"
+        assert esbx_text(walk, ExpressionOptions.default())?.as_str() == .Some("all frozen")
+    }
+}
+
+test "expressions_sandbox: write through shared builtins never reaches another expr" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = "{\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}},\"writer\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"(() => { for (const write of [() => { ({}).toString.leak = 'x'; }, () => { Object.getPrototypeOf((async () => {})()).leak = 'x'; }, () => { Error.prepareStackTrace = () => 'x'; }]) { try { write(); } catch {} } return 1; })()\"}}},\"reader\":{\"$$type\":\"fontFamily\",\"$$value\":\"x\",\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"[typeof ({}).toString.leak, typeof Object.getPrototypeOf((async () => {})()).leak, typeof Error.prepareStackTrace].join()\"}}}}"
+        let tokens = ets_resolve_default(doc)?
+        assert ets_token_str(tokens, "reader") == "undefined,undefined,undefined"
+    }
+}
+
+test "expressions_sandbox: step budget does not depend on what ran before" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default().with_step_budget(1)
+        let fwd_parts: Vec<str> = ["\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}}"]
+        for i in 0u64..12 {
+            let iters = 1_000 + i * 500
+            let q = ets_quote("(() => { let n = 0; for (let i = 0; i < $iters; i++) n++; return n; })()")
+            fwd_parts.push("\"token$i\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q}}}")
+        }
+        let bwd_parts: Vec<str> = ["\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}}"]
+        for i in 0u64..12 {
+            let k = 11 - i
+            let iters = 1_000 + k * 500
+            let q = ets_quote("(() => { let n = 0; for (let i = 0; i < $iters; i++) n++; return n; })()")
+            bwd_parts.push("\"token$k\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q}}}")
+        }
+        let fwd_doc = "{${std.text.join(fwd_parts, ",")}}"
+        let fwd = ets_resolve_with_opts(fwd_doc, opts)?
+        let bwd = ets_resolve_with_opts("{${std.text.join(bwd_parts, ",")}}", opts)?
+        for tok in fwd.items_view() {
+            assert bdtcg.json_eq(ets_token_value(bwd, tok.path), tok.value)
+        }
+        assert bdtcg.json_eq(ets_token_value(fwd, "token11"), bdtcg.json_i64(6_500))
+
+        let positions: [u64; 3] = [0, 6, 12]
+        for pos in positions {
+            let op: Vec<str> = ["\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}}"]
+            for i in 0u64..12 {
+                if i == pos {
+                    let qo = ets_quote("(() => { let n = 0; for (let i = 0; i < 15000; i++) n++; return n; })()")
+                    op.push("\"over\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$qo}}}")
+                }
+                let iters = 1_000 + i * 500
+                let q = ets_quote("(() => { let n = 0; for (let i = 0; i < $iters; i++) n++; return n; })()")
+                op.push("\"token$i\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q}}}")
+            }
+            if pos == 12 {
+                let qo = ets_quote("(() => { let n = 0; for (let i = 0; i < 15000; i++) n++; return n; })()")
+                op.push("\"over\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$qo}}}")
+            }
+            match ets_try_resolve("{${std.text.join(op, ",")}}", opts, bdtcg.RuntimeOptions.default()) {
+                .Err(.LimitExceeded { kind, limit }) => assert kind == "expression steps" && limit == 1,
+                _ => assert false,
+            }
+        }
+
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", fwd_doc)?
+        let tokens = resolve_with_expressions(rt, [], opts)?.ready()
+        let .Some(mut_tokens) = tokens else { assert false; return }
+        let edited_parts: Vec<str> = ["\"base\":{\"$$type\":\"dimension\",\"$$value\":{\"value\":4,\"unit\":\"px\"}}"]
+        for i in 0u64..12 {
+            let iters = if i == 11 { 6_400 } else { 1_000 + i * 500 }
+            let q = ets_quote("(() => { let n = 0; for (let i = 0; i < $iters; i++) n++; return n; })()")
+            edited_parts.push("\"token$i\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"base\":\"{base}\"},\"js\":$q}}}")
+        }
+        let affected = replace_json_and_resolve_affected_with_expressions(mut rt, "tokens.json", "{${std.text.join(edited_parts, ",")}}", [], [], opts)?.ready()
+        let .Some(aff) = affected else { assert false; return }
+        mut_tokens.apply_affected(aff)
+        let full = resolve_with_expressions(rt, [], opts)?.ready()
+        assert full is .Some(ft) && mut_tokens.eq_semantic(ft)
+        assert bdtcg.json_eq(ets_token_value(mut_tokens, "token11"), bdtcg.json_i64(6_400))
+    }
+}
+
+test "expressions_sandbox: step budget below one counts as one" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default().with_step_budget(0)
+        let orders: [str; 4] = [
+            "{\"a\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"(() => { let n = 0; for (let i = 0; i < 4996; i++) n++; return n; })()\"}}}}",
+            "{\"b\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"1\"}}}}",
+            "{\"a\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"(() => { let n = 0; for (let i = 0; i < 4996; i++) n++; return n; })()\"}}},\"b\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"1\"}}}}",
+            "{\"b\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"1\"}}},\"a\":{\"$$type\":\"number\",\"$$value\":0,\"$$extensions\":{\"dxn.dtcg.expressions\":{\"js\":\"(() => { let n = 0; for (let i = 0; i < 4996; i++) n++; return n; })()\"}}}}",
+        ]
+        for doc in orders {
+            assert ets_try_resolve(doc, opts, bdtcg.RuntimeOptions.default()).is_ok()
+        }
+    }
+}
+
+test "expressions_sandbox: stack limit below minimum counts as minimum" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default().with_stack_limit(0)
+        assert bdtcg.json_eq(esbx_num("js", "1 + 1", opts)?, bdtcg.json_i64(2))
+        match esbx_num("js", "(() => { const f = (n) => n === 0 ? 0 : f(n - 1) + 1; return f(100000); })()", opts) {
+            .Err(.Expression { message, .. }) => assert message.contains("stack overflow"),
+            _ => assert false,
+        }
+    }
+}
+
+priv fn esbx_construct(kind: u64, n: u64) -> (str, str) {
+    match kind {
+        0 => ("js", "${ets_repeat("(", n)}1${ets_repeat(")", n)}"),
+        1 => ("js", "${ets_repeat("[", n)}1${ets_repeat("]", n)}"),
+        2 => ("js", "${ets_repeat("{ a: ", n)}1${ets_repeat(" }", n)}"),
+        3 => ("js", "${ets_repeat("`$${", n)}1${ets_repeat("}`", n)}"),
+        4 => ("js", "1${ets_repeat(" + 1", n)}"),
+        5 => ("js", "${ets_repeat("-", n)}1"),
+        6 => ("js", "${ets_repeat("x ? 1 : ", n)}1"),
+        7 => ("js", "${ets_repeat("x => ", n)}1"),
+        8 => ("js", "${ets_repeat("2 ** ", n)}1"),
+        9 => ("js", "${ets_repeat("new ", n)}1"),
+        10 => ("js", "(() => { let x; ${ets_repeat("x = ", n)}1; })()"),
+        11 => ("js", "(() => { ${ets_repeat("if (1) ", n)}return 1; })()"),
+        12 => ("js", "(() => { ${ets_repeat("{", n)}1${ets_repeat("}", n)} })()"),
+        13 => ("js", "${ets_repeat("(function () { return ", n)}1${ets_repeat("; })()", n)}"),
+        14 => ("js", "/${ets_repeat("(?:", n)}x${ets_repeat(")", n)}/.source.length"),
+        15 => ("ts", "${ets_repeat("(", n)}1${ets_repeat(")", n)}"),
+        16 => ("ts", "(() => { let x: ${ets_repeat("Array<", n)}number${ets_repeat(">", n)} = 1; return x; })()"),
+        _ => ("ts", "(() => { let x: ${ets_repeat("{ a: ", n)}number${ets_repeat(" }", n)} = 1; return x; })()"),
+    }
+}
+
+priv fn esbx_is_too_deep(kind: u64, n: u64) -> bool {
+    let (_lang, src) = esbx_construct(kind, n)
+    let res: Result<(), CompileError> = try { check_nesting(src)?; .Ok(()) } catch { err => .Err(err) }
+    match res {
+        .Err(err) => err.message.contains("nests too deeply"),
+        .Ok(()) => false,
+    }
+}
+
+test "expressions_sandbox: deepest accepted sources compile cleanly" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        for kind in 0u64..18 {
+            let accepted: u64 = 1
+            let refused: u64 = 4_096
+            assert esbx_is_too_deep(kind, refused)
+            while refused - accepted > 1 {
+                let mid = (accepted + refused) / 2
+                if esbx_is_too_deep(kind, mid) {
+                    refused = mid
+                } else {
+                    accepted = mid
+                }
+            }
+            let (lang, src) = esbx_construct(kind, accepted)
+            let _ = esbx_num(lang, src, ExpressionOptions.default())
+        }
+    }
+}

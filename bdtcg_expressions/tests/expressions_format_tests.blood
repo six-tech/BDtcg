@@ -1,0 +1,175 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_format.rs` (11 tests).
+
+priv fn efmt_doc(expr_json: str) -> str {
+    """
+{
+  "base": { "$$type": "number", "$$value": 4 },
+  "group": {
+    "computed": {
+      "$$type": "number",
+      "$$value": 0,
+      "$$extensions": { "dxn.dtcg.expressions": $expr_json }
+    }
+  }
+}
+"""
+}
+
+priv fn efmt_assert_invalid(expr_json: str, needle: str) needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let res = ets_try_resolve(efmt_doc(expr_json), ExpressionOptions.default(), bdtcg.RuntimeOptions.default())
+    let msg = ets_expect_expr_err(res, "tokens.json", "group.computed")
+    assert msg.contains(needle)
+}
+
+test "expressions_format: accepts js and ts with inputs" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let t1 = ets_resolve_default(efmt_doc("""
+{ "inputs": { "base": "{base}" }, "js": "base + 1" }
+"""))?
+        assert bdtcg.json_eq(ets_token_value(t1, "group.computed"), bdtcg.json_i64(5))
+
+        let t2 = ets_resolve_default(efmt_doc("""
+{ "inputs": { "base": "{base}", "$$step": 2, "_ratio": 1.5 }, "ts": "(base as number) * $$step * _ratio" }
+"""))?
+        assert bdtcg.json_eq(ets_token_value(t2, "group.computed"), bdtcg.json_i64(12))
+    }
+}
+
+test "expressions_format: the object and its members have their types" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        efmt_assert_invalid("\"base * 2\"", "must be an object")
+        efmt_assert_invalid("{ \"js\": 1 }", "`js` must be a string")
+        efmt_assert_invalid("{ \"ts\": [\"x\"] }", "`ts` must be a string")
+        efmt_assert_invalid("{ \"js\": \"1\", \"inputs\": [\"base\"] }", "`inputs` must be an object")
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": \"lib\" }", "`imports` must be an object")
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"lib\": 3 } }", "must be an array of export names or a namespace name")
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"lib\": [\"ok\", 2] } }", "imported names must be strings")
+    }
+}
+
+test "expressions_format: exactly one of js or ts" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        efmt_assert_invalid("{ \"js\": \"1\", \"ts\": \"1\" }", "either `js` or `ts`, not both")
+        efmt_assert_invalid("{ \"inputs\": {} }", "needs `js` or `ts`")
+    }
+}
+
+test "expressions_format: unknown members are errors" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        efmt_assert_invalid("{ \"js\": \"1\", \"input\": {} }", "unknown expression member `input`")
+        efmt_assert_invalid("{ \"js\": \"1\", \"$$value\": 1 }", "unknown expression member `$$value`")
+    }
+}
+
+test "expressions_format: local names are identifiers that are not reserved words" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        efmt_assert_invalid("{ \"js\": \"1\", \"inputs\": { \"2x\": 1 } }", "`2x` is not a JavaScript identifier")
+        efmt_assert_invalid("{ \"js\": \"1\", \"inputs\": { \"a-b\": 1 } }", "`a-b` is not a JavaScript identifier")
+        efmt_assert_invalid("{ \"js\": \"1\", \"inputs\": { \"\": 1 } }", "is not a JavaScript identifier")
+        let reserved: [str; 8] = ["class", "default", "await", "yield", "let", "eval", "arguments", "enum"]
+        for word in reserved {
+            efmt_assert_invalid("{ \"js\": \"1\", \"inputs\": { \"$word\": 1 } }", "`$word` is a reserved word")
+        }
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"lib\": [\"new\"] } }", "`new` is a reserved word")
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"lib\": \"1ns\" } }", "`1ns` is not a JavaScript identifier")
+    }
+}
+
+test "expressions_format: local names are unique across inputs and imports" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        efmt_assert_invalid("{ \"js\": \"1\", \"inputs\": { \"base\": 1 }, \"imports\": { \"lib\": [\"base\"] } }", "duplicate local name `base`")
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"a\": [\"mix\"], \"b\": [\"mix\"] } }", "duplicate local name `mix`")
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"a\": \"lib\", \"b\": [\"lib\"] } }", "duplicate local name `lib`")
+    }
+}
+
+test "expressions_format: imports name modules by bare specifier" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"\": [\"a\"] } }", "must not be empty")
+        let rels: [str; 3] = ["./lib.js", "../lib.js", "/lib.js"]
+        for rel in rels {
+            efmt_assert_invalid("{ \"js\": \"1\", \"imports\": { \"$rel\": [\"a\"] } }", "is relative")
+        }
+    }
+}
+
+test "expressions_format: a valid import declaration reaches module resolution" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        efmt_assert_invalid("{ \"js\": \"mix(1)\", \"imports\": { \"color-lib\": [\"mix\"] } }", "unknown module `color-lib`")
+    }
+}
+
+test "expressions_format: value stays required" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let no_val = """
+{
+  "base": { "$$type": "number", "$$value": 4 },
+  "group": {
+    "computed": {
+      "$$type": "number",
+      "$$extensions": { "dxn.dtcg.expressions": { "js": "1" } }
+    }
+  }
+}
+"""
+        let tokens = ets_resolve_default(no_val)?
+        assert tokens.get("group.computed").is_none()
+
+        let with_ref = """
+{
+  "base": { "$$type": "number", "$$value": 4 },
+  "group": {
+    "computed": {
+      "$$type": "number",
+      "$$ref": "#/base/$$value",
+      "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "base": "{base}" }, "js": "base * 3" } }
+    }
+  }
+}
+"""
+        let tokens2 = ets_resolve_default(with_ref)?
+        match tokens2.get("group.computed") {
+            .Some(tok) => {
+                assert bdtcg.json_eq(tok.value, bdtcg.json_i64(12))
+                assert tok.snapshot is .Some(snap) && bdtcg.json_eq(snap, bdtcg.json_i64(4))
+            }
+            .None => assert false,
+        }
+    }
+}
+
+test "expressions_format: the text is exactly one expression" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bad_sources: [str; 4] = [
+            "1), (2",
+            "1); } await 0; export function g() { return (1",
+            "1;\nexport const leak = 2",
+            "base }\nexport default function () { return 1",
+        ]
+        for src in bad_sources {
+            let q = ets_quote(src)
+            efmt_assert_invalid("{ \"js\": $q, \"inputs\": { \"base\": \"{base}\" } }", "SyntaxError")
+            efmt_assert_invalid("{ \"ts\": $q, \"inputs\": { \"base\": \"{base}\" } }", "SyntaxError")
+        }
+        let tokens = ets_resolve_default(efmt_doc("{ \"inputs\": { \"base\": \"{base}\" }, \"js\": \"(base, base * 2)\" }"))?
+        assert bdtcg.json_eq(ets_token_value(tokens, "group.computed"), bdtcg.json_i64(8))
+    }
+}
+
+test "expressions_format: local names follow the javascript identifier grammar" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let invalids: [str; 5] = ["a\u{b2}", "\u{2028}", "a-", "a.b", "\u{200d}a"]
+        for bad in invalids {
+            let q = ets_quote(bad)
+            efmt_assert_invalid("{ \"js\": \"1\", \"inputs\": { $q: 1 } }", "is not a JavaScript identifier")
+        }
+        let valids: [str; 6] = ["e\u{301}", "a\u{200d}b", "a\u{200c}", "\u{3c0}", "$$\u{2118}", "_0"]
+        for good in valids {
+            let q = ets_quote(good)
+            let tokens = ets_resolve_default(efmt_doc("{ \"js\": $q, \"inputs\": { $q: 2 } }"))?
+            assert bdtcg.json_eq(ets_token_value(tokens, "group.computed"), bdtcg.json_i64(2))
+        }
+    }
+}

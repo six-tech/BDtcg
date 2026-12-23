@@ -1,0 +1,508 @@
+namespace bdtcg_expressions
+
+// JavaScript and TypeScript modules: host-registered sources, the module
+// declarations of token documents, and the iterative BFS request/provide walk
+// over the static import graph of document modules.
+
+/// The source text of an ES module that expressions import, registered with
+/// `ExpressionOptions.with_module`.
+@derive(std.Eq)
+pub struct ExpressionModule {
+    priv language: ExpressionLanguage
+    priv source: str
+}
+
+/// Constructs a JavaScript ES module source.
+pub fn ExpressionModule.javascript(source: str) -> ExpressionModule {
+    ExpressionModule {
+        language: .JavaScript,
+        source: source.clone(),
+    }
+}
+
+/// Constructs a TypeScript ES module source (types are stripped, not checked).
+pub fn ExpressionModule.typescript(source: str) -> ExpressionModule {
+    ExpressionModule {
+        language: .TypeScript,
+        source: source.clone(),
+    }
+}
+
+/// The language of this module source.
+pub fn ExpressionModule.language(me: ExpressionModule) -> ExpressionLanguage {
+    me.language
+}
+
+/// The raw source text of this module.
+pub fn ExpressionModule.source(me: ExpressionModule) -> str {
+    me.source.clone()
+}
+
+/// Redacted summary printing language and byte length, never the source.
+pub fn ExpressionModule.debug_summary(me: ExpressionModule) -> str {
+    "ExpressionModule { language: ${me.language.name()}, bytes: ${me.source.len()} }"
+}
+
+/// Converts a relative ES module specifier (`./name.js`) into a document
+/// reference (`name.js`) by stripping `.` segments.
+pub fn import_reference(specifier: str) -> str {
+    let parts = specifier.split("/")
+    let out: Vec<str> = []
+    for seg in parts {
+        if seg != "." {
+            out.push(seg.clone())
+        }
+    }
+    std.text.join(out, "/")
+}
+
+/// Whether `specifier` is in the reserved built-in namespace (`dxn.dtcg` or
+/// `dxn.dtcg/...`).
+pub fn is_reserved_specifier(specifier: str) -> bool {
+    specifier == "dxn.dtcg" || specifier.starts_with("dxn.dtcg/")
+}
+
+/// Determines the language of a module document from its file extension.
+pub fn language_of(resource: bdtcg.ResourceId) -> Option<ExpressionLanguage> {
+    let name = resource.as_str()
+    if name.ends_with(".ts") || name.ends_with(".mts") {
+        .Some(.TypeScript)
+    } else if name.ends_with(".js") || name.ends_with(".mjs") {
+        .Some(.JavaScript)
+    } else {
+        .None
+    }
+}
+
+/// A token document's declaration of one module specifier.
+@derive(std.Eq, std.Show)
+pub struct ModuleDeclaration {
+    pub module: bdtcg.ResourceId
+    pub document: bdtcg.ResourceId
+    pub reference: str
+}
+
+/// The document modules a resolution imports: declared specifier mappings,
+/// module source texts, and compiled outputs keyed by session module name.
+pub struct DocumentModules {
+    pub specifiers: Map<str, bdtcg.ResourceId>
+    pub sources: Map<bdtcg.ResourceId, (ExpressionLanguage, str)>
+    pub compiled: Map<str, bjs.CompiledOutput>
+}
+
+/// Constructs an empty `DocumentModules`.
+pub fn DocumentModules.empty() -> DocumentModules {
+    DocumentModules {
+        specifiers: Map.new(),
+        sources: Map.new(),
+        compiled: Map.new(),
+    }
+}
+
+/// Extracts module declarations from the root `$extensions["dxn.dtcg.expressions"].modules`
+/// of whole token documents in `sources`, in resolution order.
+pub fn module_declarations(sources: [bdtcg.SourceOccurrence]) -> Vec<(str, ModuleDeclaration)> fails { bdtcg.DtcgError } {
+    let found: Vec<(str, ModuleDeclaration)> = []
+    for source in sources {
+        let document = match source.origin.resource {
+            .Some(doc) => doc,
+            .None => continue,
+        }
+        if !source.origin.pointer.is_empty() {
+            continue
+        }
+        let exts = match bdtcg.json_get_view(source.value, r"$extensions") {
+            .Some(v) => v,
+            .None => continue,
+        }
+        let ext_val = match bdtcg.json_get_cloned(exts, bdtcg.EXPRESSION_EXTENSION) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        let obj = match bdtcg.JsonObject.from_value(ext_val) {
+            .Some(o) => o,
+            .None => fail .Expression {
+                resource: document.clone(),
+                path: "",
+                message: "the root `${bdtcg.EXPRESSION_EXTENSION}` extension must be an object",
+            },
+        }
+        for key in obj.keys {
+            if key != "modules" {
+                fail .Expression {
+                    resource: document.clone(),
+                    path: "",
+                    message: "unknown member `$key`; expected `modules`",
+                }
+            }
+        }
+        let mods_val = match obj.get_cloned("modules") {
+            .Some(v) => v,
+            .None => continue,
+        }
+        let mods_obj = match bdtcg.JsonObject.from_value(mods_val) {
+            .Some(o) => o,
+            .None => fail .Expression {
+                resource: document.clone(),
+                path: "",
+                message: "`modules` must be an object",
+            },
+        }
+        for i in 0u64..mods_obj.keys.len() {
+            let specifier = mods_obj.keys[i]
+            if specifier.is_empty() {
+                fail .Expression {
+                    resource: document.clone(),
+                    path: specifier.clone(),
+                    message: "a module specifier must not be empty",
+                }
+            }
+            if is_relative(specifier) {
+                fail .Expression {
+                    resource: document.clone(),
+                    path: specifier.clone(),
+                    message: "a declared module specifier must be bare, not relative",
+                }
+            }
+            if is_reserved_specifier(specifier) {
+                fail .Expression {
+                    resource: document.clone(),
+                    path: specifier.clone(),
+                    message: "the `dxn.dtcg` namespace is reserved for built-in modules",
+                }
+            }
+            let reference = match mods_obj.values[i].as_str() {
+                .Some(s) => s,
+                .None => fail .Expression {
+                    resource: document.clone(),
+                    path: specifier.clone(),
+                    message: "a module reference must be a string",
+                },
+            }
+            let resolved = document.resolve(reference) catch {
+                problem => fail .Expression {
+                    resource: document.clone(),
+                    path: specifier.clone(),
+                    message: "`$reference` is not a valid relative reference: ${problem.to_str()}",
+                }
+            }
+            if resolved.fragment().is_some() {
+                fail .Expression {
+                    resource: document.clone(),
+                    path: specifier.clone(),
+                    message: "`$reference` names a module document, which has no fragment",
+                }
+            }
+            let mod_id = resolved.resource_id()
+            if language_of(mod_id).is_none() {
+                fail .Expression {
+                    resource: document.clone(),
+                    path: specifier.clone(),
+                    message: "`$reference` must end in `.js`, `.mjs`, `.ts` or `.mts`",
+                }
+            }
+            found.push((
+                specifier.clone(),
+                ModuleDeclaration {
+                    module: mod_id,
+                    document: document.clone(),
+                    reference,
+                },
+            ))
+        }
+    }
+    found
+}
+
+priv struct PendingModule {
+    pub module: bdtcg.ResourceId
+    pub from: bdtcg.ResourceId
+    pub reference: str
+    pub specifier: str
+}
+
+priv enum WalkNext {
+    Specifier { name: str }
+    Module { pending: PendingModule }
+}
+
+priv fn make_pending(specifier: str, decl: ModuleDeclaration) -> PendingModule {
+    PendingModule {
+        module: decl.module.clone(),
+        from: decl.document.clone(),
+        reference: decl.reference.clone(),
+        specifier: specifier.clone(),
+    }
+}
+
+priv fn host_registers(options: ExpressionOptions, specifier: str) -> bool {
+    if options.modules.contains(specifier) {
+        return true
+    }
+    for m in options.native_modules {
+        if m.specifier() == specifier {
+            return true
+        }
+    }
+    false
+}
+
+/// Internal freeze module specifier passed to `TsCompiler.compile_module`.
+pub const FREEZE_MODULE: str = "dxn.dtcg/freeze"
+
+/// Compiles `source` as `language` using pure nesting check + `bjs.TsCompiler`.
+pub fn compile_js_or_ts_module(
+    source: str,
+    language: ExpressionLanguage,
+) -> bjs.CompiledOutput needs { bjs.TsCompiler } fails { CompileError } {
+    check_nesting(source)?
+    let opts = bjs.CompileOptions {
+        source_map: true,
+        instrument_stack_checks: true,
+        freeze_specifier: .Some(FREEZE_MODULE),
+    }
+    bjs.TsCompiler.compile_module(source, language.to_bjs(), opts) catch {
+        diag => fail CompileError {
+            message: diag.message.clone(),
+            position: match (diag.line, diag.column) {
+                (.Some(line), .Some(column)) => .Some(CompilePosition { line, column }),
+                _ => .None,
+            },
+        }
+    }
+}
+
+priv fn format_compile_error(error: CompileError) -> str {
+    match error.position {
+        .Some(pos) => "${error.message} at line ${pos.line}, column ${pos.column}",
+        .None => error.message.clone(),
+    }
+}
+
+priv fn walk_modules(
+    catalog: bdtcg.DocumentCatalog,
+    move roots: Vec<WalkNext>,
+    specifiers: Map<str, ModuleDeclaration>,
+    options: ExpressionOptions,
+    limits: bdtcg.RuntimeLimits,
+) -> bdtcg.Resolution<(Map<bdtcg.ResourceId, (ExpressionLanguage, str)>, Map<str, bjs.CompiledOutput>)> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    let queue: Vec<WalkNext> = roots
+    let head: u64 = 0
+    let sources: Map<bdtcg.ResourceId, (ExpressionLanguage, str)> = Map.new()
+    let compiled: Map<str, bjs.CompiledOutput> = Map.new()
+    let missing: Map<bdtcg.ResourceId, bdtcg.DocumentRequest> = Map.new()
+    let seen_specifiers: Set<str> = Set.new()
+    let seen_modules: Set<bdtcg.ResourceId> = Set.new()
+
+    while head < queue.len() {
+        let item = queue[head].clone()
+        head += 1
+        let next_mod: PendingModule = match item {
+            .Specifier { name: specifier } => {
+                if !seen_specifiers.insert(specifier.clone()) {
+                    continue
+                }
+                match options.modules.get_view(specifier) {
+                    .Some(host_mod) => {
+                        let host_compiled: Option<bjs.CompiledOutput> = try {
+                            Option.Some(compile_js_or_ts_module(host_mod.source, host_mod.language)?)
+                        } catch {
+                            CompileError { .. } => .None,
+                        }
+                        match move host_compiled {
+                            .Some(hc) => {
+                                for imp in hc.imports {
+                                    if !is_relative(imp) {
+                                        queue.push(.Specifier { name: imp.clone() })
+                                    }
+                                }
+                                compiled.insert(specifier.clone(), move hc)
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => match specifiers.get_view(specifier) {
+                        .Some(decl) => {
+                            queue.push(.Module { pending: make_pending(specifier, decl.to_owned()) })
+                        }
+                        .None => {}
+                    },
+                }
+                continue
+            }
+            .Module { pending } => pending,
+        }
+        if !seen_modules.insert(next_mod.module.clone()) {
+            continue
+        }
+        if seen_modules.len() > limits.max_documents {
+            fail .LimitExceeded {
+                kind: "documents",
+                limit: limits.max_documents,
+            }
+        }
+        let lang = match language_of(next_mod.module) {
+            .Some(l) => l,
+            .None => fail .Expression {
+                resource: next_mod.module.clone(),
+                path: next_mod.specifier.clone(),
+                message: "`${next_mod.reference}` must end in `.js`, `.mjs`, `.ts` or `.mts`",
+            },
+        }
+        let source_text: str = match catalog.kind(next_mod.module) {
+            .None => {
+                if !missing.contains(next_mod.module) {
+                    missing.insert(
+                        next_mod.module.clone(),
+                        bdtcg.DocumentRequest {
+                            resource_id: next_mod.module.clone(),
+                            referenced_from: next_mod.from.clone(),
+                            original_reference: next_mod.reference.clone(),
+                            kind: .Module,
+                        },
+                    )
+                }
+                continue
+            }
+            .Some(.Json) => fail .Expression {
+                resource: next_mod.module.clone(),
+                path: next_mod.specifier.clone(),
+                message: "the catalog holds it as a JSON document, not a module",
+            },
+            .Some(.Module) => match catalog.module(next_mod.module) {
+                .Some(s) => s,
+                .None => fail .Expression {
+                    resource: next_mod.module.clone(),
+                    path: next_mod.specifier.clone(),
+                    message: "module source missing from catalog",
+                },
+            },
+        }
+        let mod_compiled = compile_js_or_ts_module(source_text, lang) catch {
+            err => fail .Expression {
+                resource: next_mod.module.clone(),
+                path: next_mod.specifier.clone(),
+                message: format_compile_error(err),
+            }
+        }
+        for imp in mod_compiled.imports {
+            if is_relative(imp) {
+                let target = next_mod.module.resolve(import_reference(imp)) catch {
+                    problem => fail .Expression {
+                        resource: next_mod.module.clone(),
+                        path: next_mod.specifier.clone(),
+                        message: "import `$imp` is not a valid relative reference: ${problem.to_str()}",
+                    }
+                }
+                if target.fragment().is_some() {
+                    fail .Expression {
+                        resource: next_mod.module.clone(),
+                        path: next_mod.specifier.clone(),
+                        message: "import `$imp` must not have a fragment",
+                    }
+                }
+                queue.push(.Module {
+                    pending: PendingModule {
+                        module: target.resource_id(),
+                        from: next_mod.module.clone(),
+                        reference: imp.clone(),
+                        specifier: imp.clone(),
+                    },
+                })
+            } else {
+                queue.push(.Specifier { name: imp.clone() })
+            }
+        }
+        compiled.insert("./${next_mod.module.as_str()}", move mod_compiled)
+        sources.insert(next_mod.module.clone(), (lang, source_text))
+    }
+
+    if missing.is_empty() {
+        .Ready((move sources, move compiled))
+    } else {
+        let reqs: Vec<bdtcg.DocumentRequest> = []
+        missing.for_each { _k, req => reqs.push(req.clone()) }
+        .Missing(move reqs)
+    }
+}
+
+/// Discovers and compiles all document modules imported by `raw` tokens (or
+/// transitively by host modules they import), returning `Missing` requests for
+/// any module documents the catalog lacks.
+pub fn document_modules(
+    catalog: bdtcg.DocumentCatalog,
+    sources: [bdtcg.SourceOccurrence],
+    raw: Map<str, bdtcg.RawToken>,
+    options: ExpressionOptions,
+    limits: bdtcg.RuntimeLimits,
+) -> bdtcg.Resolution<DocumentModules> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    let specifiers: Map<str, ModuleDeclaration> = Map.new()
+    for pair in module_declarations(sources)? {
+        let specifier = pair.0
+        let decl = pair.1
+        if host_registers(options, specifier) {
+            fail .Expression {
+                resource: decl.document.clone(),
+                path: specifier.clone(),
+                message: "`$specifier` is both registered by the host and declared by a document",
+            }
+        }
+        specifiers.insert(specifier.clone(), decl.clone())
+    }
+    let imported: Set<str> = Set.new()
+    raw.for_each { _path, tok =>
+        match bdtcg.json_get_view(tok.extensions, bdtcg.EXPRESSION_EXTENSION) {
+            .Some(ext_obj) => match bdtcg.json_get_view(ext_obj, "imports") {
+                .Some(imp_val) => match imp_val {
+                    .Object { keys, .. } => {
+                        for i in 0u64..std.buf.len<str>(keys) {
+                            let _ = imported.insert(std.buf.get<str>(keys, i).clone())
+                        }
+                    }
+                    _ => {}
+                },
+                .None => {}
+            },
+            .None => {}
+        }
+    }
+    let roots: Vec<WalkNext> = []
+    for spec in imported.items_view() {
+        roots.push(.Specifier { name: spec.clone() })
+    }
+    match walk_modules(catalog, move roots, specifiers, options, limits)? {
+        .Ready((mod_sources, mod_compiled)) => {
+            let map_specs: Map<str, bdtcg.ResourceId> = Map.new()
+            specifiers.for_each { s, d => map_specs.insert(s.clone(), d.module.clone()) }
+            .Ready(DocumentModules {
+                specifiers: move map_specs,
+                sources: move mod_sources,
+                compiled: move mod_compiled,
+            })
+        }
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}
+
+/// Validates every module declared by any document in `sources`, across every
+/// modifier context, and returns `Missing` requests for unloaded modules.
+pub fn validate_modules(
+    catalog: bdtcg.DocumentCatalog,
+    sources: [bdtcg.SourceOccurrence],
+    options: ExpressionOptions,
+    limits: bdtcg.RuntimeLimits,
+) -> bdtcg.Resolution<()> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    let declared = module_declarations(sources)?
+    let roots: Vec<WalkNext> = []
+    let specifiers: Map<str, ModuleDeclaration> = Map.new()
+    for pair in declared {
+        let specifier = pair.0
+        let decl = pair.1
+        roots.push(.Module { pending: make_pending(specifier, decl) })
+        specifiers.insert(specifier.clone(), decl.clone())
+    }
+    match walk_modules(catalog, move roots, specifiers, options, limits)? {
+        .Ready(_) => .Ready(()),
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}

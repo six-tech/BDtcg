@@ -1,0 +1,54 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_shared_compilation.rs` (1 test).
+
+priv fn esh_doc(src: u32) -> str {
+    """
+{
+  "src0": { "$$type": "number", "$$value": 0 },
+  "src": { "$$type": "number", "$$value": $src },
+  "a": { "$$type": "fontFamily", "$$value": "x", "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "source": "{src0}" }, "js": "String(source) + new Error().stack" } } },
+  "b": { "$$type": "fontFamily", "$$value": "x", "$$extensions": { "dxn.dtcg.expressions": { "inputs": { "source": "{src}" }, "js": "String(source) + new Error().stack" } } }
+}
+"""
+}
+
+test "expressions_shared_compilation: affected resolution matches full for shared text" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", esh_doc(1))?
+        let tokens = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        let stack = ets_token_str(tokens, "b")
+        assert stack.contains("dxn.dtcg/expression/")
+
+        let affected = match replace_json_and_resolve_affected_with_expressions(
+            mut rt,
+            "tokens.json",
+            esh_doc(2),
+            [],
+            ["src"],
+            ExpressionOptions.default(),
+        )? {
+            .Ready(a) => a,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        tokens.apply_affected(affected)
+        let full = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert ets_token_str(tokens, "b") == ets_token_str(full, "b")
+        assert tokens.fingerprint() == full.fingerprint()
+    }
+}

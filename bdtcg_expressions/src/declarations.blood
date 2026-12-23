@@ -1,0 +1,136 @@
+namespace bdtcg_expressions
+
+// TypeScript declarations (`.d.ts`) of the DTCG 2025.10 value types and of
+// every built-in and registered native module, rendered from the same
+// registrations the runtime uses.
+
+priv const VALUE_TYPES_DTS: str = """
+/** A DTCG color space (Color §4.2). */
+type ColorSpace =
+  | "srgb" | "srgb-linear" | "hsl" | "hwb" | "lab" | "lch" | "oklab" | "oklch"
+  | "display-p3" | "a98-rgb" | "prophoto-rgb" | "rec2020" | "xyz-d65" | "xyz-d50";
+/** A color space bounded by the unit cube: the RGB spaces and XYZ. */
+type RgbColorSpace =
+  | "srgb" | "srgb-linear" | "display-p3" | "a98-rgb" | "prophoto-rgb" | "rec2020"
+  | "xyz-d65" | "xyz-d50";
+/** A `color` value. */
+interface Color {
+  colorSpace: ColorSpace;
+  components: [number | "none", number | "none", number | "none"];
+  alpha?: number;
+  hex?: string;
+}
+/** A `dimension` value. */
+interface Dimension { value: number; unit: "px" | "rem" }
+/** A `duration` value. */
+interface Duration { value: number; unit: "ms" | "s" }
+/** A `cubicBezier` value. */
+type CubicBezier = [number, number, number, number];
+/** A `fontFamily` value. */
+type FontFamily = string | string[];
+/** A `fontWeight` value. */
+type FontWeight = number | string;
+/** A `strokeStyle` value. */
+type StrokeStyle =
+  | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "outset" | "inset"
+  | { dashArray: Dimension[]; lineCap: "round" | "butt" | "square" };
+/** A `border` value. */
+interface Border { color: Color; width: Dimension; style: StrokeStyle }
+/** A `transition` value. */
+interface Transition { duration: Duration; delay: Duration; timingFunction: CubicBezier }
+/** One `shadow` layer. */
+interface ShadowLayer {
+  color: Color;
+  offsetX: Dimension;
+  offsetY: Dimension;
+  blur: Dimension;
+  spread: Dimension;
+  inset?: boolean;
+}
+/** A `shadow` value. */
+type Shadow = ShadowLayer | ShadowLayer[];
+/** One `gradient` stop. */
+interface GradientStop { color: Color; position: number }
+/** A `gradient` value. */
+type Gradient = GradientStop[];
+/** A `typography` value. */
+interface Typography {
+  fontFamily: FontFamily;
+  fontSize: Dimension;
+  fontWeight: FontWeight;
+  letterSpacing: Dimension;
+  lineHeight: number;
+}
+"""
+
+priv fn push_dts_docs(mut out: std.bytes.Bytes, docs: str, indent: str) {
+    out.push_str(indent)
+    out.push_str("/**\n")
+    for line in docs.lines() {
+        let escaped = line.replace("*/", "*\\/")
+        if escaped.is_empty() {
+            out.push_str(indent)
+            out.push_str(" *\n")
+        } else {
+            out.push_str(indent)
+            out.push_str(" * ")
+            out.push_str(escaped)
+            out.push_byte('\n')
+        }
+    }
+    out.push_str(indent)
+    out.push_str(" */\n")
+}
+
+priv fn constant_literal_type(value: std.json.Value) -> str {
+    match value {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { .. } => "number",
+        .Str { .. } => "string",
+        .List { .. } => "readonly unknown[]",
+        .Object { .. } => "{ readonly [key: string]: unknown }",
+    }
+}
+
+priv fn json_quote_str(text: str) -> str {
+    bdtcg.json_encode_value(bdtcg.json_str(text.clone()))
+}
+
+/// Renders `.d.ts` declarations for the DTCG 2025.10 value types and all
+/// provided native modules, in order.
+pub fn render_declarations(modules: [NativeModule]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("// TypeScript declarations for dxn.dtcg expressions.\n\n")
+    out.push_str(VALUE_TYPES_DTS)
+    for mod_val in modules {
+        out.push_byte('\n')
+        match mod_val.docs() {
+            .Some(docs) => push_dts_docs(mut out, docs, ""),
+            .None => {}
+        }
+        out.push_str("declare module ")
+        out.push_str(json_quote_str(mod_val.specifier()))
+        out.push_str(" {\n")
+        for exp in mod_val.exports() {
+            match exp.docs {
+                .Some(docs) => push_dts_docs(mut out, docs, "  "),
+                .None => {}
+            }
+            let declared_ty: str = match exp.typescript {
+                .Some(ts) => ts.clone(),
+                .None => match exp.kind {
+                    .Constant { value } => constant_literal_type(value),
+                    _ => "(...args: unknown[]) => unknown",
+                },
+            }
+            out.push_str("  export const ")
+            out.push_str(exp.name)
+            out.push_str(": ")
+            out.push_str(declared_ty)
+            out.push_str(";\n")
+        }
+        out.push_str("}\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

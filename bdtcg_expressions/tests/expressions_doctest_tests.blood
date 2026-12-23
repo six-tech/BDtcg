@@ -1,0 +1,46 @@
+namespace bdtcg_expressions
+
+// Port of the doctest in `crates/dxn_dtcg/src/expressions/native.rs:55`.
+
+priv fn edoc_double(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let v = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok(bdtcg.json_number(v * 2.0))
+}
+
+priv fn edoc_ratio(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let a = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let b = match native_arg_f64(args, 1) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    if b == 0.0 {
+        .Err(.Error { message: "division by zero" })
+    } else {
+        .Ok(bdtcg.json_number(a / b))
+    }
+}
+
+test "expressions_doctest: native module builder example" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let mod_val = NativeModule.new("brand/math")
+            .function("double", edoc_double)
+            .function("ratio", edoc_ratio)
+            .constant("golden", bdtcg.json_f64(1.618))
+        assert mod_val.specifier() == "brand/math"
+
+        let opts = ExpressionOptions.default().with_native_module(move mod_val)
+        let doc = """
+{
+  "d": { "$$type": "number", "$$value": 0, "$$extensions": { "dxn.dtcg.expressions": { "imports": { "brand/math": "m" }, "js": "m.double(5) + m.ratio(9, 3) + m.golden * 1000" } } }
+}
+"""
+        let tokens = ets_resolve_with_opts(doc, opts)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "d"), bdtcg.json_i64(1631))
+    }
+}

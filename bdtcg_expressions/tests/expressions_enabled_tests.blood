@@ -1,0 +1,57 @@
+namespace bdtcg_expressions
+
+// Port of the enabled-mode test in `crates/dxn_dtcg/tests/expressions_disabled.rs`
+// (`the_compiled_feature_evaluates_nothing_until_options_enable_it`).
+
+priv fn een_doc(include_root_ext: bool) -> str {
+    let root_ext = if include_root_ext {
+        "  \"$$extensions\": { \"dxn.dtcg.expressions\": { \"modules\": 7 } },\n"
+    } else {
+        ""
+    }
+    """
+{
+$root_ext  "base": { "$$type": "number", "$$value": 4 },
+  "large": {
+    "$$type": "number",
+    "$$value": 16,
+    "$$extensions": {
+      "dxn.dtcg.expressions": { "inputs": { "base": "{base}" }, "js": "base * 5" }
+    }
+  },
+  "accent": {
+    "$$type": "color",
+    "$$value": { "colorSpace": "srgb", "components": [0.2, 0.4, 0.9] },
+    "$$extensions": {
+      "dxn.dtcg.expressions": { "js": 42, "unknown": true, "inputs": [] },
+      "vendor.other": { "kept": true }
+    }
+  }
+}
+"""
+}
+
+test "expressions_enabled: evaluates nothing until expressions are enabled" {
+    provide { bdtcg.ExprHook.Disabled, bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt_disabled = bdtcg.DtcgRuntime.from_json("tokens.json", een_doc(true))?
+        let resolved = rt_disabled.resolve([])?.ready()
+        match move resolved {
+            .Some(tokens) => assert bdtcg.json_eq(ets_token_value(tokens, "large"), bdtcg.json_i64(16)),
+            .None => assert false,
+        }
+
+        // Enabled with root invalid module declaration -> rejects path == "".
+        let err1 = ets_try_resolve(een_doc(true), ExpressionOptions.default(), bdtcg.RuntimeOptions.default())
+        match err1 {
+            .Err(.Expression { path, .. }) => assert path.is_empty(),
+            _ => assert false,
+        }
+
+        // Without root declaration -> evaluates `large` and rejects `accent`.
+        let err2 = ets_try_resolve(een_doc(false), ExpressionOptions.default(), bdtcg.RuntimeOptions.default())
+        match err2 {
+            .Err(.Expression { path, .. }) => assert path == "accent",
+            _ => assert false,
+        }
+    }
+}

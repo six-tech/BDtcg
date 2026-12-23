@@ -1,0 +1,433 @@
+namespace bdtcg_expressions
+
+// Native modules: Blood functions, built-in operations, service-backed hooks,
+// and JSON constants that expressions and modules import like any ES module.
+//
+// Blood 0.0.19 closures are second-class and cannot be stored in structs or
+// enums. Pure functions register via named `fn([std.json.Value]) ->
+// Result<std.json.Value, NativeError>` pointers; built-in modules use the
+// defunctionalized `BuiltinOp` enum; stateful host callbacks route through
+// `service NativeCallHook`.
+
+/// Why a native function call failed: a JavaScript `TypeError` for arguments
+/// that do not convert, an `Error` for everything else.
+@derive(std.Eq, std.Show)
+pub enum NativeError {
+    Type { message: str }
+    Error { message: str }
+}
+
+/// Returns the error message string without the kind prefix.
+pub fn NativeError.message(me: NativeError) -> str {
+    match me {
+        .Type { message } => message.clone(),
+        .Error { message } => message.clone(),
+    }
+}
+
+/// Optional service hook for stateful host native module functions (for
+/// example counters or closures that cannot live inside a `NativeModule`
+/// struct under Blood's second-class closure rules).
+pub service NativeCallHook default NativeCallHook.None {
+    fn invoke(hook_id: u64, specifier: str, name: str, args_json: str) -> Result<str, NativeError>
+}
+
+/// Default no-op `NativeCallHook` when no host hooks are wired.
+pub layer NativeCallHook.None: NativeCallHook {
+    fn invoke(_hook_id: u64, _specifier: str, _name: str, _args_json: str) -> Result<str, NativeError> {
+        .Err(.Error { message: "no native hook handler provided" })
+    }
+}
+
+/// Defunctionalized identifier for every built-in export in `dxn.dtcg` and
+/// `dxn.dtcg/color`.
+@derive(Copy, std.Eq, std.Show)
+pub enum BuiltinOp {
+    Px
+    Rem
+    Dimension
+    Ms
+    S
+    Duration
+    ToPx
+    ToMillis
+    Round
+    Clamp
+    IsValid { extensions: bdtcg.ValueExtensions }
+    ColorConvert
+    ColorMix
+    ColorLighten
+    ColorDarken
+    ColorWithAlpha
+    ColorToHex
+    ColorFromHex
+    ColorContrast
+    ColorInGamut
+    ColorClampToGamut
+}
+
+/// One export payload of a native module.
+pub enum NativeExportKind {
+    Function { handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError> }
+    Builtin { op: BuiltinOp }
+    Hook { hook_id: u64 }
+    Constant { value: std.json.Value }
+}
+
+/// An export with what TypeScript declarations say about it.
+pub struct NativeExport {
+    pub name: str
+    pub kind: NativeExportKind
+    /// The TypeScript type of the export, such as `(value: number) => number`.
+    pub typescript: Option<str>
+    /// Documentation, written as TSDoc in declarations.
+    pub docs: Option<str>
+}
+
+/// A module of native functions and constants that expressions import by its
+/// bare specifier, like a JavaScript module.
+pub struct NativeModule {
+    priv specifier: str
+    priv identity: Option<u64>
+    priv docs: Option<str>
+    priv exports: Vec<NativeExport>
+}
+
+/// Creates an empty native module imported as `specifier`, a bare module
+/// specifier outside the reserved `dxn.dtcg` namespace.
+pub fn NativeModule.new(specifier: str) -> NativeModule {
+    NativeModule {
+        specifier: specifier.clone(),
+        identity: .None,
+        docs: .None,
+        exports: [],
+    }
+}
+
+/// Creates an empty native module with an explicit identity token for
+/// reference-style equality checks (`expressions_native` comparability tests).
+pub fn NativeModule.new_with_id(specifier: str, id: u64) -> NativeModule {
+    NativeModule {
+        specifier: specifier.clone(),
+        identity: .Some(id),
+        docs: .None,
+        exports: [],
+    }
+}
+
+/// The bare module specifier expressions import this module by.
+pub fn NativeModule.specifier(me: NativeModule) -> str {
+    me.specifier.clone()
+}
+
+/// Optional documentation comment emitted for this module in `.d.ts` output.
+pub fn NativeModule.docs(me: NativeModule) -> Option<str> {
+    me.docs.clone()
+}
+
+/// Borrowed slice of this module's exports.
+pub fn NativeModule.exports(me: NativeModule) -> [NativeExport] {
+    me.exports.view_of()
+}
+
+/// Consumes this module and returns its owned export vector.
+pub fn NativeModule.into_exports(move me: NativeModule) -> Vec<NativeExport> {
+    let NativeModule { exports, .. } = move me
+    move exports
+}
+
+/// Checks whether `name` is a valid non-reserved export name and attaches
+/// `export`, replacing any earlier export with the same name.
+pub fn NativeModule.try_raw_export(
+    move me: NativeModule,
+    move export: NativeExport,
+) -> NativeModule needs { bjs.TsCompiler } fails { NativeError } {
+    check_identifier(export.name) catch {
+        problem => fail .Type {
+            message: "native module `${me.specifier}`: export name `${export.name}` ${problem.message()}",
+        }
+    }
+    let next_exports: Vec<NativeExport> = []
+    for existing in move me.exports {
+        if existing.name != export.name {
+            next_exports.push(move existing)
+        }
+    }
+    next_exports.push(move export)
+    NativeModule {
+        specifier: move me.specifier,
+        identity: me.identity,
+        docs: move me.docs,
+        exports: move next_exports,
+    }
+}
+
+/// Adds an already-validated export directly (used by built-in module
+/// constructors where all export names are compile-time constants).
+pub fn NativeModule.raw_export_unchecked(
+    move me: NativeModule,
+    move export: NativeExport,
+) -> NativeModule {
+    let next_exports: Vec<NativeExport> = []
+    for existing in move me.exports {
+        if existing.name != export.name {
+            next_exports.push(move existing)
+        }
+    }
+    next_exports.push(move export)
+    NativeModule {
+        specifier: move me.specifier,
+        identity: me.identity,
+        docs: move me.docs,
+        exports: move next_exports,
+    }
+}
+
+/// Validates `name` and exports `handler` as a native function.
+pub fn NativeModule.try_function(
+    move me: NativeModule,
+    name: str,
+    handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError>,
+) -> NativeModule needs { bjs.TsCompiler } fails { NativeError } {
+    me.try_raw_export(NativeExport {
+        name: name.clone(),
+        kind: .Function { handler },
+        typescript: .None,
+        docs: .None,
+    })?
+}
+
+/// Exports `handler` as `name`, validating `name` against JS identifier rules.
+/// Traps if `name` is not a valid JS identifier or is a reserved word.
+pub fn NativeModule.function(
+    move me: NativeModule,
+    name: str,
+    handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError>,
+) -> NativeModule needs { bjs.TsCompiler } {
+    me.try_function(name, handler) catch {
+        _err => {
+            assert false
+            NativeModule.new("")
+        }
+    }
+}
+
+/// Exports a service-hook-backed native function identified by `hook_id`.
+pub fn NativeModule.try_hook(
+    move me: NativeModule,
+    name: str,
+    hook_id: u64,
+) -> NativeModule needs { bjs.TsCompiler } fails { NativeError } {
+    me.try_raw_export(NativeExport {
+        name: name.clone(),
+        kind: .Hook { hook_id },
+        typescript: .None,
+        docs: .None,
+    })?
+}
+
+/// Exports a service-hook-backed native function identified by `hook_id`,
+/// trapping on invalid export names.
+pub fn NativeModule.hook(
+    move me: NativeModule,
+    name: str,
+    hook_id: u64,
+) -> NativeModule needs { bjs.TsCompiler } {
+    me.try_hook(name, hook_id) catch {
+        _err => {
+            assert false
+            NativeModule.new("")
+        }
+    }
+}
+
+/// Validates `name` and exports `value` as a frozen JSON constant.
+pub fn NativeModule.try_constant(
+    move me: NativeModule,
+    name: str,
+    move value: std.json.Value,
+) -> NativeModule needs { bjs.TsCompiler } fails { NativeError } {
+    me.try_raw_export(NativeExport {
+        name: name.clone(),
+        kind: .Constant { value: move value },
+        typescript: .None,
+        docs: .None,
+    })?
+}
+
+/// Exports `value` as a frozen JSON constant, trapping on invalid export names.
+pub fn NativeModule.constant(
+    move me: NativeModule,
+    name: str,
+    move value: std.json.Value,
+) -> NativeModule needs { bjs.TsCompiler } {
+    me.try_constant(name, move value) catch {
+        _err => {
+            assert false
+            NativeModule.new("")
+        }
+    }
+}
+
+/// Describes the export `name` for `ExpressionOptions.typescript_declarations`.
+pub fn NativeModule.describe(
+    move me: NativeModule,
+    name: str,
+    typescript: str,
+    docs: str,
+) -> NativeModule {
+    let next_exports: Vec<NativeExport> = []
+    for existing in move me.exports {
+        if existing.name == name {
+            let opt_docs: Option<str> = if docs.is_empty() { .None } else { .Some(docs.clone()) }
+            next_exports.push(NativeExport {
+                name: move existing.name,
+                kind: move existing.kind,
+                typescript: .Some(typescript.clone()),
+                docs: move opt_docs,
+            })
+        } else {
+            next_exports.push(move existing)
+        }
+    }
+    NativeModule {
+        specifier: move me.specifier,
+        identity: me.identity,
+        docs: move me.docs,
+        exports: move next_exports,
+    }
+}
+
+/// Documents the module itself in generated TypeScript declarations.
+pub fn NativeModule.with_docs(move me: NativeModule, docs: str) -> NativeModule {
+    let opt_docs: Option<str> = if docs.is_empty() { .None } else { .Some(docs.clone()) }
+    NativeModule {
+        specifier: move me.specifier,
+        identity: me.identity,
+        docs: move opt_docs,
+        exports: move me.exports,
+    }
+}
+
+/// Redacted summary showing specifier and export names (never function bodies).
+pub fn NativeModule.debug_summary(me: NativeModule) -> str {
+    let names: Vec<str> = []
+    for exp in me.exports {
+        names.push(exp.name.clone())
+    }
+    let joined = std.text.join(names, ", ")
+    "NativeModule { specifier: \"${me.specifier}\", exports: [$joined] }"
+}
+
+/// Compares two native modules by identity (when both carry `new_with_id`) or
+/// by specifier, docs, and export shape.
+pub fn NativeModule.equals(a: NativeModule, b: NativeModule) -> bool {
+    match (a.identity, b.identity) {
+        (.Some(ia), .Some(ib)) => return ia == ib,
+        (.Some(_), .None) => return false,
+        (.None, .Some(_)) => return false,
+        (.None, .None) => {}
+    }
+    if a.specifier != b.specifier || a.docs != b.docs || a.exports.len() != b.exports.len() {
+        return false
+    }
+    for i in 0u64..a.exports.len() {
+        let ea = a.exports[i]
+        let eb = b.exports[i]
+        if ea.name != eb.name || ea.typescript != eb.typescript || ea.docs != eb.docs {
+            return false
+        }
+        let kind_eq = match ea.kind {
+            .Constant { value: va } => match eb.kind {
+                .Constant { value: vb } => bdtcg.json_eq(va, vb),
+                _ => false,
+            },
+            .Builtin { op: oa } => match eb.kind {
+                .Builtin { op: ob } => oa == ob,
+                _ => false,
+            },
+            .Hook { hook_id: ha } => match eb.kind {
+                .Hook { hook_id: hb } => ha == hb,
+                _ => false,
+            },
+            .Function { handler: _fa } => match eb.kind {
+                .Function { handler: _fb } => false,
+                _ => false,
+            },
+        }
+        if !kind_eq {
+            return false
+        }
+    }
+    true
+}
+
+/// Helper for typed argument extraction inside native function adapters.
+pub fn native_arg_at(args: [std.json.Value], index: u64) -> std.json.Value {
+    if index < args.len() {
+        args[index].clone()
+    } else {
+        .Null
+    }
+}
+
+/// Extracts a required `f64` argument at `index`.
+pub fn native_arg_f64(args: [std.json.Value], index: u64) -> Result<f64, NativeError> {
+    let val = native_arg_at(args, index)
+    match val.as_f64() {
+        .Some(n) => .Ok(n),
+        .None => .Err(.Type { message: "argument ${index + 1} must be a number" }),
+    }
+}
+
+/// Extracts an optional `f64` argument at `index` (missing or `null` -> `.None`).
+pub fn native_arg_opt_f64(args: [std.json.Value], index: u64) -> Result<Option<f64>, NativeError> {
+    if index >= args.len() {
+        return .Ok(.None)
+    }
+    match args[index] {
+        .Null => .Ok(.None),
+        _ => match args[index].as_f64() {
+            .Some(n) => .Ok(.Some(n)),
+            .None => .Err(.Type { message: "argument ${index + 1} must be a number" }),
+        },
+    }
+}
+
+/// Extracts a required string argument at `index`.
+pub fn native_arg_str(args: [std.json.Value], index: u64) -> Result<str, NativeError> {
+    let val = native_arg_at(args, index)
+    match val.as_str() {
+        .Some(s) => .Ok(s),
+        .None => .Err(.Type { message: "argument ${index + 1} must be a string" }),
+    }
+}
+
+/// Extracts an optional `bool` argument at `index` (missing or `null` -> `.None`).
+pub fn native_arg_opt_bool(args: [std.json.Value], index: u64) -> Result<Option<bool>, NativeError> {
+    if index >= args.len() {
+        return .Ok(.None)
+    }
+    match args[index] {
+        .Null => .Ok(.None),
+        .Bool { value } => .Ok(.Some(value)),
+        _ => .Err(.Type { message: "argument ${index + 1} must be a boolean" }),
+    }
+}
+
+/// Extracts and validates a `bdtcg.TypedValue` argument at `index`.
+pub fn native_arg_typed(
+    args: [std.json.Value],
+    index: u64,
+    token_type: str,
+) -> Result<bdtcg.TypedValue, NativeError> {
+    let val = native_arg_at(args, index)
+    let res = try {
+        Result.Ok(bdtcg.TypedValue.from_resolved(token_type, val, bdtcg.ValueExtensions.default())?)
+    } catch {
+        err => .Err(.Type {
+            message: "argument ${index + 1} is not a valid $token_type: ${err.to_str()}",
+        })
+    }
+    res
+}

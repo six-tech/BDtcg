@@ -1,0 +1,236 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_modules.rs` (11 tests).
+
+priv fn emod_num(expr_json: str, expr_opts: ExpressionOptions) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let doc = """
+{
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": $expr_json }
+  }
+}
+"""
+    match ets_try_resolve(doc, expr_opts, bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, "computed")),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn emod_msg(res: Result<std.json.Value, bdtcg.DtcgError>) -> (str, str, str) {
+    match res {
+        .Err(.Expression { resource, path, message }) => (resource.as_str(), path.clone(), message.clone()),
+        _ => {
+            assert false
+            ("", "", "")
+        }
+    }
+}
+
+priv fn emod_math() -> ExpressionOptions {
+    ExpressionOptions.default()
+        .with_module(
+            "brand/math",
+            ExpressionModule.javascript("export const ratio = 1.5;\nexport function step(base, n) { return base * ratio ** n; }\nexport default 42;"),
+        )
+        .with_module(
+            "brand/types",
+            ExpressionModule.typescript("export interface Pair { a: number; b: number }\nexport const sum = (pair: Pair): number => pair.a + pair.b;\nexport type Unused = string;"),
+        )
+}
+
+priv fn emod_cycle(a_extra: str, b_extra: str) -> ExpressionOptions {
+    ExpressionOptions.default()
+        .with_module("lib/log", ExpressionModule.javascript("let next = 0;\nexport function tick(name) { next += 1; return name + next; }"))
+        .with_module("lib/a", ExpressionModule.javascript("import { tick } from 'lib/log';\nimport { b } from 'lib/b';\nexport const ranA = tick('a');\n$a_extra\nexport const a = 1;"))
+        .with_module("lib/b", ExpressionModule.javascript("import { tick } from 'lib/log';\nimport { a } from 'lib/a';\nexport const ranB = tick('b');\n$b_extra\nexport const b = 2;"))
+}
+
+test "expressions_modules: tokens import named exports and namespaces" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(emod_num("{ \"imports\": { \"brand/math\": [\"step\", \"ratio\"] }, \"js\": \"step(4, 2) + ratio\" }", emod_math())?, ets_parse("10.5"))
+        assert bdtcg.json_eq(emod_num("{ \"imports\": { \"brand/math\": \"math\" }, \"js\": \"math.step(2, 1) + math.default\" }", emod_math())?, bdtcg.json_i64(45))
+        assert bdtcg.json_eq(emod_num("{ \"imports\": { \"brand/types\": [\"sum\"] }, \"ts\": \"sum({ a: 1, b: 2 } as { a: number; b: number })\" }", emod_math())?, bdtcg.json_i64(3))
+    }
+}
+
+test "expressions_modules: modules import modules with standard semantics" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default()
+            .with_module("lib/base", ExpressionModule.javascript("export const one = 1;\nexport const two = 2;"))
+            .with_module("lib/reexport", ExpressionModule.javascript("export { one as uno } from 'lib/base';\nexport * from 'lib/base';\nexport * as base from 'lib/base';"))
+            .with_module("lib/state", ExpressionModule.javascript("export let count = 0;\nexport function bump() { count += 1; return count; }"))
+            .with_module("lib/live", ExpressionModule.javascript("import { count, bump } from 'lib/state';\nconst before = count;\nbump();\nexport const seen = [before, count];"))
+            .with_module("lib/even", ExpressionModule.javascript("import { odd } from 'lib/odd';\nexport function even(n) { return n === 0 ? true : odd(n - 1); }"))
+            .with_module("lib/odd", ExpressionModule.javascript("import { even } from 'lib/even';\nexport function odd(n) { return n === 0 ? false : even(n - 1); }"))
+        assert bdtcg.json_eq(emod_num("{ \"imports\": { \"lib/reexport\": [\"uno\", \"two\", \"base\"] }, \"js\": \"uno + two * 10 + base.one * 100\" }", opts)?, bdtcg.json_i64(121))
+        assert bdtcg.json_eq(emod_num("{ \"imports\": { \"lib/live\": [\"seen\"] }, \"js\": \"seen[0] * 10 + seen[1]\" }", opts)?, bdtcg.json_i64(1))
+        assert bdtcg.json_eq(emod_num("{ \"imports\": { \"lib/even\": [\"even\"], \"lib/odd\": [\"odd\"] }, \"js\": \"(even(10) ? 1 : 0) + (odd(7) ? 10 : 0)\" }", opts)?, bdtcg.json_i64(11))
+    }
+}
+
+test "expressions_modules: only static imports exist" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default().with_module("lib/dynamic", ExpressionModule.javascript("export const load = () => import('lib/other');"))
+        let (_r, path, msg) = emod_msg(emod_num("{ \"imports\": { \"lib/dynamic\": [\"load\"] }, \"js\": \"1\" }", opts))
+        assert path == "computed"
+        assert msg.contains("module `lib/dynamic`") && msg.contains("dynamic `import()`")
+    }
+}
+
+test "expressions_modules: unknown specifier or export names token and specifier" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let (res, path, msg) = emod_msg(emod_num("{ \"imports\": { \"left-pad\": [\"pad\"] }, \"js\": \"pad\" }", emod_math()))
+        assert res == "tokens.json" && path == "computed"
+        assert msg.contains("unknown module `left-pad`")
+
+        let (_r2, path2, msg2) = emod_msg(emod_num("{ \"imports\": { \"brand/math\": [\"missing\"] }, \"js\": \"missing\" }", emod_math()))
+        assert path2 == "computed"
+        assert msg2.contains("missing") && msg2.contains("brand/math")
+
+        let broken = emod_math().with_module("lib/broken", ExpressionModule.javascript("export { nothing } from 'nowhere';"))
+        let (_r3, _p3, msg3) = emod_msg(emod_num("{ \"imports\": { \"lib/broken\": \"broken\" }, \"js\": \"1\" }", broken))
+        assert msg3.contains("module `lib/broken`") && msg3.contains("unknown module `nowhere`")
+    }
+}
+
+test "expressions_modules: host registrations need bare non reserved specifiers" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let reserved: [str; 3] = ["dxn.dtcg", "dxn.dtcg/color", "dxn.dtcg/anything"]
+        for sp in reserved {
+            let opts = ExpressionOptions.default().with_module(sp, ExpressionModule.javascript("export const x = 1;"))
+            let (_r, _p, msg) = emod_msg(emod_num("{ \"js\": \"1\" }", opts))
+            assert msg.contains(sp) && msg.contains("reserved")
+        }
+        let rel = ExpressionOptions.default().with_module("./local.js", ExpressionModule.javascript(""))
+        let (_r2, _p2, msg2) = emod_msg(emod_num("{ \"js\": \"1\" }", rel))
+        assert msg2.contains("bare specifier")
+    }
+}
+
+test "expressions_modules: module syntax and evaluation errors name module" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let opts = ExpressionOptions.default()
+            .with_module("lib/syntax", ExpressionModule.javascript("export const a = 1;\nexport const b = (;\n"))
+            .with_module("lib/types", ExpressionModule.typescript("export const a: number = 1;\nlet b: = 2;\n"))
+            .with_module("lib/throws", ExpressionModule.javascript("export const a = 1;\nthrow new RangeError('at load');\n"))
+        let (_r1, p1, m1) = emod_msg(emod_num("{ \"imports\": { \"lib/syntax\": [\"a\"] }, \"js\": \"a\" }", opts))
+        assert p1 == "computed" && m1.starts_with("module `lib/syntax`: SyntaxError") && m1.contains("at line 2, column 19")
+        let (_r2, _p2, m2) = emod_msg(emod_num("{ \"imports\": { \"lib/types\": [\"a\"] }, \"js\": \"a\" }", opts))
+        assert m2.starts_with("module `lib/types`: SyntaxError") && m2.contains("at line 2, column ")
+        let (_r3, _p3, m3) = emod_msg(emod_num("{ \"imports\": { \"lib/throws\": [\"a\"] }, \"js\": \"a\" }", opts))
+        assert m3.starts_with("module `lib/throws`: RangeError: at load") && m3.contains("at line 2, column ")
+    }
+}
+
+test "expressions_modules: module top level code has its own step budget" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let spin = ExpressionOptions.default().with_module("lib/spin", ExpressionModule.javascript("for (;;) {}\nexport const a = 1;"))
+        match emod_num("{ \"imports\": { \"lib/spin\": [\"a\"] }, \"js\": \"a\" }", spin) {
+            .Err(.LimitExceeded { kind, .. }) => assert kind == "expression steps",
+            _ => assert false,
+        }
+        let awaits = ExpressionOptions.default().with_module("lib/await", ExpressionModule.javascript("await null;\nexport const a = 1;"))
+        let (_r, _p, msg) = emod_msg(emod_num("{ \"imports\": { \"lib/await\": [\"a\"] }, \"js\": \"a\" }", awaits))
+        assert msg.contains("top-level `await`")
+    }
+}
+
+test "expressions_modules: color library works unmodified as host module" {
+    provide { std.sys.SystemFs, bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let tc = ets_read_tinycolor()?
+        let opts = ExpressionOptions.default().with_module("tinycolor", ExpressionModule.javascript(tc))
+        let doc = """
+{
+  "accent": { "$$type": "color", "$$value": { "colorSpace": "srgb", "components": [0.2, 0.4, 0.9] } },
+  "hover": {
+    "$$type": "color",
+    "$$value": { "colorSpace": "srgb", "components": [0.2, 0.4, 0.9] },
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "tinycolor": ["lighten"] }, "inputs": { "accent": "{accent}" }, "js": "lighten(accent, 0.1)" } }
+  },
+  "muted": {
+    "$$type": "color",
+    "$$value": { "colorSpace": "srgb", "components": [0.2, 0.4, 0.9] },
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "tinycolor": ["mix"] }, "inputs": { "accent": "{accent}" }, "js": "mix(accent, { colorSpace: 'srgb', components: [1, 1, 1] }, 0.5)" } }
+  },
+  "luminance": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "tinycolor": "tc" }, "inputs": { "accent": "{accent}" }, "js": "tc.roundTo(tc.luminance(accent), 4) + tc.clamp(2) + (tc.default === tc.Color ? 10 : 0) + tc.whitePoint.length * 100" } }
+  },
+  "oklch": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "tinycolor": ["Color"] }, "inputs": { "accent": "{accent}" }, "ts": "((): number => { const { l } = Color.fromToken(accent).oklch(); return Math.round(l * 1000) / 1000; })()" } }
+  }
+}
+"""
+        let tokens = ets_resolve_with_opts(doc, opts)?
+        assert bdtcg.json_eq(ets_token_value(tokens, "muted"), ets_parse("{\"colorSpace\":\"srgb\",\"components\":[0.6,0.7,0.95]}"))
+        let hover_val = ets_token_value(tokens, "hover")
+        let before: [f64; 3] = [0.2, 0.4, 0.9]
+        match hover_val.get_view("components") {
+            .Some(.List { items }) => {
+                for i in 0u64..3 {
+                    let after = std.buf.get<std.json.Value>(items, i).as_f64() ?? 0.0
+                    assert after >= before[i]
+                }
+            }
+            _ => assert false,
+        }
+        assert bdtcg.json_eq(ets_token_value(tokens, "oklch"), ets_parse("0.552"))
+        let lum = ets_token_value(tokens, "luminance").as_f64() ?? 0.0
+        assert lum >= 311.0 && lum < 312.0
+    }
+}
+
+test "expressions_modules: import cycle evaluates in es module order" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let doc = """
+{
+  "computed": {
+    "$$type": "fontFamily",
+    "$$value": "x",
+    "$$extensions": { "dxn.dtcg.expressions": { "imports": { "lib/a": ["ranA"], "lib/b": ["ranB"] }, "js": "[ranB, ranA].join()" } }
+  }
+}
+"""
+        let tokens = ets_resolve_with_opts(doc, emod_cycle("", ""))?
+        assert ets_token_str(tokens, "computed") == "b1,a2"
+        match ets_try_resolve(doc, emod_cycle("", "a;"), bdtcg.RuntimeOptions.default()) {
+            .Err(.Expression { path, message, .. }) => {
+                assert path == "computed"
+                assert message.starts_with("module `lib/b`: ReferenceError")
+                assert message.contains("at line 4, column")
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_modules: module errors name the module that threw" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let (_r1, _p1, m1) = emod_msg(emod_num("{ \"imports\": { \"lib/a\": [\"a\"] }, \"js\": \"a\" }", emod_cycle("throw new Error('from a');", "")))
+        assert m1.starts_with("module `lib/a`: Error: from a at line 4, column")
+        let (_r2, _p2, m2) = emod_msg(emod_num("{ \"imports\": { \"lib/a\": [\"a\"] }, \"js\": \"a\" }", emod_cycle("", "throw new Error('from b');")))
+        assert m2.starts_with("module `lib/b`: Error: from b at line 4, column")
+        let with_c = emod_cycle("", "")
+            .with_module("lib/c", ExpressionModule.javascript("export const c = 1;\nthrow new TypeError('from c');"))
+            .with_module("lib/b", ExpressionModule.javascript("import { a } from 'lib/a';\nimport { c } from 'lib/c';\nexport const b = 2;"))
+        let (_r3, _p3, m3) = emod_msg(emod_num("{ \"imports\": { \"lib/a\": [\"a\"] }, \"js\": \"a\" }", with_c))
+        assert m3.starts_with("module `lib/c`: TypeError: from c at line 2, column")
+    }
+}
+
+test "expressions_modules: modules outside cycle have own step budget" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let loop3 = "for (let i = 0; i < 3000; i++) {}"
+        let loop6 = "for (let i = 0; i < 6000; i++) {}"
+        let opts = emod_cycle(loop3, loop3)
+            .with_step_budget(1)
+            .with_module("lib/c", ExpressionModule.javascript("$loop6\nexport const c = 1;"))
+            .with_module("lib/b", ExpressionModule.javascript("import { a } from 'lib/a';\nimport { c } from 'lib/c';\n$loop3\nexport const b = 2;"))
+        assert bdtcg.json_eq(emod_num("{ \"imports\": { \"lib/a\": [\"a\"] }, \"js\": \"a\" }", opts)?, bdtcg.json_i64(1))
+    }
+}

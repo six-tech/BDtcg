@@ -1,0 +1,227 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_apis.rs` (6 tests).
+
+@derive(Copy, std.Eq)
+priv struct EapiSizes {
+    pub base: f64
+    pub large: f64
+    pub huge: f64
+    pub alias: f64
+}
+
+impl bdtcg.DtcgTokens for EapiSizes {
+    fn project_at(tokens: bdtcg.ResolvedTokens, _registry: bdtcg.TypeRegistry, root: str) -> EapiSizes fails { bdtcg.DtcgError } {
+        let base_root = bdtcg.join_token_path(root, "size")
+        EapiSizes {
+            base: tokens.get_as<f64>(bdtcg.join_token_path(base_root, "base"))?,
+            large: tokens.get_as<f64>(bdtcg.join_token_path(base_root, "large"))?,
+            huge: tokens.get_as<f64>(bdtcg.join_token_path(base_root, "huge"))?,
+            alias: tokens.get_as<f64>(bdtcg.join_token_path(base_root, "alias"))?,
+        }
+    }
+}
+
+priv fn eapi_scaled(input: str, factor: str) -> str {
+    """
+{
+  "$$type": "number",
+  "$$value": 0,
+  "$$extensions": {
+    "dxn.dtcg.expressions": {
+      "inputs": { "x": "{$input}" },
+      "js": "x * $factor"
+    }
+  }
+}
+"""
+}
+
+priv fn eapi_doc(base: u32, huge_factor: str, other_val: u32) -> str {
+    let large = eapi_scaled("size.base", "2")
+    let huge = eapi_scaled("size.large", huge_factor)
+    """
+{
+  "size": {
+    "base": { "$$type": "number", "$$value": $base },
+    "large": $large,
+    "huge": $huge,
+    "alias": { "$$type": "number", "$$value": "{size.huge}" }
+  },
+  "other": { "$$type": "number", "$$value": $other_val }
+}
+"""
+}
+
+priv fn eapi_resolver_rt() -> bdtcg.DtcgRuntime fails { bdtcg.DtcgError } {
+    let resolver = """
+{
+  "version": "2025.10",
+  "sets": { "base": { "sources": [{ "$$ref": "tokens.json" }] } },
+  "resolutionOrder": [{ "$$ref": "#/sets/base" }]
+}
+"""
+    let rt = bdtcg.DtcgRuntime.default()
+    rt.provide_json("root.resolver.json", resolver)?
+    rt.provide_json("tokens.json", eapi_doc(4, "2", 1))?
+    rt.set_root("root.resolver.json")?
+    rt
+}
+
+priv fn eapi_edit(doc_json: str, changed: [str]) -> Vec<str> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let rt = bdtcg.DtcgRuntime.from_json("tokens.json", eapi_doc(4, "2", 1))?
+    let tokens = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+        .Ready(t) => t,
+        .Missing(_) => {
+            assert false
+            return []
+        }
+    }
+    let affected = match replace_json_and_resolve_affected_with_expressions(
+        mut rt,
+        "tokens.json",
+        doc_json,
+        [],
+        changed,
+        ExpressionOptions.default(),
+    )? {
+        .Ready(a) => a,
+        .Missing(_) => {
+            assert false
+            return []
+        }
+    }
+    tokens.apply_affected(affected)
+    let full = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+        .Ready(t) => t,
+        .Missing(_) => {
+            assert false
+            return []
+        }
+    }
+    assert tokens.eq_semantic(full)
+    assert tokens.fingerprint() == full.fingerprint()
+    let out: Vec<str> = []
+    for tok in affected.items_view() {
+        out.push(tok.path.clone())
+    }
+    out
+}
+
+test "expressions_apis: resolve and project evaluate expressions" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", eapi_doc(4, "2", 1))?
+        let tokens = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(tokens, "size.large"), bdtcg.json_i64(8))
+        assert bdtcg.json_eq(ets_token_value(tokens, "size.huge"), bdtcg.json_i64(16))
+        assert bdtcg.json_eq(ets_token_value(tokens, "size.alias"), bdtcg.json_i64(16))
+        let projected = project_with_expressions<EapiSizes>(rt, [], ExpressionOptions.default())?.ready()
+        assert projected == .Some(EapiSizes { base: 4.0, large: 8.0, huge: 16.0, alias: 16.0 })
+    }
+}
+
+test "expressions_apis: previews evaluate expressions" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let rt = eapi_resolver_rt()?
+        let draft1 = ets_parse("{\"size\":{\"base\":{\"$$type\":\"number\",\"$$value\":10}}}")
+        let prev1 = match preview_source_with_expressions(rt, draft1, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(prev1, "size.large"), bdtcg.json_i64(20))
+        assert bdtcg.json_eq(ets_token_value(prev1, "size.alias"), bdtcg.json_i64(40))
+
+        let draft2 = ets_parse("{\"size\":{\"large\":${eapi_scaled("size.base", "3")}}}")
+        let occs = match rt.inspect_source(draft2, [])? {
+            .Ready(o) => o,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        let prev2 = match preview_occurrence_with_expressions(rt, occs[0], [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        assert bdtcg.json_eq(ets_token_value(prev2, "size.large"), bdtcg.json_i64(12))
+        assert bdtcg.json_eq(ets_token_value(prev2, "size.huge"), bdtcg.json_i64(24))
+        match prev2.get("size.large") {
+            .Some(tok) => assert tok.snapshot is .Some(snap) && bdtcg.json_eq(snap, bdtcg.json_i64(0)),
+            .None => assert false,
+        }
+    }
+}
+
+test "expressions_apis: editing an input target re evaluates dependents" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let a1 = eapi_edit(eapi_doc(5, "2", 1), [])?
+        assert a1.len() == 4 && a1[0] == "size.base" && a1[1] == "size.large" && a1[2] == "size.huge" && a1[3] == "size.alias"
+        let ch: [str; 1] = ["size.base"]
+        let a2 = eapi_edit(eapi_doc(5, "2", 1), ch)?
+        assert a2.len() == 4 && a2[0] == "size.base" && a2[1] == "size.large" && a2[2] == "size.huge" && a2[3] == "size.alias"
+    }
+}
+
+test "expressions_apis: editing an expression object re evaluates it and dependents" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let a = eapi_edit(eapi_doc(4, "3", 1), [])?
+        assert a.len() == 2 && a[0] == "size.huge" && a[1] == "size.alias"
+    }
+}
+
+test "expressions_apis: editing an unrelated token re evaluates nothing else" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let a = eapi_edit(eapi_doc(4, "2", 2), [])?
+        assert a.len() == 1 && a[0] == "other"
+    }
+}
+
+test "expressions_apis: exports round trip with expressions on and off" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, bdtcg.ExprHook.Disabled, NativeCallHook.None } {
+        let rt = bdtcg.DtcgRuntime.from_json("tokens.json", eapi_doc(4, "2", 1))?
+        let tokens = match resolve_with_expressions(rt, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        let exported = tokens.to_document()
+        let exported_json = bdtcg.json_encode_value(exported)
+        let large_val = exported.get_view("size").and_then { move s => s.get_view("large") }.and_then { move l => l.get_view(r"$value") }
+        assert large_val is .Some(lv) && bdtcg.json_eq(lv, bdtcg.json_i64(8))
+
+        let rt_on = bdtcg.DtcgRuntime.from_json("export.json", exported_json)?
+        let again_on = match resolve_with_expressions(rt_on, [], ExpressionOptions.default())? {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        let rt_off = bdtcg.DtcgRuntime.from_json("export.json", exported_json)?
+        let again_off = match provide { bdtcg.ExprHook.Disabled } { rt_off.resolve([])? } {
+            .Ready(t) => t,
+            .Missing(_) => {
+                assert false
+                return
+            }
+        }
+        for tok in tokens.items_view() {
+            assert bdtcg.json_eq(ets_token_value(again_on, tok.path), tok.value)
+            assert bdtcg.json_eq(ets_token_value(again_off, tok.path), tok.value)
+        }
+    }
+}

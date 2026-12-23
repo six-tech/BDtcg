@@ -1,0 +1,358 @@
+namespace bdtcg_expressions
+
+// Standalone expression evaluation in the hardened JS sandbox without any
+// synthetic token-document wrapping.
+
+priv const STANDALONE_RESOURCE_ID: str = "standalone.expr.json"
+priv const STANDALONE_PATH: str = "<expression>"
+
+/// A standalone expression with arbitrary JSON inputs and bare-specifier
+/// module imports.
+pub struct StandaloneExpression {
+    pub language: ExpressionLanguage
+    pub source: str
+    pub inputs: Vec<(str, std.json.Value)>
+    pub imports: Vec<(str, ExpressionImport)>
+}
+
+/// Creates a standalone JavaScript expression.
+pub fn StandaloneExpression.js(source: str) -> StandaloneExpression {
+    StandaloneExpression {
+        language: .JavaScript,
+        source: source.clone(),
+        inputs: [],
+        imports: [],
+    }
+}
+
+/// Creates a standalone TypeScript expression.
+pub fn StandaloneExpression.ts(source: str) -> StandaloneExpression {
+    StandaloneExpression {
+        language: .TypeScript,
+        source: source.clone(),
+        inputs: [],
+        imports: [],
+    }
+}
+
+/// Binds one input identifier to any JSON value.
+pub fn StandaloneExpression.with_input(
+    move me: StandaloneExpression,
+    name: str,
+    move value: std.json.Value,
+) -> StandaloneExpression {
+    me.inputs.push((name.clone(), move value))
+    me
+}
+
+/// Binds multiple input identifiers to JSON values in order.
+pub fn StandaloneExpression.with_inputs(
+    move me: StandaloneExpression,
+    inputs: [(str, std.json.Value)],
+) -> StandaloneExpression {
+    for pair in inputs {
+        me.inputs.push((pair.0.clone(), pair.1.clone()))
+    }
+    me
+}
+
+/// Adds named imports from a bare module specifier (such as `"dxn.dtcg"`).
+pub fn StandaloneExpression.with_import_names(
+    move me: StandaloneExpression,
+    specifier: str,
+    names: [str],
+) -> StandaloneExpression {
+    let list: Vec<str> = Vec.with_capacity(names.len())
+    for n in names {
+        list.push(n.clone())
+    }
+    me.imports.push((specifier.clone(), .Names { names: list }))
+    me
+}
+
+/// Adds a namespace import from a bare module specifier.
+pub fn StandaloneExpression.with_import_namespace(
+    move me: StandaloneExpression,
+    specifier: str,
+    namespace_name: str,
+) -> StandaloneExpression {
+    me.imports.push((specifier.clone(), .Namespace { name: namespace_name.clone() }))
+    me
+}
+
+priv fn standalone_resource() -> bdtcg.ResourceId fails { bdtcg.DtcgError } {
+    bdtcg.ResourceId.parse(STANDALONE_RESOURCE_ID)?
+}
+
+priv fn lookup_alias(aliases: Map<str, std.json.Value>, raw: str) -> Option<std.json.Value> {
+    match aliases.get_view(raw) {
+        .Some(v) => return .Some(v.to_owned()),
+        .None => {}
+    }
+    if raw.len() >= 2 && raw.starts_with("{") && raw.ends_with("}") {
+        let inner: view str = raw[1..raw.len() - 1]
+        match aliases.get_view(inner) {
+            .Some(v) => return .Some(v.to_owned()),
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// Parses a `dxn.dtcg.expressions`-shaped JSON object into a
+/// `StandaloneExpression`, substituting `{alias}` strings present in `aliases`.
+pub fn StandaloneExpression.from_extension_object(
+    object: std.json.Value,
+    aliases: Map<str, std.json.Value>,
+) -> StandaloneExpression fails { bdtcg.DtcgError } {
+    let resource = standalone_resource()?
+    let obj = match bdtcg.JsonObject.from_value(object) {
+        .Some(o) => o,
+        .None => fail .Expression {
+            resource,
+            path: STANDALONE_PATH,
+            message: "expression must be a JSON object",
+        },
+    }
+    for key in obj.keys {
+        if key != "js" && key != "ts" && key != "inputs" && key != "imports" {
+            fail .Expression {
+                resource,
+                path: STANDALONE_PATH,
+                message: "unknown expression member `$key`",
+            }
+        }
+    }
+    let js_opt = obj.get_cloned("js")
+    let ts_opt = obj.get_cloned("ts")
+    let (language, member, source_val) = match (js_opt, ts_opt) {
+        (.Some(_), .Some(_)) => fail .Expression {
+            resource,
+            path: STANDALONE_PATH,
+            message: "an expression has either `js` or `ts`, not both",
+        },
+        (.Some(src), .None) => (ExpressionLanguage.JavaScript, "js", src),
+        (.None, .Some(src)) => (ExpressionLanguage.TypeScript, "ts", src),
+        (.None, .None) => fail .Expression {
+            resource,
+            path: STANDALONE_PATH,
+            message: "an expression needs `js` or `ts`",
+        },
+    }
+    let source = match source_val.as_str() {
+        .Some(s) => s,
+        .None => fail .Expression {
+            resource,
+            path: STANDALONE_PATH,
+            message: "`$member` must be a string",
+        },
+    }
+    let inputs: Vec<(str, std.json.Value)> = []
+    match obj.get_cloned("inputs") {
+        .None => {}
+        .Some(raw_inputs) => match bdtcg.JsonObject.from_value(raw_inputs) {
+            .Some(inp_obj) => {
+                for i in 0u64..inp_obj.keys.len() {
+                    let name = inp_obj.keys[i]
+                    let val = inp_obj.values[i]
+                    let bound: std.json.Value = match val.as_str() {
+                        .Some(text) => lookup_alias(aliases, text) ?? val.clone(),
+                        .None => val.clone(),
+                    }
+                    inputs.push((name.clone(), move bound))
+                }
+            }
+            .None => fail .Expression {
+                resource,
+                path: STANDALONE_PATH,
+                message: "`inputs` must be an object",
+            },
+        },
+    }
+    let imports: Vec<(str, ExpressionImport)> = []
+    match obj.get_cloned("imports") {
+        .None => {}
+        .Some(raw_imports) => match bdtcg.JsonObject.from_value(raw_imports) {
+            .Some(imp_obj) => {
+                for i in 0u64..imp_obj.keys.len() {
+                    let spec = imp_obj.keys[i]
+                    let imported = imp_obj.values[i]
+                    let binding: ExpressionImport = match imported {
+                        .Str { value: ns } => .Namespace { name: ns.clone() },
+                        .List { items } => {
+                            let n = std.buf.len<std.json.Value>(items)
+                            let list: Vec<str> = Vec.with_capacity(n)
+                            for j in 0u64..n {
+                                let entry = std.buf.get<std.json.Value>(items, j)
+                                let s = match entry.as_str() {
+                                    .Some(text) => text,
+                                    .None => fail .Expression {
+                                        resource,
+                                        path: STANDALONE_PATH,
+                                        message: "`imports` `$spec`: imported names must be strings",
+                                    },
+                                }
+                                list.push(s)
+                            }
+                            .Names { names: list }
+                        }
+                        _ => fail .Expression {
+                            resource,
+                            path: STANDALONE_PATH,
+                            message: "`imports` `$spec` must be an array of export names or a namespace name",
+                        },
+                    }
+                    imports.push((spec.clone(), move binding))
+                }
+            }
+            .None => fail .Expression {
+                resource,
+                path: STANDALONE_PATH,
+                message: "`imports` must be an object",
+            },
+        },
+    }
+    StandaloneExpression {
+        language,
+        source,
+        inputs,
+        imports,
+    }
+}
+
+priv fn lower_standalone(
+    expr: StandaloneExpression,
+) -> (Expression, Vec<std.json.Value>) needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    let resource = standalone_resource()?
+    let names: Vec<str> = []
+    let lowered_inputs: Vec<(str, std.json.Value)> = Vec.with_capacity(expr.inputs.len())
+    let values: Vec<std.json.Value> = Vec.with_capacity(expr.inputs.len())
+    for pair in expr.inputs {
+        check_identifier(pair.0) catch {
+            problem => fail .Expression {
+                resource,
+                path: STANDALONE_PATH,
+                message: "`inputs`: `${pair.0}` ${problem.message()}",
+            }
+        }
+        for existing in names {
+            if existing == pair.0 {
+                fail .Expression {
+                    resource,
+                    path: STANDALONE_PATH,
+                    message: "`inputs`: duplicate local name `${pair.0}`",
+                }
+            }
+        }
+        names.push(pair.0.clone())
+        lowered_inputs.push((pair.0.clone(), .Null))
+        values.push(pair.1.clone())
+    }
+    let imp_obj = bdtcg.JsonObject.with_capacity(expr.imports.len())
+    for pair in expr.imports {
+        let imp_val: std.json.Value = match pair.1 {
+            .Namespace { name } => bdtcg.json_str(name.clone()),
+            .Names { names: list } => bdtcg.json_str_list(list),
+        }
+        imp_obj.insert(pair.0.clone(), move imp_val)
+    }
+    let lowered_imports = parse_imports(resource, STANDALONE_PATH, imp_obj, mut names, "standalone expressions")?
+    (
+        Expression {
+            language: expr.language,
+            source: expr.source.clone(),
+            inputs: lowered_inputs,
+            imports: lowered_imports,
+        },
+        values,
+    )
+}
+
+/// Reusable single-session evaluator for `StandaloneExpression`s.
+pub linear struct ExpressionEvaluator {
+    priv session: Session
+    priv options: ExpressionOptions
+    priv extensions: bdtcg.ValueExtensions
+    priv max_value_nodes: u64
+}
+
+/// Creates a new standalone evaluator with `options` and `extensions`.
+pub fn ExpressionEvaluator.new(
+    move options: ExpressionOptions,
+    extensions: bdtcg.ValueExtensions,
+) -> ExpressionEvaluator needs { bjs.JsEngine } fails { bdtcg.DtcgError } {
+    let max_nodes = bdtcg.RuntimeLimits.default().max_value_nodes
+    let res = standalone_resource()?
+    let session = Session.new(options, .None, extensions) catch {
+        f => fail failure_to_dtcg_error(f, res, STANDALONE_PATH, options, max_nodes)
+    }
+    ExpressionEvaluator {
+        session,
+        options,
+        extensions,
+        max_value_nodes: max_nodes,
+    }
+}
+
+/// Sets the maximum number of JSON nodes an evaluated result may contain.
+pub fn ExpressionEvaluator.with_max_value_nodes(
+    move me: ExpressionEvaluator,
+    max_value_nodes: u64,
+) -> ExpressionEvaluator {
+    let ExpressionEvaluator { session, options, extensions, .. } = move me
+    ExpressionEvaluator {
+        session,
+        options,
+        extensions,
+        max_value_nodes,
+    }
+}
+
+/// Evaluates `expr` directly and returns its raw JSON value.
+pub fn ExpressionEvaluator.evaluate(
+    mut me: ExpressionEvaluator,
+    expr: StandaloneExpression,
+) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let res = standalone_resource()?
+    let (lowered, values) = lower_standalone(expr)?
+    me.session.evaluate(lowered, values.view_of(), me.max_value_nodes) catch {
+        f => fail failure_to_dtcg_error(f, res, STANDALONE_PATH, me.options, me.max_value_nodes)
+    }
+}
+
+/// Evaluates `expr` and validates the returned JSON value against `token_type`
+/// using this evaluator's `ValueExtensions`.
+pub fn ExpressionEvaluator.evaluate_typed(
+    mut me: ExpressionEvaluator,
+    expr: StandaloneExpression,
+    token_type: str,
+) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let res = standalone_resource()?
+    let value = me.evaluate(expr)?
+    bdtcg.validate_value_with(token_type, value, me.extensions) catch {
+        err => fail .TokenType {
+            resource: res,
+            path: STANDALONE_PATH,
+            message: err.to_str(),
+        }
+    }
+    value
+}
+
+/// Closes this evaluator and releases its underlying JS engine session.
+pub fn ExpressionEvaluator.close(move me: ExpressionEvaluator) needs { bjs.JsEngine } {
+    let ExpressionEvaluator { session, .. } = move me
+    session.close()
+}
+
+/// One-shot convenience helper that evaluates `expr` in a fresh hardened JS
+/// sandbox and returns its raw JSON value.
+pub fn evaluate_expression(
+    expr: StandaloneExpression,
+    move options: ExpressionOptions,
+    extensions: bdtcg.ValueExtensions,
+) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let eval = ExpressionEvaluator.new(move options, extensions)?
+    defer eval.close()
+    eval.evaluate(expr)?
+}

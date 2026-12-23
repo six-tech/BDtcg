@@ -1,6 +1,7 @@
 namespace bdtcg_expressions
 
-/// Placeholder version marker until Wave 3 ports expression modules.
-pub fn stub_marker() -> u64 {
-    0
-}
+// Package root for pure JS/TS DTCG expression evaluation built exclusively
+// against `bjs.JsEngine` and `bjs.TsCompiler`.
+//
+// Consumer runtimes and tests wire concrete `bjs.JsEngine` and `bjs.TsCompiler`
+// layers at the call boundary via `provide { ... }`.

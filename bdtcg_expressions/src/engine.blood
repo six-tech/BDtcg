@@ -1,0 +1,2106 @@
+namespace bdtcg_expressions
+
+// One JS engine session per resolving call, built strictly against
+// `bjs.JsEngine` and `bjs.TsCompiler` (zero backend-specific imports).
+// Implements `ExpressionOptions`, iterative Tarjan SCC module loading,
+// `dxn.dtcg/expression/<hex16>` wrapper caching, precision rounding,
+// authored position remapping, `layer ExprHook.Live`, and `ExpressionRuntime`.
+
+/// Smallest stack limit given to the JS engine (16 KiB).
+priv const MIN_STACK_LIMIT: u64 = 16 * 1024
+
+/// Configuration for expression evaluation: sandbox limits, numeric rounding,
+/// host JS/TS modules, and native modules.
+pub struct ExpressionOptions {
+    pub step_budget: u64 = 1_000
+    pub memory_limit: u64 = 67_108_864
+    pub stack_limit: u64 = 262_144
+    pub precision: Option<u32> = .Some(6)
+    pub modules: Map<str, ExpressionModule>
+    pub native_modules: Vec<NativeModule>
+}
+
+/// Default `ExpressionOptions` (`step_budget=1_000`, `memory_limit=64 MiB`,
+/// `stack_limit=256 KiB`, `precision=Some(6)`).
+pub fn ExpressionOptions.default() -> ExpressionOptions {
+    ExpressionOptions {
+        step_budget: 1_000,
+        memory_limit: 67_108_864,
+        stack_limit: 262_144,
+        precision: .Some(6),
+        modules: Map.new(),
+        native_modules: [],
+    }
+}
+
+pub fn ExpressionOptions.with_step_budget(move me: ExpressionOptions, budget: u64) -> ExpressionOptions {
+    ExpressionOptions {
+        step_budget: budget,
+        memory_limit: me.memory_limit,
+        stack_limit: me.stack_limit,
+        precision: me.precision,
+        modules: move me.modules,
+        native_modules: move me.native_modules,
+    }
+}
+
+pub fn ExpressionOptions.with_memory_limit(move me: ExpressionOptions, limit: u64) -> ExpressionOptions {
+    ExpressionOptions {
+        step_budget: me.step_budget,
+        memory_limit: limit,
+        stack_limit: me.stack_limit,
+        precision: me.precision,
+        modules: move me.modules,
+        native_modules: move me.native_modules,
+    }
+}
+
+pub fn ExpressionOptions.with_stack_limit(move me: ExpressionOptions, limit: u64) -> ExpressionOptions {
+    ExpressionOptions {
+        step_budget: me.step_budget,
+        memory_limit: me.memory_limit,
+        stack_limit: limit,
+        precision: me.precision,
+        modules: move me.modules,
+        native_modules: move me.native_modules,
+    }
+}
+
+pub fn ExpressionOptions.with_precision(move me: ExpressionOptions, precision: Option<u32>) -> ExpressionOptions {
+    ExpressionOptions {
+        step_budget: me.step_budget,
+        memory_limit: me.memory_limit,
+        stack_limit: me.stack_limit,
+        precision,
+        modules: move me.modules,
+        native_modules: move me.native_modules,
+    }
+}
+
+pub fn ExpressionOptions.with_module(
+    move me: ExpressionOptions,
+    specifier: str,
+    move module: ExpressionModule,
+) -> ExpressionOptions {
+    me.modules.insert(specifier.clone(), move module)
+    me
+}
+
+pub fn ExpressionOptions.with_native_module(
+    move me: ExpressionOptions,
+    move module: NativeModule,
+) -> ExpressionOptions {
+    let spec = module.specifier()
+    let next: Vec<NativeModule> = []
+    for existing in move me.native_modules {
+        if existing.specifier() != spec {
+            next.push(move existing)
+        }
+    }
+    next.push(move module)
+    ExpressionOptions {
+        step_budget: me.step_budget,
+        memory_limit: me.memory_limit,
+        stack_limit: me.stack_limit,
+        precision: me.precision,
+        modules: move me.modules,
+        native_modules: move next,
+    }
+}
+
+/// Returns a cloned copy of all registered host ES modules.
+pub fn ExpressionOptions.modules(me: ExpressionOptions) -> Vec<(str, ExpressionModule)> {
+    let out: Vec<(str, ExpressionModule)> = []
+    me.modules.for_each { spec, m => out.push((spec.clone(), m.clone())) }
+    out
+}
+
+/// Returns a cloned copy of all registered native modules.
+pub fn ExpressionOptions.native_modules(me: ExpressionOptions) -> Vec<NativeModule> {
+    let out: Vec<NativeModule> = Vec.with_capacity(me.native_modules.len())
+    for i in 0u64..me.native_modules.len() {
+        out.push(me.native_modules[i].clone())
+    }
+    out
+}
+
+/// Structural/identity equality helper for `ExpressionOptions`.
+pub fn ExpressionOptions.equals(a: ExpressionOptions, b: ExpressionOptions) -> bool {
+    if a.step_budget != b.step_budget
+        || a.memory_limit != b.memory_limit
+        || a.stack_limit != b.stack_limit
+        || a.precision != b.precision
+    {
+        return false
+    }
+    if a.modules.len() != b.modules.len() || a.native_modules.len() != b.native_modules.len() {
+        return false
+    }
+    let mods_ok = true
+    a.modules.for_each { k, v =>
+        match b.modules.get_view(k) {
+            .Some(bv) => {
+                if v != bv {
+                    mods_ok = false
+                }
+            }
+            .None => {
+                mods_ok = false
+            }
+        }
+    }
+    if !mods_ok {
+        return false
+    }
+    for i in 0u64..a.native_modules.len() {
+        let av = a.native_modules[i]
+        let spec = av.specifier()
+        let found = for j in 0u64..b.native_modules.len() {
+            let bv = b.native_modules[j]
+            if bv.specifier() == spec {
+                break NativeModule.equals(av, bv)
+            }
+        } else {
+            false
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+/// Redacted summary listing limits, module specifiers, and native export names.
+pub fn ExpressionOptions.debug_summary(me: ExpressionOptions) -> str {
+    let mod_parts: Vec<str> = []
+    me.modules.for_each { spec, m =>
+        mod_parts.push("\"$spec\": ${m.debug_summary()}")
+    }
+    let nat_parts: Vec<str> = []
+    for m in me.native_modules {
+        nat_parts.push(m.debug_summary())
+    }
+    let ms = std.text.join(mod_parts, ", ")
+    let ns = std.text.join(nat_parts, ", ")
+    "ExpressionOptions { step_budget: ${me.step_budget}, memory_limit: ${me.memory_limit}, stack_limit: ${me.stack_limit}, modules: {$ms}, native_modules: [$ns] }"
+}
+
+/// Renders TypeScript `.d.ts` declarations for DTCG value types, built-in
+/// modules (`dxn.dtcg`, `dxn.dtcg/color`), and all registered native modules.
+pub fn ExpressionOptions.typescript_declarations(me: ExpressionOptions) -> str {
+    let all: Vec<NativeModule> = []
+    let builtins = builtin_modules(bdtcg.ValueExtensions.default())
+    all.push(builtins[0].clone())
+    all.push(builtins[1].clone())
+    let ordered = me.native_modules()
+    ordered.sort_by { a, b => std.text.cmp(a.specifier(), b.specifier()) }
+    for m in move ordered {
+        all.push(move m)
+    }
+    render_declarations(all.view_of())
+}
+
+/// The limit an evaluation exceeded.
+@derive(Copy, std.Eq, std.Show)
+pub enum Trip {
+    Memory
+    Stack
+    Steps
+}
+
+/// Why an expression evaluation failed before mapping to `bdtcg.DtcgError`.
+@derive(std.Eq, std.Show)
+pub enum Failure {
+    Message { message: str }
+    Module { resource: Option<bdtcg.ResourceId>, specifier: str, message: str }
+    Limit { trip: Trip }
+    ValueDepth
+    ValueNodes
+}
+
+/// Where a generated expression wrapper starts and ends relative to authored text.
+@derive(Copy, std.Eq)
+priv struct ExprSpan {
+    pub header_lines: u32
+    pub end: CompilePosition
+}
+
+priv fn ExprSpan.whole() -> ExprSpan {
+    ExprSpan {
+        header_lines: 0,
+        end: CompilePosition {
+            line: std.u32.MAX,
+            column: std.u32.MAX,
+        },
+    }
+}
+
+priv fn ExprSpan.authored(me: ExprSpan, position: CompilePosition) -> Option<CompilePosition> {
+    if position.line < me.header_lines {
+        return .None
+    }
+    let line = position.line - me.header_lines
+    if line == 0 {
+        return .None
+    }
+    if line > me.end.line {
+        return .Some(me.end)
+    }
+    .Some(CompilePosition { line, column: position.column })
+}
+
+priv fn uninstrumented_pos(insertions: [bjs.TextInsertion], generated: CompilePosition) -> CompilePosition {
+    let shift: u32 = 0
+    for ins in insertions {
+        let ins_line = ins.line + 1
+        let ins_col = ins.col + 1
+        if ins_line != generated.line || generated.column < ins_col {
+            continue
+        }
+        if generated.column < ins_col + ins.len {
+            return CompilePosition {
+                line: ins_line,
+                column: ins_col - shift,
+            }
+        }
+        shift += ins.len
+    }
+    let col = if generated.column >= shift { generated.column - shift } else { 1 }
+    CompilePosition { line: generated.line, column: col }
+}
+
+priv fn source_position(compiled: bjs.CompiledOutput, generated: CompilePosition) -> CompilePosition {
+    let u = uninstrumented_pos(compiled.insertions.view_of(), generated)
+    if compiled.mappings.is_empty() {
+        return u
+    }
+    let target_line: u32 = if u.line > 0 { u.line - 1 } else { 0 }
+    let target_col: u32 = if u.column > 0 { u.column - 1 } else { 0 }
+    let best: Option<bjs.SourceMapping> = .None
+    for m in compiled.mappings {
+        if m.gen_line < target_line || (m.gen_line == target_line && m.gen_col <= target_col) {
+            best = .Some(m)
+        } else {
+            break
+        }
+    }
+    match best {
+        .Some(m) if m.gen_line == target_line => CompilePosition {
+            line: m.src_line + 1,
+            column: m.src_col + 1 + (target_col - m.gen_col),
+        },
+        .Some(m) => CompilePosition {
+            line: m.src_line + 1,
+            column: m.src_col + 1,
+        },
+        .None => CompilePosition { line: 1, column: 1 },
+    }
+}
+
+priv fn format_at(pos: CompilePosition) -> str {
+    "at line ${pos.line}, column ${pos.column}"
+}
+
+priv fn parse_u32_decimal(text: str) -> Option<u32> {
+    if text.is_empty() {
+        return .None
+    }
+    let v: u64 = 0
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_digit(b) {
+            return .None
+        }
+        v = v * 10 + (b - 48).to_u64()
+        if v > std.u32.MAX.to_u64() {
+            return .None
+        }
+    }
+    .Some(v.to_u32())
+}
+
+priv fn frame_position_from_stack(
+    stack: str,
+    mod_name: str,
+    compiled: bjs.CompiledOutput,
+    span: ExprSpan,
+) -> Option<CompilePosition> {
+    let framed = "($mod_name:"
+    let bare = "at $mod_name:"
+    for line in stack.lines() {
+        let loc_opt: Option<str> = match try { Option.Some(line.find(framed)?) } catch { std.NotFound { .. } => .None } {
+            .Some(idx) => {
+                let start = idx + framed.len()
+                .Some(line[start..line.len()].clone())
+            }
+            .None => match try { Option.Some(line.find(bare)?) } catch { std.NotFound { .. } => .None } {
+                .Some(idx) => {
+                    let start = idx + bare.len()
+                    .Some(line[start..line.len()].clone())
+                }
+                .None => .None,
+            },
+        }
+        let loc = match loc_opt {
+            .Some(l) => l.trim(),
+            .None => continue,
+        }
+        let clean: str = if loc.ends_with(")") {
+            let trimmed: view str = loc[0..loc.len() - 1]
+            trimmed.to_owned()
+        } else {
+            loc.clone()
+        }
+        let pair = try {
+            Option.Some(std.text.split_once(clean, ":")?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        let .Some(parts) = pair else {
+            continue
+        }
+        let .Some(ln) = parse_u32_decimal(parts.before) else {
+            continue
+        }
+        let .Some(byte_col) = parse_u32_decimal(parts.after) else {
+            continue
+        }
+        let ch_col = char_column(compiled.code, ln, byte_col)
+        let mapped = source_position(compiled, CompilePosition { line: ln, column: ch_col })
+        match span.authored(mapped) {
+            .Some(pos) => return .Some(pos),
+            .None => {}
+        }
+    }
+    .None
+}
+
+priv fn format_js_diag_message(
+    diag: bjs.JsDiagnostic,
+    mod_name: str,
+    compiled: Option<bjs.CompiledOutput>,
+    span: ExprSpan,
+) -> str {
+    let base = diag.message.clone()
+    let pos_opt: Option<CompilePosition> = match compiled {
+        .Some(c) => match diag.stack {
+            .Some(st) => match frame_position_from_stack(st, mod_name, c, span) {
+                .Some(p) => .Some(p),
+                .None => match (diag.line, diag.column) {
+                    (.Some(ln), .Some(col)) => {
+                        let ch_col = char_column(c.code, ln, col)
+                        let mapped = source_position(c, CompilePosition { line: ln, column: ch_col })
+                        span.authored(mapped)
+                    }
+                    _ => .None,
+                },
+            },
+            .None => match (diag.line, diag.column) {
+                (.Some(ln), .Some(col)) => {
+                    let ch_col = char_column(c.code, ln, col)
+                    let mapped = source_position(c, CompilePosition { line: ln, column: ch_col })
+                    span.authored(mapped)
+                }
+                _ => .None,
+            },
+        },
+        .None => match (diag.line, diag.column) {
+            (.Some(ln), .Some(col)) => span.authored(CompilePosition { line: ln, column: col }),
+            _ => .None,
+        },
+    }
+    let msg_out = if diag.kind == .RuntimeThrow && !is_known_expr_message_shape(base) {
+        "uncaught exception: $base"
+    } else {
+        base
+    }
+    match pos_opt {
+        .Some(pos) => "$msg_out ${format_at(pos)}",
+        .None => msg_out,
+    }
+}
+
+priv fn is_known_expr_message_shape(message: str) -> bool {
+    if message.starts_with("uncaught exception")
+        || message.starts_with("stack overflow")
+        || message.contains("not a JSON value")
+        || message.starts_with("the source nests too deeply")
+        || message.starts_with("dynamic `import()`")
+        || message.starts_with("top-level `await`")
+        || message.starts_with("module `")
+        || message.starts_with("unknown module")
+        || message.starts_with("import `")
+    {
+        return true
+    }
+    let head = match try { Option.Some(std.text.split_once(message, ":")?.before) } catch { std.NotFound { .. } => .None } {
+        .Some(h) => h,
+        .None => message.clone(),
+    }
+    if !head.ends_with("Error") {
+        return false
+    }
+    for i in 0u64..head.len() {
+        if !std.text.is_ascii_alnum(head.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn local_fresh_name(taken: [str], base: str) -> str {
+    let name = base.clone()
+    let suffix: u64 = 0
+    loop {
+        let hit = for existing in taken {
+            if existing == name {
+                break true
+            }
+        } else {
+            false
+        }
+        if !hit {
+            return name
+        }
+        suffix += 1
+        name = "$base$suffix"
+    }
+}
+
+priv fn json_quote(text: str) -> str {
+    bdtcg.json_encode_value(bdtcg.json_str(text.clone()))
+}
+
+priv fn build_frozen_module_code(compiled: bjs.CompiledOutput, own_specifier: str) -> str {
+    let ns_name = local_fresh_name(compiled.root_names.view_of(), "__dxn_dtcg_self")
+    let freeze_name = local_fresh_name(compiled.root_names.view_of(), "__dxn_dtcg_freeze")
+    let out = std.bytes.Bytes.new()
+    out.push_str(compiled.code)
+    out.push_str("\n;import * as ")
+    out.push_str(ns_name)
+    out.push_str(" from ")
+    out.push_str(json_quote(own_specifier))
+    out.push_str(";\nimport { freezeAll as ")
+    out.push_str(freeze_name)
+    out.push_str(" } from ")
+    out.push_str(json_quote(FREEZE_MODULE))
+    out.push_str(";\n")
+    out.push_str(freeze_name)
+    out.push_byte('(')
+    out.push_str(ns_name)
+    for name in compiled.top_level {
+        out.push_str(", ")
+        out.push_str(name)
+    }
+    out.push_str(");\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn build_native_with_constants_code(module: NativeModule, fn_spec: str) -> str {
+    let prefix = "__bdtcg_native_fns/"
+    let out = std.bytes.Bytes.new()
+    out.push_str("const __bdtcg_deep_freeze = (v) => {\n")
+    out.push_str("  if (((typeof v === \"object\" && v !== null) || typeof v === \"function\") && !Object.isFrozen(v)) {\n")
+    out.push_str("    Object.freeze(v);\n")
+    out.push_str("    for (const item of Object.values(v)) __bdtcg_deep_freeze(item);\n")
+    out.push_str("  }\n")
+    out.push_str("  return v;\n")
+    out.push_str("};\n")
+    let fn_imports: Vec<str> = []
+    let fn_idx: u64 = 0
+    for exp in module.exports() {
+        match exp.kind {
+            .Constant { .. } => {}
+            _ => {
+                fn_imports.push("${exp.name} as __raw$fn_idx")
+                fn_idx += 1
+            }
+        }
+    }
+    if !fn_imports.is_empty() {
+        out.push_str("import { ")
+        out.push_str(std.text.join(fn_imports, ", "))
+        out.push_str(" } from ")
+        out.push_str(json_quote(fn_spec))
+        out.push_str(";\n")
+    }
+    let idx: u64 = 0
+    let raw_i: u64 = 0
+    for exp in module.exports() {
+        match exp.kind {
+            .Constant { value } => {
+                let encoded = bdtcg.json_encode_value(value)
+                out.push_str("const __export$idx = __bdtcg_deep_freeze(JSON.parse(")
+                out.push_str(json_quote(encoded))
+                out.push_str("));\n")
+            }
+            _ => {
+                out.push_str("const __export$idx = __bdtcg_deep_freeze((...args) => {\n")
+                out.push_str("  try { return __raw$raw_i(...args); } catch (e) {\n")
+                out.push_str("    if (e && typeof e.message === \"string\" && e.message.startsWith(")
+                out.push_str(json_quote(prefix))
+                out.push_str(")) { e.message = e.message.slice(")
+                out.push_str("${prefix.len()}")
+                out.push_str("); }\n")
+                out.push_str("    throw e;\n")
+                out.push_str("  }\n")
+                out.push_str("});\n")
+                raw_i += 1
+            }
+        }
+        out.push_str("export { __export$idx as ")
+        out.push_str(json_quote(exp.name))
+        out.push_str(" };\n")
+        idx += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv enum ModuleOrigin {
+    Host { specifier: str }
+    Document { resource: bdtcg.ResourceId }
+    Native { specifier: str }
+}
+
+priv struct ModuleEntry {
+    pub origin: ModuleOrigin
+    pub language: ExpressionLanguage
+    pub source: str
+    pub compiled: Option<bjs.CompiledOutput>
+    pub registered: bool
+    pub loaded: bool
+}
+
+priv struct ModuleTable {
+    pub specifiers: Map<str, str>
+    pub modules: Map<str, ModuleEntry>
+    pub natives: Set<str>
+}
+
+priv fn ModuleTable.new() -> ModuleTable {
+    ModuleTable {
+        specifiers: Map.new(),
+        modules: Map.new(),
+        natives: Set.new(),
+    }
+}
+
+priv fn ModuleTable.resolve_spec(me: ModuleTable, base: str, name: str) -> Result<str, str> {
+    if name == FREEZE_MODULE {
+        return .Ok(name.clone())
+    }
+    if name == NATIVE_BRIDGE {
+        if me.natives.contains(base) {
+            return .Ok(name.clone())
+        }
+        return .Err("unknown module `$name`")
+    }
+    if !is_relative(name) {
+        return match me.specifiers.get_view(name) {
+            .Some(target) => .Ok(target.to_owned()),
+            .None => .Err("unknown module `$name`"),
+        }
+    }
+    if !base.starts_with("./") {
+        return .Err("relative import `$name`: only modules a document declares import relatively")
+    }
+    let resource_s: str = base[2..base.len()].clone()
+    let resolved: Result<bdtcg.ResourceId, str> = try {
+        let base_id = bdtcg.ResourceId.parse(resource_s)?
+        let doc_ref = base_id.resolve(import_reference(name))?
+        .Ok(doc_ref.resource_id())
+    } catch {
+        err => .Err("import `$name`: ${err.to_str()}")
+    }
+    let target_id = match resolved {
+        .Ok(id) => id,
+        .Err(msg) => return .Err(msg),
+    }
+    let target = "./${target_id.as_str()}"
+    if me.modules.contains(target) {
+        .Ok(target)
+    } else {
+        .Err("unknown module `$name`")
+    }
+}
+
+priv const NATIVE_BRIDGE: str = "dxn.dtcg/native"
+priv const NATIVE_FN_PREFIX: str = "__bdtcg_native_fns/"
+
+priv fn module_failure(origin: ModuleOrigin, specifier: str, message: str) -> Failure {
+    match origin {
+        .Host { specifier: host } | .Native { specifier: host } => .Module {
+            resource: .None,
+            specifier: host.clone(),
+            message: message.clone(),
+        },
+        .Document { resource } => .Module {
+            resource: .Some(resource.clone()),
+            specifier: specifier.clone(),
+            message: message.clone(),
+        },
+    }
+}
+
+priv fn build_module_table(
+    options: ExpressionOptions,
+    documents: Option<DocumentModules>,
+    natives: [NativeModule],
+) -> ModuleTable fails { Failure } {
+    let table = ModuleTable.new()
+    for i in 0u64..natives.len() {
+        let m = natives[i]
+        let spec = m.specifier()
+        if i >= 2 {
+            if spec.is_empty() || is_relative(spec) {
+                fail .Message { message: "native module `$spec` needs a bare specifier" }
+            }
+            if is_reserved_specifier(spec) {
+                fail .Message {
+                    message: "native module `$spec` is in the `dxn.dtcg` namespace, which is reserved for built-in modules",
+                }
+            }
+            if options.modules.contains(spec) {
+                fail .Message {
+                    message: "`$spec` is registered both as a JavaScript module and as a native module",
+                }
+            }
+        }
+        table.specifiers.insert(spec.clone(), spec.clone())
+        let _ = table.natives.insert(spec.clone())
+        table.modules.insert(
+            spec.clone(),
+            ModuleEntry {
+                origin: .Native { specifier: spec.clone() },
+                language: .JavaScript,
+                source: "",
+                compiled: .None,
+                registered: false,
+                loaded: false,
+            },
+        )
+    }
+    let host_specs: Vec<str> = []
+    for k in options.modules.keys_view() {
+        host_specs.push(k.clone())
+    }
+    for spec in host_specs {
+        if spec.is_empty() || is_relative(spec) {
+            fail .Message { message: "host module `$spec` needs a bare specifier" }
+        }
+        if is_reserved_specifier(spec) {
+            fail .Message {
+                message: "host module `$spec` is in the `dxn.dtcg` namespace, which is reserved for built-in modules",
+            }
+        }
+        let hm = match options.modules.get_view(spec) {
+            .Some(v) => v.to_owned(),
+            .None => continue,
+        }
+        let precompiled: Option<bjs.CompiledOutput> = match documents {
+            .Some(docs) => match docs.compiled.get_view(spec) {
+                .Some(c) => .Some(c.to_owned()),
+                .None => .None,
+            },
+            .None => .None,
+        }
+        table.specifiers.insert(spec.clone(), spec.clone())
+        table.modules.insert(
+            spec.clone(),
+            ModuleEntry {
+                origin: .Host { specifier: spec.clone() },
+                language: hm.language,
+                source: hm.source,
+                compiled: precompiled,
+                registered: false,
+                loaded: false,
+            },
+        )
+    }
+    match documents {
+        .Some(docs) => {
+            docs.specifiers.for_each { spec, res =>
+                table.specifiers.insert(spec.clone(), "./${res.as_str()}")
+            }
+            docs.sources.for_each { res, pair =>
+                let key = "./${res.as_str()}"
+                let precompiled: Option<bjs.CompiledOutput> = match docs.compiled.get_view(key) {
+                    .Some(c) => .Some(c.to_owned()),
+                    .None => .None,
+                }
+                table.modules.insert(
+                    key,
+                    ModuleEntry {
+                        origin: .Document { resource: res.clone() },
+                        language: pair.0,
+                        source: pair.1.clone(),
+                        compiled: precompiled,
+                        registered: false,
+                        loaded: false,
+                    },
+                )
+            }
+        }
+        .None => {}
+    }
+    table
+}
+
+@derive(Copy)
+priv enum NativeDispatchTarget {
+    FnPtr { handler: fn([std.json.Value]) -> Result<std.json.Value, NativeError> }
+    Builtin { op: BuiltinOp }
+    Hook { hook_id: u64 }
+}
+
+priv struct CompiledExpr {
+    pub name: str
+    pub wrapper_src: str
+    pub compiled: bjs.CompiledOutput
+    pub span: ExprSpan
+}
+
+/// One live JS engine session belonging to a single resolution or evaluator.
+pub linear struct Session {
+    priv handle: Option<bjs.EngineHandle>
+    priv expressions: Map<str, CompiledExpr>
+    priv table: ModuleTable
+    priv natives: Map<str, NativeDispatchTarget>
+    priv precision: Option<u32>
+}
+
+priv fn short_hex16(source: str) -> str {
+    let bytes = std.bytes.of_str(source)
+    let digest = std.crypto.sha256(bytes.view_of())
+    let hex_chars = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0u64..8 {
+        let b = digest[i]
+        out.push_byte(hex_chars.byte((b >> 4).to_u64()))
+        out.push_byte(hex_chars.byte((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn expr_module_name(source: str) -> str {
+    "dxn.dtcg/expression/${short_hex16(source)}"
+}
+
+priv fn is_js_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+priv fn is_js_ident_part(b: u8) -> bool {
+    is_js_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn export_clause_has_default(clause: str) -> bool {
+    for raw in clause.split(",") {
+        let item = raw.trim()
+        if item.is_empty() {
+            continue
+        }
+        let exported = match try { Option.Some(std.text.rsplit_once(item, " as ")?.after) } catch { std.NotFound { .. } => .None } {
+            .Some(rhs) => rhs.trim(),
+            .None => item,
+        }
+        if exported == "default" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn module_has_default_export(code: str) -> bool {
+    let n = code.len()
+    let i: u64 = 0
+    let depth: u64 = 0
+    let prev_dot = false
+    while i < n {
+        let b = code.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            i += 1
+            continue
+        }
+        if b == '/' && i + 1 < n && code.byte(i + 1) == '/' {
+            i += 2
+            while i < n && code.byte(i) != '\n' {
+                i += 1
+            }
+            continue
+        }
+        if b == '/' && i + 1 < n && code.byte(i + 1) == '*' {
+            i += 2
+            while i + 1 < n && !(code.byte(i) == '*' && code.byte(i + 1) == '/') {
+                i += 1
+            }
+            i = if i + 2 <= n { i + 2 } else { n }
+            continue
+        }
+        if b == '\'' || b == '"' || b == '`' {
+            let quote = b
+            i += 1
+            while i < n {
+                let c = code.byte(i)
+                if c == '\\' {
+                    i = if i + 2 <= n { i + 2 } else { n }
+                    continue
+                }
+                i += 1
+                if c == quote {
+                    break
+                }
+            }
+            prev_dot = false
+            continue
+        }
+        if b == '{' {
+            depth += 1
+            i += 1
+            prev_dot = false
+            continue
+        }
+        if b == '}' {
+            if depth > 0 {
+                depth -= 1
+            }
+            i += 1
+            prev_dot = false
+            continue
+        }
+        if is_js_ident_start(b) {
+            let start = i
+            i += 1
+            while i < n && is_js_ident_part(code.byte(i)) {
+                i += 1
+            }
+            let word: view str = code[start..i]
+            if depth == 0 && !prev_dot && word == "export" {
+                let j = i
+                while j < n && (code.byte(j) == ' ' || code.byte(j) == '\t' || code.byte(j) == '\r' || code.byte(j) == '\n') {
+                    j += 1
+                }
+                if j < n && code.byte(j) == '{' {
+                    let cs = j + 1
+                    let ce = cs
+                    while ce < n && code.byte(ce) != '}' {
+                        ce += 1
+                    }
+                    let clause: view str = code[cs..ce]
+                    if export_clause_has_default(clause) {
+                        return true
+                    }
+                } else if j < n && is_js_ident_start(code.byte(j)) {
+                    let ks = j
+                    let ke = j + 1
+                    while ke < n && is_js_ident_part(code.byte(ke)) {
+                        ke += 1
+                    }
+                    let kw: view str = code[ks..ke]
+                    if kw == "default" {
+                        return true
+                    }
+                }
+            }
+            prev_dot = false
+            continue
+        }
+        prev_dot = b == '.'
+        i += 1
+    }
+    false
+}
+
+priv fn reexport_alias_code(target: str, has_default: bool) -> str {
+    let q = json_quote(target)
+    if has_default {
+        "export * from $q;\nexport { default } from $q;\n"
+    } else {
+        "export * from $q;\n"
+    }
+}
+
+priv fn expr_wrapper(expr: Expression) -> (str, ExprSpan) {
+    let out = std.bytes.Bytes.new()
+    for pair in expr.imports {
+        let spec_q = json_quote(pair.0)
+        match pair.1 {
+            .Names { names } => {
+                out.push_str("import { ")
+                out.push_str(std.text.join(names, ", "))
+                out.push_str(" } from ")
+                out.push_str(spec_q)
+                out.push_str(";\n")
+            }
+            .Namespace { name } => {
+                out.push_str("import * as ")
+                out.push_str(name)
+                out.push_str(" from ")
+                out.push_str(spec_q)
+                out.push_str(";\n")
+            }
+        }
+    }
+    let input_names: Vec<str> = []
+    for pair in expr.inputs {
+        input_names.push(pair.0.clone())
+    }
+    out.push_str("export default function (")
+    out.push_str(std.text.join(input_names, ", "))
+    out.push_str(") {\nreturn (\n")
+    let header_text = std.text.from_utf8_lossy(out.view_of())
+    let header_lines: u32 = 0
+    for i in 0u64..header_text.len() {
+        if header_text.byte(i) == '\n' {
+            header_lines += 1
+        }
+    }
+    let span = ExprSpan {
+        header_lines,
+        end: position_at(expr.source, expr.source.len()),
+    }
+    out.push_str(expr.source)
+    out.push_str("\n);\n}\n")
+    (std.text.from_utf8_lossy(out.view_of()), span)
+}
+
+priv fn map_engine_diag_limit(diag: bjs.JsDiagnostic) -> Option<Failure> {
+    match diag.kind {
+        .MemoryLimit => .Some(.Limit { trip: .Memory }),
+        .StackOverflow => .Some(.Limit { trip: .Stack }),
+        .FuelExhausted => .Some(.Limit { trip: .Steps }),
+        _ => .None,
+    }
+}
+
+priv fn register_all_native_modules(
+    h: bjs.EngineHandle,
+    natives: [NativeModule],
+) needs { bjs.JsEngine } fails { Failure } {
+    for m in natives {
+        let spec = m.specifier()
+        let fn_descs: Vec<bjs.NativeExportDesc> = []
+        let has_const = false
+        for exp in m.exports() {
+            match exp.kind {
+                .Constant { .. } => {
+                    has_const = true
+                }
+                _ => {
+                    fn_descs.push(bjs.NativeExportDesc.new(exp.name))
+                }
+            }
+        }
+        if has_const {
+            let fn_spec = "$NATIVE_FN_PREFIX$spec"
+            if !fn_descs.is_empty() {
+                bjs.JsEngine.register_native_module(h, fn_spec, fn_descs.view_of()) catch {
+                    diag => match map_engine_diag_limit(diag) {
+                        .Some(lim) => fail lim,
+                        .None => fail .Message { message: diag.message.clone() },
+                    }
+                }
+            }
+            let wrapper_code = build_native_with_constants_code(m, fn_spec)
+            bjs.JsEngine.register_module(h, spec, bjs.ModuleSource.javascript(wrapper_code)) catch {
+                diag => match map_engine_diag_limit(diag) {
+                    .Some(lim) => fail lim,
+                    .None => fail .Message { message: diag.message.clone() },
+                }
+            }
+        } else {
+            bjs.JsEngine.register_native_module(h, spec, fn_descs.view_of()) catch {
+                diag => match map_engine_diag_limit(diag) {
+                    .Some(lim) => fail lim,
+                    .None => fail .Message { message: diag.message.clone() },
+                }
+            }
+        }
+    }
+}
+
+/// Starts a new JS engine session configured by `options`, able to import its
+/// built-in modules, host modules, native modules, and optional document modules.
+pub fn Session.new(
+    options: ExpressionOptions,
+    documents: Option<DocumentModules>,
+    extensions: bdtcg.ValueExtensions,
+) -> Session needs { bjs.JsEngine } fails { Failure } {
+    let natives: Vec<NativeModule> = []
+    let builtins = builtin_modules(extensions)
+    natives.push(builtins[0].clone())
+    natives.push(builtins[1].clone())
+    for m in move options.native_modules() {
+        natives.push(move m)
+    }
+    let table = build_module_table(options, documents, natives.view_of())?
+    let dispatch_map: Map<str, NativeDispatchTarget> = build_dispatch_map(natives.view_of())
+    let stack_limit = std.num.max<u64>(options.stack_limit, MIN_STACK_LIMIT)
+    let step_budget = std.num.max<u64>(options.step_budget, 1)
+    let cfg = bjs.EngineConfig {
+        memory_limit: options.memory_limit,
+        stack_limit,
+        step_budget,
+        harden: true,
+    }
+    let handle = bjs.JsEngine.create(cfg) catch {
+        diag => match map_engine_diag_limit(diag) {
+            .Some(lim) => fail lim,
+            .None => fail .Message { message: diag.message.clone() },
+        }
+    }
+    errdefer bjs.JsEngine.destroy(move handle)
+    register_all_native_modules(handle, natives.view_of())?
+    Session {
+        handle: .Some(move handle),
+        expressions: Map.new(),
+        table,
+        natives: dispatch_map,
+        precision: options.precision,
+    }
+}
+
+/// Closes this session and destroys its underlying JS engine handle.
+pub fn Session.close(move me: Session) needs { bjs.JsEngine } {
+    let Session { handle, .. } = move me
+    match move handle {
+        .Some(h) => bjs.JsEngine.destroy(move h),
+        .None => {}
+    }
+}
+
+priv fn dispatch_native_call(
+    natives: Map<str, NativeDispatchTarget>,
+    raw_specifier: str,
+    name: str,
+    args_json: str,
+) -> Result<str, bjs.HostError> needs { NativeCallHook } {
+    let specifier: str = if raw_specifier.starts_with(NATIVE_FN_PREFIX) {
+        let tail: view str = raw_specifier[NATIVE_FN_PREFIX.len()..raw_specifier.len()]
+        tail.to_owned()
+    } else {
+        raw_specifier.clone()
+    }
+    let key = "$specifier\n$name"
+    let target = match natives.get_view(key) {
+        .Some(t) => t.to_owned(),
+        .None => return .Err(bjs.HostError { message: "TypeError: no such native function" }),
+    }
+    match target {
+        .Hook { hook_id } => match NativeCallHook.invoke(hook_id, specifier, name, args_json) {
+            .Ok(res_json) => .Ok(res_json),
+            .Err(.Type { message }) => .Err(bjs.HostError { message: "TypeError: $message" }),
+            .Err(.Error { message }) => .Err(bjs.HostError { message: message.clone() }),
+        },
+        .Builtin { op } => {
+            let args_vec = match parse_native_args_json(args_json) {
+                .Ok(v) => v,
+                .Err(msg) => return .Err(bjs.HostError { message: "TypeError: $msg" }),
+            }
+            match dispatch_builtin(op, args_vec.view_of()) {
+                .Ok(val) => .Ok(bdtcg.json_encode_value(val)),
+                .Err(.Type { message }) => .Err(bjs.HostError { message: "TypeError: $message" }),
+                .Err(.Error { message }) => .Err(bjs.HostError { message: message.clone() }),
+            }
+        }
+        .FnPtr { handler } => {
+            let args_vec = match parse_native_args_json(args_json) {
+                .Ok(v) => v,
+                .Err(msg) => return .Err(bjs.HostError { message: "TypeError: $msg" }),
+            }
+            match handler(args_vec.view_of()) {
+                .Ok(val) => .Ok(bdtcg.json_encode_value(val)),
+                .Err(.Type { message }) => .Err(bjs.HostError { message: "TypeError: $message" }),
+                .Err(.Error { message }) => .Err(bjs.HostError { message: message.clone() }),
+            }
+        }
+    }
+}
+
+priv fn parse_native_args_json(args_json: str) -> Result<Vec<std.json.Value>, str> {
+    let parsed: Result<std.json.Value, str> = try {
+        .Ok(bdtcg.parse_json_last_wins(args_json)?)
+    } catch {
+        err => .Err("${err.expected} at ${err.at}")
+    }
+    match move parsed {
+        .Ok(.List { items }) => {
+            let n = std.buf.len<std.json.Value>(items)
+            let out: Vec<std.json.Value> = Vec.with_capacity(n)
+            for i in 0u64..n {
+                out.push(std.buf.get<std.json.Value>(items, i).clone())
+            }
+            .Ok(out)
+        }
+        .Ok(_) => .Err("native arguments must be a JSON array"),
+        .Err(msg) => .Err(msg),
+    }
+}
+
+priv fn number_is_float_text(text: str) -> bool {
+    text.contains(".") || text.contains("e") || text.contains("E")
+}
+
+priv fn round_float_to_places(value: f64, places: u32) -> f64 {
+    if !std.f64.is_finite(value) || std.f64.fract(value) == 0.0 {
+        return value
+    }
+    if places == 0 {
+        return std.f64.round(value)
+    }
+    if places > 15 || std.f64.abs(value) > 1e15 {
+        return value
+    }
+    let scale = std.f64.pow(10.0, places.to_f64())
+    if !std.f64.is_finite(scale) || scale == 0.0 {
+        return value
+    }
+    let scaled = value * scale
+    if !std.f64.is_finite(scaled) {
+        return value
+    }
+    std.f64.round(scaled) / scale
+}
+
+priv fn convert_result_number(num: std.json.Number, precision: Option<u32>) -> std.json.Value {
+    if !number_is_float_text(num.text) {
+        return .Number { value: num.clone() }
+    }
+    let f = std.num.parse_f64(num.text) catch {
+        std.Malformed { .. } => return .Number { value: num.clone() },
+    }
+    let rounded = match precision {
+        .Some(places) => round_float_to_places(f, places),
+        .None => f,
+    }
+    bdtcg.json_number(rounded)
+}
+
+priv fn convert_result_json(
+    value: std.json.Value,
+    depth: u64,
+    max_nodes: u64,
+    mut nodes: u64,
+    precision: Option<u32>,
+) -> std.json.Value fails { Failure } {
+    if depth > bdtcg.MAX_VALUE_DEPTH {
+        fail .ValueDepth
+    }
+    nodes += 1
+    if nodes > max_nodes {
+        fail .ValueNodes
+    }
+    match value {
+        .Null => .Null,
+        .Bool { value: b } => .Bool { value: b },
+        .Str { value: s } => .Str { value: s.clone() },
+        .Number { value: num } => convert_result_number(num, precision),
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            let out: Vec<std.json.Value> = Vec.with_capacity(n)
+            for i in 0u64..n {
+                out.push(convert_result_json(
+                    std.buf.get<std.json.Value>(items, i),
+                    depth + 1,
+                    max_nodes,
+                    mut nodes,
+                    precision,
+                )?)
+            }
+            bdtcg.json_list_from_vec(move out)
+        }
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            let obj = bdtcg.JsonObject.with_capacity(n)
+            for i in 0u64..n {
+                let k = std.buf.get<str>(keys, i)
+                let v = convert_result_json(
+                    std.buf.get<std.json.Value>(values, i),
+                    depth + 1,
+                    max_nodes,
+                    mut nodes,
+                    precision,
+                )?
+                obj.insert(k.clone(), move v)
+            }
+            obj.into_value()
+        }
+    }
+}
+
+priv struct TarjanFrame {
+    pub name: str
+    pub children: Vec<(str, str)>
+    pub next: u64
+}
+
+priv struct TarjanState {
+    pub index: Map<str, u64>
+    pub low: Map<str, u64>
+    pub stack: Vec<str>
+    pub on_stack: Set<str>
+    pub specifiers: Map<str, str>
+    pub components: Vec<Vec<str>>
+}
+
+priv fn TarjanState.new() -> TarjanState {
+    TarjanState {
+        index: Map.new(),
+        low: Map.new(),
+        stack: [],
+        on_stack: Set.new(),
+        specifiers: Map.new(),
+        components: [],
+    }
+}
+
+priv fn ensure_module_compiled_in_table(
+    mut table: ModuleTable,
+    name: str,
+    specifier: str,
+) -> bjs.CompiledOutput needs { bjs.TsCompiler } fails { Failure } {
+    let entry = match table.modules.get_view(name) {
+        .Some(e) => e.to_owned(),
+        .None => fail .Message { message: "unknown module `$specifier`" },
+    }
+    match entry.compiled {
+        .Some(c) => return c,
+        .None => {}
+    }
+    let compiled = compile_js_or_ts_module(entry.source, entry.language) catch {
+        err => {
+            let msg = format_compile_error(err)
+            fail module_failure(entry.origin, specifier, msg)
+        }
+    }
+    let next_entry = ModuleEntry {
+        origin: entry.origin,
+        language: entry.language,
+        source: entry.source,
+        compiled: .Some(compiled.clone()),
+        registered: entry.registered,
+        loaded: entry.loaded,
+    }
+    table.modules.insert(name.clone(), move next_entry)
+    compiled
+}
+
+priv fn ensure_module_registered_in_table(
+    mut table: ModuleTable,
+    name: str,
+    h: bjs.EngineHandle,
+) needs { bjs.JsEngine, bjs.TsCompiler } fails { Failure } {
+    let entry = match table.modules.get_view(name) {
+        .Some(e) => e.to_owned(),
+        .None => return,
+    }
+    if entry.registered {
+        return
+    }
+    match entry.origin {
+        .Native { .. } => {
+            return
+        }
+        _ => {}
+    }
+    let compiled = match entry.compiled {
+        .Some(c) => c,
+        .None => ensure_module_compiled_in_table(mut table, name, name)?,
+    }
+    let own_spec: str = match entry.origin {
+        .Host { specifier } => specifier.clone(),
+        .Document { .. } => {
+            let parts = name.split("/")
+            let file = if parts.is_empty() { name.clone() } else { parts[parts.len() - 1].clone() }
+            "./$file"
+        }
+        .Native { specifier } => specifier.clone(),
+    }
+    let frozen_code = build_frozen_module_code(compiled, own_spec)
+    bjs.JsEngine.register_module(h, name, bjs.ModuleSource.javascript(frozen_code)) catch {
+        diag => match map_engine_diag_limit(diag) {
+            .Some(lim) => fail lim,
+            .None => fail .Message { message: diag.message.clone() },
+        }
+    }
+    match entry.origin {
+        .Document { .. } => {
+            let has_default = module_has_default_export(compiled.code)
+            let aliases: Vec<str> = []
+            table.specifiers.for_each { spec, target =>
+                if target == name && spec != name {
+                    aliases.push(spec.clone())
+                }
+            }
+            let direct_code = reexport_alias_code(name, has_default)
+            let bridge_code: Option<str> = .None
+            for alias in aliases {
+                if alias.contains("/") {
+                    if bridge_code.is_none() {
+                        let bname = "__bdtcg_doc_${short_hex16(name)}"
+                        bjs.JsEngine.register_module(h, bname, bjs.ModuleSource.javascript(direct_code)) catch {
+                            diag => match map_engine_diag_limit(diag) {
+                                .Some(lim) => fail lim,
+                                .None => fail .Message { message: diag.message.clone() },
+                            }
+                        }
+                        bridge_code = .Some(reexport_alias_code(bname, has_default))
+                    }
+                    match bridge_code {
+                        .Some(bc) => {
+                            bjs.JsEngine.register_module(h, alias, bjs.ModuleSource.javascript(bc)) catch {
+                                diag => match map_engine_diag_limit(diag) {
+                                    .Some(lim) => fail lim,
+                                    .None => fail .Message { message: diag.message.clone() },
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                } else {
+                    bjs.JsEngine.register_module(h, alias, bjs.ModuleSource.javascript(direct_code)) catch {
+                        diag => match map_engine_diag_limit(diag) {
+                            .Some(lim) => fail lim,
+                            .None => fail .Message { message: diag.message.clone() },
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let next_entry = ModuleEntry {
+        origin: entry.origin,
+        language: entry.language,
+        source: entry.source,
+        compiled: .Some(compiled),
+        registered: true,
+        loaded: entry.loaded,
+    }
+    table.modules.insert(name.clone(), move next_entry)
+}
+
+priv fn is_module_evaluated_in_table(table: ModuleTable, name: str) -> bool {
+    match table.modules.get_view(name) {
+        .Some(entry) => entry.loaded,
+        .None => true,
+    }
+}
+
+priv fn mark_module_loaded_in_table(mut table: ModuleTable, name: str) {
+    match table.modules.get_view(name) {
+        .Some(entry) => {
+            let e = entry.to_owned()
+            table.modules.insert(name.clone(), ModuleEntry {
+                origin: e.origin,
+                language: e.language,
+                source: e.source,
+                compiled: e.compiled,
+                registered: e.registered,
+                loaded: true,
+            })
+        }
+        .None => {}
+    }
+}
+
+priv fn tarjan_visit_in_table(
+    mut table: ModuleTable,
+    name: str,
+    specifier: str,
+    mut walk: TarjanState,
+    mut frames: Vec<TarjanFrame>,
+) needs { bjs.TsCompiler } fails { Failure } {
+    let entry = match table.modules.get_view(name) {
+        .Some(e) => e.to_owned(),
+        .None => fail .Message { message: "unknown module `$specifier`" },
+    }
+    let children: Vec<(str, str)> = []
+    match entry.origin {
+        .Native { .. } => {}
+        _ => {
+            let compiled = ensure_module_compiled_in_table(mut table, name, specifier)?
+            for imp in compiled.imports {
+                let child = match table.resolve_spec(name, imp) {
+                    .Ok(c) => c,
+                    .Err(msg) => fail module_failure(entry.origin, specifier, msg),
+                }
+                children.push((child, imp.clone()))
+            }
+        }
+    }
+    let idx = walk.index.len()
+    walk.index.insert(name.clone(), idx)
+    walk.low.insert(name.clone(), idx)
+    walk.stack.push(name.clone())
+    let _ = walk.on_stack.insert(name.clone())
+    if !walk.specifiers.contains(name) {
+        walk.specifiers.insert(name.clone(), specifier.clone())
+    }
+    frames.push(TarjanFrame {
+        name: name.clone(),
+        children,
+        next: 0,
+    })
+}
+
+priv fn tarjan_connect_in_table(
+    mut table: ModuleTable,
+    root: str,
+    specifier: str,
+    mut walk: TarjanState,
+) needs { bjs.TsCompiler } fails { Failure } {
+    if is_module_evaluated_in_table(table, root) || walk.index.contains(root) {
+        return
+    }
+    let frames: Vec<TarjanFrame> = []
+    tarjan_visit_in_table(mut table, root, specifier, mut walk, mut frames)?
+    while !frames.is_empty() {
+        let fi = frames.len() - 1
+        let has_next = frames[fi].next < frames[fi].children.len()
+        if has_next {
+            let next_i = frames[fi].next
+            let child_pair = frames[fi].children[next_i].clone()
+            let parent_name = frames[fi].name.clone()
+            let cur = frames[fi].clone()
+            frames.set(fi, TarjanFrame {
+                name: cur.name,
+                children: cur.children,
+                next: next_i + 1,
+            }) catch { std.NotFound { .. } => assert false }
+            if is_module_evaluated_in_table(table, child_pair.0) {
+                continue
+            }
+            if !walk.index.contains(child_pair.0) {
+                tarjan_visit_in_table(mut table, child_pair.0, child_pair.1, mut walk, mut frames)?
+            } else if walk.on_stack.contains(child_pair.0) {
+                let p_low = walk.low.get_view(parent_name).map { move v => v.to_owned() } ?? 0
+                let c_idx = walk.index.get_view(child_pair.0).map { move v => v.to_owned() } ?? 0
+                walk.low.insert(parent_name, std.num.min<u64>(p_low, c_idx))
+            }
+            continue
+        }
+        let frame = frames.pop() catch { std.NotFound { .. } => break }
+        if !frames.is_empty() {
+            let pi = frames.len() - 1
+            let pname = frames[pi].name.clone()
+            let p_low = walk.low.get_view(pname).map { move v => v.to_owned() } ?? 0
+            let f_low = walk.low.get_view(frame.name).map { move v => v.to_owned() } ?? 0
+            walk.low.insert(pname, std.num.min<u64>(p_low, f_low))
+        }
+        let f_low = walk.low.get_view(frame.name).map { move v => v.to_owned() } ?? 0
+        let f_idx = walk.index.get_view(frame.name).map { move v => v.to_owned() } ?? 0
+        if f_low == f_idx {
+            let component: Vec<str> = []
+            loop {
+                let member = walk.stack.pop() catch { std.NotFound { .. } => break }
+                let _ = walk.on_stack.remove(member)
+                let done = member == frame.name
+                component.push(member)
+                if done {
+                    break
+                }
+            }
+            component.reverse()
+            walk.components.push(move component)
+        }
+    }
+}
+
+priv fn find_thrower_in_stack(table: ModuleTable, stack: str) -> Option<str> {
+    for line in stack.lines() {
+        let trimmed = line.trim()
+        let after_at = std.text.strip_prefix(trimmed, "at ") catch {
+            std.NotFound { .. } => continue,
+        }
+        let loc: str = match try { Option.Some(std.text.rsplit_once(after_at, " (")?) } catch { std.NotFound { .. } => .None } {
+            .Some(pair) => pair.after,
+            .None => after_at,
+        }
+        let clean: str = if loc.ends_with(")") {
+            let trimmed: view str = loc[0..loc.len() - 1]
+            trimmed.to_owned()
+        } else {
+            loc.clone()
+        }
+        let last_c = std.text.rfind(clean, ":") catch { std.NotFound { .. } => continue }
+        let head1: view str = clean[0..last_c]
+        let prev_c = std.text.rfind(head1, ":") catch { std.NotFound { .. } => continue }
+        let mod_name: view str = head1[0..prev_c]
+        if table.modules.contains(mod_name) {
+            return .Some(mod_name.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn load_modules_in_table(
+    mut table: ModuleTable,
+    natives: Map<str, NativeDispatchTarget>,
+    h: bjs.EngineHandle,
+    base: str,
+    imports: [str],
+) needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { Failure } {
+    let roots: Vec<(str, str)> = []
+    for specifier in imports {
+        let resolved = match table.resolve_spec(base, specifier) {
+            .Ok(r) => r,
+            .Err(msg) => fail .Message { message: msg },
+        }
+        roots.push((resolved, specifier.clone()))
+    }
+    let walk = TarjanState.new()
+    for pair in roots {
+        tarjan_connect_in_table(mut table, pair.0, pair.1, mut walk)?
+    }
+    for component in walk.components {
+        for member in component {
+            ensure_module_registered_in_table(mut table, member, h)?
+        }
+    }
+    for component in walk.components {
+        if component.is_empty() {
+            continue
+        }
+        let root = component[0]
+        if is_module_evaluated_in_table(table, root) {
+            continue
+        }
+        mark_module_loaded_in_table(mut table, root)
+        let loader_name = "__bdtcg_load_${short_hex16(root)}"
+        let loader_src = "import ${json_quote(root)};\n"
+        bjs.JsEngine.register_module(h, loader_name, bjs.ModuleSource.javascript(loader_src)) catch {
+            diag => match map_engine_diag_limit(diag) {
+                .Some(lim) => fail lim,
+                .None => fail .Message { message: diag.message.clone() },
+            }
+        }
+        let eval_res: Result<(), bjs.JsDiagnostic> = try {
+            let _ = bjs.JsEngine.eval_module(h, loader_name) { mod_name, exp_name, args_json =>
+                dispatch_native_call(natives, mod_name, exp_name, args_json)
+            }?
+            .Ok(())
+        } catch {
+            diag => .Err(diag)
+        }
+        match move eval_res {
+            .Ok(()) => {
+                for member in component {
+                    mark_module_loaded_in_table(mut table, member)
+                }
+            }
+            .Err(diag) => {
+                for member in component {
+                    mark_module_loaded_in_table(mut table, member)
+                }
+                match map_engine_diag_limit(diag) {
+                    .Some(lim) => fail lim,
+                    .None => {}
+                }
+                let stack_s = diag.stack ?? ""
+                let thrower = find_thrower_in_stack(table, stack_s) ?? match diag.specifier {
+                    .Some(sp) if table.modules.contains(sp) => sp.clone(),
+                    _ => root.clone(),
+                }
+                let t_entry = table.modules.get_view(thrower).map { move e => e.to_owned() }
+                let compiled_opt: Option<bjs.CompiledOutput> = match t_entry {
+                    .Some(te) => te.compiled,
+                    .None => .None,
+                }
+                let formatted = format_js_diag_message(diag, thrower, compiled_opt, ExprSpan.whole())
+                let spec_label = walk.specifiers.get_view(thrower).map { move s => s.to_owned() } ?? thrower.clone()
+                match t_entry {
+                    .Some(te) => fail module_failure(te.origin, spec_label, formatted),
+                    .None => fail .Message { message: formatted },
+                }
+            }
+        }
+    }
+}
+
+priv fn compile_expression_with_handle(
+    mut table: ModuleTable,
+    natives: Map<str, NativeDispatchTarget>,
+    h: bjs.EngineHandle,
+    wrapper_src: str,
+    expr: Expression,
+    span: ExprSpan,
+) -> CompiledExpr needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { Failure } {
+    check_nesting(expr.source) catch {
+        err => fail .Message { message: format_compile_error(err) }
+    }
+    bjs.TsCompiler.check_expression(expr.source, expr.language.to_bjs()) catch {
+        diag => {
+            let msg = match (diag.line, diag.column) {
+                (.Some(ln), .Some(col)) => "${diag.message} ${format_at(CompilePosition { line: ln, column: col })}",
+                _ => diag.message.clone(),
+            }
+            fail .Message { message: msg }
+        }
+    }
+    let compiled = compile_js_or_ts_module(wrapper_src, expr.language) catch {
+        err => {
+            let msg = match err.position {
+                .Some(pos) => match span.authored(pos) {
+                    .Some(apos) => "${err.message} ${format_at(apos)}",
+                    .None => err.message.clone(),
+                },
+                .None => err.message.clone(),
+            }
+            fail .Message { message: msg }
+        }
+    }
+    let name = expr_module_name(wrapper_src)
+    load_modules_in_table(mut table, natives, h, name, compiled.imports.view_of())?
+    CompiledExpr {
+        name,
+        wrapper_src: wrapper_src.clone(),
+        compiled,
+        span,
+    }
+}
+
+/// Evaluates `expr` with already-resolved `input_values` (matching `expr.inputs`
+/// order), enforcing `max_nodes`, `MAX_VALUE_DEPTH`, and configured precision.
+pub fn Session.evaluate(
+    mut me: Session,
+    expr: Expression,
+    input_values: [std.json.Value],
+    max_nodes: u64,
+) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { Failure } {
+    let (wrapper_src, span) = expr_wrapper(expr)
+    let .Some(h) = me.handle else {
+        fail .Message { message: "JS session is closed" }
+    }
+    let compiled_expr: CompiledExpr = match me.expressions.get_view(wrapper_src) {
+        .Some(cached) => cached.to_owned(),
+        .None => {
+            let ce = compile_expression_with_handle(
+                mut me.table,
+                me.natives,
+                h,
+                wrapper_src,
+                expr,
+                span,
+            )?
+            me.expressions.insert(wrapper_src.clone(), ce.clone())
+            ce
+        }
+    }
+    let args_vec: Vec<std.json.Value> = Vec.with_capacity(input_values.len())
+    for v in input_values {
+        args_vec.push(v.clone())
+    }
+    let args_json = bdtcg.json_encode_value(bdtcg.json_list_from_vec(move args_vec))
+    let raw_json_res: Result<str, bjs.JsDiagnostic> = try {
+        .Ok(bjs.JsEngine.eval_expr(
+            h,
+            compiled_expr.name,
+            compiled_expr.compiled.code,
+            args_json,
+        ) { mod_name, exp_name, a_json =>
+            dispatch_native_call(me.natives, mod_name, exp_name, a_json)
+        }?)
+    } catch {
+        diag => .Err(diag)
+    }
+    let raw_json = match move raw_json_res {
+        .Ok(s) => s,
+        .Err(diag) => {
+            match map_engine_diag_limit(diag) {
+                .Some(lim) => fail lim,
+                .None => {}
+            }
+            if diag.message.contains("maximum value depth") {
+                fail .ValueDepth
+            }
+            let msg = format_js_diag_message(
+                diag,
+                compiled_expr.name,
+                .Some(compiled_expr.compiled),
+                compiled_expr.span,
+            )
+            fail .Message { message: msg }
+        }
+    }
+    let parsed = bdtcg.parse_json_last_wins(raw_json) catch {
+        err => fail .Message { message: "invalid expression result JSON: ${err.expected} at ${err.at}" }
+    }
+    let nodes: u64 = 0
+    convert_result_json(parsed, 1, max_nodes, mut nodes, me.precision)?
+}
+
+/// Maps a low-level `Failure` into `bdtcg.DtcgError` using `options` limits.
+pub fn failure_to_dtcg_error(
+    failure: Failure,
+    resource: bdtcg.ResourceId,
+    path: str,
+    options: ExpressionOptions,
+    max_nodes: u64,
+) -> bdtcg.DtcgError {
+    match failure {
+        .Message { message } => .Expression {
+            resource: resource.clone(),
+            path: path.clone(),
+            message: message.clone(),
+        },
+        .Module { resource: .Some(mod_res), specifier, message } => .Expression {
+            resource: mod_res.clone(),
+            path: specifier.clone(),
+            message: message.clone(),
+        },
+        .Module { resource: .None, specifier, message } => .Expression {
+            resource: resource.clone(),
+            path: path.clone(),
+            message: "module `$specifier`: $message",
+        },
+        .Limit { trip: .Steps } => .LimitExceeded {
+            kind: "expression steps",
+            limit: std.num.max<u64>(options.step_budget, 1),
+        },
+        .Limit { trip: .Memory } => .LimitExceeded {
+            kind: "expression memory",
+            limit: options.memory_limit,
+        },
+        .Limit { trip: .Stack } => .Expression {
+            resource: resource.clone(),
+            path: path.clone(),
+            message: "stack overflow: the evaluation exceeded the stack limit of ${options.stack_limit} bytes",
+        },
+        .ValueDepth => .LimitExceeded {
+            kind: "value depth",
+            limit: bdtcg.MAX_VALUE_DEPTH,
+        },
+        .ValueNodes => .LimitExceeded {
+            kind: "value nodes",
+            limit: max_nodes,
+        },
+    }
+}
+
+priv fn build_dispatch_map(natives: [NativeModule]) -> Map<str, NativeDispatchTarget> {
+    let dispatch_map: Map<str, NativeDispatchTarget> = Map.new()
+    for i in 0u64..natives.len() {
+        let m = natives[i].clone()
+        let spec = m.specifier()
+        let exps = m.into_exports()
+        for exp in move exps {
+            let key = "$spec\n${exp.name}"
+            match move exp.kind {
+                .Function { handler } => dispatch_map.insert(key, .FnPtr { handler }),
+                .Builtin { op } => dispatch_map.insert(key, .Builtin { op }),
+                .Hook { hook_id } => dispatch_map.insert(key, .Hook { hook_id }),
+                .Constant { .. } => {}
+            }
+        }
+    }
+    dispatch_map
+}
+
+/// Pure, `Portable` mutable state backing `layer ExprHook.Live`. Keeps
+/// `fn(...)` native handlers out of `Shared<Mutex<_>>` so `Shared` satisfies
+/// Blood's `Portable` bound.
+pub linear struct ExprHookState {
+    pub handle: Option<bjs.EngineHandle>
+    pub initialized: bool
+    pub expressions: Map<str, CompiledExpr>
+    pub table: ModuleTable
+}
+
+priv fn close_expr_hook_state_inner(move st: ExprHookState) needs { bjs.JsEngine } {
+    let ExprHookState { handle, .. } = move st
+    match move handle {
+        .Some(h) => bjs.JsEngine.destroy(move h),
+        .None => {}
+    }
+}
+
+priv fn close_expr_hook_shared(move shared: std.sync.Shared<std.sync.Mutex<ExprHookState>>) needs { bjs.JsEngine } {
+    std.sync.Shared.release_mutex_with(move shared) { move st =>
+        close_expr_hook_state_inner(move st)
+    }
+}
+
+/// Live `bdtcg.ExprHook` layer backed solely by `bjs.JsEngine`, `bjs.TsCompiler`,
+/// and `NativeCallHook`. Creates the JS engine lazily on the first expression
+/// token so resolutions with no expression tokens never start an engine.
+pub layer ExprHook.Live(
+    options: ExpressionOptions,
+    extensions: bdtcg.ValueExtensions,
+    documents: Option<DocumentModules>,
+    move state: std.sync.Shared<std.sync.Mutex<ExprHookState>>,
+): bdtcg.ExprHook needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    defer close_expr_hook_shared(move state)
+
+    fn is_enabled() -> bool {
+        true
+    }
+
+    fn evaluate_token(
+        path: str,
+        resource: bdtcg.ResourceId,
+        ext_json: str,
+        inputs_json: str,
+        max_nodes: u64,
+    ) -> std.json.Value fails { bdtcg.DtcgError } {
+        let expr = parse_token_expression_json(resource, path, ext_json)?
+        let input_obj_val = bdtcg.parse_json_last_wins(inputs_json) catch {
+            err => fail .Expression {
+                resource: resource.clone(),
+                path: path.clone(),
+                message: "invalid inputs JSON: ${err.expected} at ${err.at}",
+            }
+        }
+        let input_values: Vec<std.json.Value> = Vec.with_capacity(expr.inputs.len())
+        match bdtcg.JsonObject.from_value(input_obj_val) {
+            .Some(inp_map) => {
+                for pair in expr.inputs {
+                    input_values.push(inp_map.get_cloned(pair.0) ?? .Null)
+                }
+            }
+            .None => {}
+        }
+        let natives: Vec<NativeModule> = []
+        let builtins = builtin_modules(extensions)
+        natives.push(builtins[0].clone())
+        natives.push(builtins[1].clone())
+        for m in move options.native_modules() {
+            natives.push(move m)
+        }
+        let dispatch_map = build_dispatch_map(natives.view_of())
+
+        let taken = std.sync.Shared.with_mutex(state) { mut st =>
+            let h = std.mem.replace(mut st.handle, .None)
+            let exprs = std.mem.replace(mut st.expressions, Map.new())
+            let tbl = std.mem.replace(mut st.table, ModuleTable.new())
+            let init = st.initialized
+            st.initialized = true
+            (init, move h, move exprs, move tbl)
+        }
+        let (was_init, opt_h, exprs, tbl) = move taken
+        let handle = match move opt_h {
+            .Some(existing) => existing,
+            .None => {
+                let next_tbl = if was_init {
+                    tbl
+                } else {
+                    build_module_table(options, documents, natives.view_of()) catch {
+                        f => fail failure_to_dtcg_error(f, resource, path, options, max_nodes)
+                    }
+                }
+                tbl = next_tbl
+                let stack_limit = std.num.max<u64>(options.stack_limit, MIN_STACK_LIMIT)
+                let step_budget = std.num.max<u64>(options.step_budget, 1)
+                let cfg = bjs.EngineConfig {
+                    memory_limit: options.memory_limit,
+                    stack_limit,
+                    step_budget,
+                    harden: true,
+                }
+                let created = bjs.JsEngine.create(cfg) catch {
+                    diag => {
+                        let f: Failure = match map_engine_diag_limit(diag) {
+                            .Some(lim) => lim,
+                            .None => .Message { message: diag.message.clone() },
+                        }
+                        fail failure_to_dtcg_error(f, resource, path, options, max_nodes)
+                    }
+                }
+                register_all_native_modules(created, natives.view_of()) catch {
+                    f => {
+                        bjs.JsEngine.destroy(move created)
+                        fail failure_to_dtcg_error(f, resource, path, options, max_nodes)
+                    }
+                }
+                move created
+            }
+        }
+        let sess = Session {
+            handle: .Some(move handle),
+            expressions: move exprs,
+            table: move tbl,
+            natives: move dispatch_map,
+            precision: options.precision,
+        }
+        let out: Result<std.json.Value, Failure> = try {
+            .Ok(sess.evaluate(expr, input_values.view_of(), max_nodes)?)
+        } catch {
+            f => .Err(f)
+        }
+        let Session { handle: back_h, expressions: back_exprs, table: back_tbl, .. } = move sess
+        std.sync.Shared.with_mutex(state) { mut st =>
+            let prev_h = std.mem.replace(mut st.handle, move back_h)
+            match move prev_h {
+                .Some(old) => bjs.JsEngine.destroy(move old),
+                .None => {}
+            }
+            st.expressions = move back_exprs
+            st.table = move back_tbl
+        }
+        match move out {
+            .Ok(val) => val,
+            .Err(f) => fail failure_to_dtcg_error(f, resource, path, options, max_nodes),
+        }
+    }
+}
+
+/// Convenience helper returning a fresh `ExprHookState` wrapped in `Shared<Mutex<_>>`.
+pub fn make_expr_hook_state() -> std.sync.Shared<std.sync.Mutex<ExprHookState>> {
+    std.sync.Shared.new_mutex(ExprHookState {
+        handle: .None,
+        initialized: false,
+        expressions: Map.new(),
+        table: ModuleTable.new(),
+    })
+}
+
+/// Resolves `runtime` with `expr_options` enabled: discovers active sources,
+/// runs `document_modules` (returning `Missing` module requests as needed),
+/// then runs `DtcgRuntime.resolve` inside one fresh `ExprHook.Live` session.
+pub fn resolve_with_expressions(
+    runtime: bdtcg.DtcgRuntime,
+    selection: [(str, str)],
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<bdtcg.ResolvedTokens> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let sources = match runtime.discover_active(selection)? {
+        .Ready(s) => s,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let flat = bdtcg.flatten_sources(sources, runtime.limits())?
+    let docs = match document_modules(runtime.catalog_view(), sources, flat.raw, expr_options, runtime.limits())? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let state = make_expr_hook_state()
+    provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
+        runtime.resolve(selection)?
+    }
+}
+
+/// Validates completeness of every context and every declared module in `runtime`.
+pub fn validate_complete_with_expressions(
+    runtime: bdtcg.DtcgRuntime,
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<()> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    match runtime.validate_complete()? {
+        .Ready(()) => {}
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let sources = match runtime.discover_all()? {
+        .Ready(s) => s,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    validate_modules(runtime.catalog_view(), sources, expr_options, runtime.limits())?
+}
+
+/// Replaces one JSON document in `runtime` and runs affected resolution with
+/// expressions enabled and document modules checked.
+pub fn replace_json_and_resolve_affected_with_expressions(
+    mut runtime: bdtcg.DtcgRuntime,
+    resource_id: str,
+    json: str,
+    selection: [(str, str)],
+    changed_paths: [str],
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<bdtcg.AffectedResolution> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let id = bdtcg.ResourceId.parse(resource_id)?
+    let prev = match runtime.catalog_json(id)? {
+        .Some(p) => p,
+        .None => fail .UnknownDocument { resource: id },
+    }
+    let flat_res = try {
+        runtime.replace_json(resource_id, json)?
+        let sources = match runtime.discover_active(selection)? {
+            .Ready(s) => s,
+            .Missing(reqs) => return .Missing(move reqs),
+        }
+        let flat = bdtcg.flatten_sources(sources, runtime.limits())?
+        let docs = match document_modules(runtime.catalog_view(), sources, flat.raw, expr_options, runtime.limits())? {
+            .Ready(d) => d,
+            .Missing(reqs) => return .Missing(move reqs),
+        }
+        runtime.replace_json(resource_id, prev)?
+        docs
+    } catch {
+        err => {
+            runtime.replace_json(resource_id, prev) catch { restore_err => fail restore_err }
+            fail err
+        }
+    }
+    let state = make_expr_hook_state()
+    provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(flat_res), move state) } {
+        runtime.replace_json_and_resolve_affected(resource_id, json, selection, changed_paths)?
+    }
+}
+
+/// Previews an inline source with expressions and document modules enabled.
+pub fn preview_source_with_expressions(
+    runtime: bdtcg.DtcgRuntime,
+    source: std.json.Value,
+    selection: [(str, str)],
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<bdtcg.ResolvedTokens> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let base_sources = match runtime.discover_active(selection)? {
+        .Ready(s) => s,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let inline_sources = match runtime.inspect_source(source, selection)? {
+        .Ready(s) => s,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let merged: Vec<bdtcg.SourceOccurrence> = []
+    for s in base_sources {
+        merged.push(s.clone())
+    }
+    for s in inline_sources {
+        merged.push(s.clone())
+    }
+    let flat = bdtcg.flatten_sources(merged.view_of(), runtime.limits())?
+    let docs = match document_modules(runtime.catalog_view(), merged.view_of(), flat.raw, expr_options, runtime.limits())? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let state = make_expr_hook_state()
+    provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
+        runtime.preview_source(source, selection)?
+    }
+}
+
+/// Previews a single terminal occurrence with expressions and document modules enabled.
+pub fn preview_occurrence_with_expressions(
+    runtime: bdtcg.DtcgRuntime,
+    occurrence: bdtcg.SourceOccurrence,
+    selection: [(str, str)],
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<bdtcg.ResolvedTokens> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let base_sources = match runtime.discover_active(selection)? {
+        .Ready(s) => s,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let merged: Vec<bdtcg.SourceOccurrence> = []
+    for s in base_sources {
+        merged.push(s.clone())
+    }
+    merged.push(occurrence.clone())
+    let flat = bdtcg.flatten_sources(merged.view_of(), runtime.limits())?
+    let docs = match document_modules(runtime.catalog_view(), merged.view_of(), flat.raw, expr_options, runtime.limits())? {
+        .Ready(d) => d,
+        .Missing(reqs) => return .Missing(move reqs),
+    }
+    let state = make_expr_hook_state()
+    provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
+        runtime.preview_occurrence(occurrence, selection)?
+    }
+}
+
+/// Resolves and projects `runtime` into `T: bdtcg.DtcgTokens` with expressions enabled.
+pub fn project_with_expressions<T: bdtcg.DtcgTokens>(
+    runtime: bdtcg.DtcgRuntime,
+    selection: [(str, str)],
+    expr_options: ExpressionOptions,
+) -> bdtcg.Resolution<T> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    match resolve_with_expressions(runtime, selection, expr_options)? {
+        .Ready(tokens) => .Ready(bdtcg.DtcgTokens.project<T>(tokens, runtime.registry())?),
+        .Missing(reqs) => .Missing(move reqs),
+    }
+}

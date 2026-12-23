@@ -1,0 +1,313 @@
+namespace bdtcg_expressions
+
+// The token-level expression object (`$extensions["dxn.dtcg.expressions"]`)
+// and its validation, which runs only when expressions are enabled.
+
+/// Source language of an expression or module.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum ExpressionLanguage {
+    JavaScript
+    TypeScript
+}
+
+/// Converts `ExpressionLanguage` to `bjs.SourceLang`.
+pub fn ExpressionLanguage.to_bjs(me: ExpressionLanguage) -> bjs.SourceLang {
+    match me {
+        .JavaScript => .JavaScript,
+        .TypeScript => .TypeScript,
+    }
+}
+
+/// Returns a short lowercase name for this language.
+pub fn ExpressionLanguage.name(me: ExpressionLanguage) -> str {
+    match me {
+        .JavaScript => "javascript",
+        .TypeScript => "typescript",
+    }
+}
+
+/// What a token or standalone expression imports from one module: named
+/// exports or the module namespace.
+@derive(std.Eq, std.Show)
+pub enum ExpressionImport {
+    Names { names: Vec<str> }
+    Namespace { name: str }
+}
+
+/// A validated token or standalone expression.
+pub struct Expression {
+    pub language: ExpressionLanguage
+    pub source: str
+    /// Input names and their authored values, in authored order.
+    pub inputs: Vec<(str, std.json.Value)>
+    /// Module specifiers and what the expression imports from them, in
+    /// authored order.
+    pub imports: Vec<(str, ExpressionImport)>
+}
+
+/// Error returned when a JavaScript binding name is invalid or reserved.
+@derive(Copy, std.Eq, std.Show)
+pub enum IdentError {
+    NotIdentifier
+    ReservedWord
+}
+
+/// Returns the upstream diagnostic phrase describing an `IdentError`.
+pub fn IdentError.message(me: IdentError) -> str {
+    match me {
+        .NotIdentifier => "is not a JavaScript identifier",
+        .ReservedWord => "is a reserved word",
+    }
+}
+
+/// All 48 words that cannot name a binding in an ES module (strict mode code),
+/// including `eval` and `arguments` (matching upstream `format.rs` `RESERVED`).
+pub const JS_RESERVED_WORDS: [str; 48] = [
+    "arguments",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "eval",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+]
+
+/// Whether `name` is one of the 48 strict-mode ES module reserved words.
+pub fn is_js_reserved_word(name: str) -> bool {
+    for word in JS_RESERVED_WORDS {
+        if word == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a module specifier is relative or absolute rather than bare.
+pub fn is_relative(specifier: str) -> bool {
+    specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with("/")
+}
+
+/// Checks that `name` can be a local binding: an ECMAScript IdentifierName
+/// (delegated to `bjs.TsCompiler.is_valid_identifier`) that is not one of the
+/// 48 strict-mode JS reserved words.
+pub fn check_identifier(name: str) needs { bjs.TsCompiler } fails { IdentError } {
+    if !bjs.TsCompiler.is_valid_identifier(name) {
+        fail .NotIdentifier
+    }
+    if is_js_reserved_word(name) {
+        fail .ReservedWord
+    }
+}
+
+priv fn expr_error(resource: bdtcg.ResourceId, path: str, message: str) -> bdtcg.DtcgError {
+    .Expression {
+        resource: resource.clone(),
+        path: path.clone(),
+        message: message.clone(),
+    }
+}
+
+priv fn declare_local_name(
+    mut names: Vec<str>,
+    resource: bdtcg.ResourceId,
+    path: str,
+    name: str,
+    member: str,
+) needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    check_identifier(name) catch {
+        problem => fail expr_error(resource, path, "$member: `$name` ${problem.message()}")
+    }
+    for existing in names {
+        if existing == name {
+            fail expr_error(resource, path, "$member: duplicate local name `$name`")
+        }
+    }
+    names.push(name.clone())
+}
+
+/// Parses and validates the token's expression when its `$extensions` object
+/// declares `dxn.dtcg.expressions`.
+pub fn token_expression(
+    resource: bdtcg.ResourceId,
+    path: str,
+    extensions: std.json.Value,
+) -> Option<Expression> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    let ext_val = match bdtcg.json_get_cloned(extensions, bdtcg.EXPRESSION_EXTENSION) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let obj = match bdtcg.JsonObject.from_value(ext_val) {
+        .Some(o) => o,
+        .None => fail expr_error(
+            resource,
+            path,
+            "`${bdtcg.EXPRESSION_EXTENSION}` must be an object",
+        ),
+    }
+    for key in obj.keys {
+        if key != "js" && key != "ts" && key != "inputs" && key != "imports" {
+            fail expr_error(resource, path, "unknown expression member `$key`")
+        }
+    }
+    let js_opt = obj.get_cloned("js")
+    let ts_opt = obj.get_cloned("ts")
+    let (language, member, source_val) = match (js_opt, ts_opt) {
+        (.Some(_), .Some(_)) => fail expr_error(
+            resource,
+            path,
+            "an expression has either `js` or `ts`, not both",
+        ),
+        (.Some(src), .None) => (ExpressionLanguage.JavaScript, "js", src),
+        (.None, .Some(src)) => (ExpressionLanguage.TypeScript, "ts", src),
+        (.None, .None) => fail expr_error(resource, path, "an expression needs `js` or `ts`"),
+    }
+    let source = match source_val.as_str() {
+        .Some(s) => s,
+        .None => fail expr_error(resource, path, "`$member` must be a string"),
+    }
+    let names: Vec<str> = []
+    let inputs: Vec<(str, std.json.Value)> = []
+    match obj.get_cloned("inputs") {
+        .None => {}
+        .Some(raw_inputs) => match bdtcg.JsonObject.from_value(raw_inputs) {
+            .Some(inp_obj) => {
+                for i in 0u64..inp_obj.keys.len() {
+                    let name = inp_obj.keys[i]
+                    declare_local_name(mut names, resource, path, name, "`inputs`")?
+                    inputs.push((name.clone(), inp_obj.values[i].clone()))
+                }
+            }
+            .None => fail expr_error(resource, path, "`inputs` must be an object"),
+        },
+    }
+    let imports: Vec<(str, ExpressionImport)> = match obj.get_cloned("imports") {
+        .None => [],
+        .Some(raw_imports) => match bdtcg.JsonObject.from_value(raw_imports) {
+            .Some(imp_obj) => parse_imports(resource, path, imp_obj, mut names, "tokens")?,
+            .None => fail expr_error(resource, path, "`imports` must be an object"),
+        },
+    }
+    .Some(Expression {
+        language,
+        source,
+        inputs,
+        imports,
+    })
+}
+
+/// Parses and validates an `imports` object, enforcing bare specifiers,
+/// valid non-reserved binding names, and uniqueness across `names`.
+pub fn parse_imports(
+    resource: bdtcg.ResourceId,
+    path: str,
+    imports: bdtcg.JsonObject,
+    mut names: Vec<str>,
+    owner_label: str,
+) -> Vec<(str, ExpressionImport)> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    let parsed: Vec<(str, ExpressionImport)> = Vec.with_capacity(imports.keys.len())
+    for i in 0u64..imports.keys.len() {
+        let specifier = imports.keys[i]
+        if specifier.is_empty() {
+            fail expr_error(resource, path, "`imports`: a module specifier must not be empty")
+        }
+        if is_relative(specifier) {
+            fail expr_error(
+                resource,
+                path,
+                "`imports`: `$specifier` is relative; $owner_label import modules by bare specifier",
+            )
+        }
+        let member = "`imports` `$specifier`"
+        let imported = imports.values[i]
+        let binding: ExpressionImport = match imported {
+            .Str { value: ns } => {
+                declare_local_name(mut names, resource, path, ns, member)?
+                .Namespace { name: ns.clone() }
+            }
+            .List { items } => {
+                let n = std.buf.len<std.json.Value>(items)
+                let list: Vec<str> = Vec.with_capacity(n)
+                for j in 0u64..n {
+                    let entry = std.buf.get<std.json.Value>(items, j)
+                    let name = match entry.as_str() {
+                        .Some(s) => s,
+                        .None => fail expr_error(
+                            resource,
+                            path,
+                            "$member: imported names must be strings",
+                        ),
+                    }
+                    declare_local_name(mut names, resource, path, name, member)?
+                    list.push(name)
+                }
+                .Names { names: list }
+            }
+            _ => fail expr_error(
+                resource,
+                path,
+                "$member must be an array of export names or a namespace name",
+            ),
+        }
+        parsed.push((specifier.clone(), move binding))
+    }
+    parsed
+}
+
+/// Validates one already-parsed expression object directly from its JSON string
+/// (matching `token_expression` semantics).
+pub fn parse_token_expression_json(
+    resource: bdtcg.ResourceId,
+    path: str,
+    ext_json: str,
+) -> Expression needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    let ext_val = bdtcg.parse_json_last_wins(ext_json) catch {
+        err => fail expr_error(resource, path, "invalid expression JSON: ${err.expected} at ${err.at}")
+    }
+    let wrapped = bdtcg.JsonObject.with_capacity(1)
+    wrapped.insert(bdtcg.EXPRESSION_EXTENSION.clone(), move ext_val)
+    match token_expression(resource, path, wrapped.into_value())? {
+        .Some(expr) => expr,
+        .None => fail expr_error(resource, path, "missing expression extension"),
+    }
+}

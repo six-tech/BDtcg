@@ -1,0 +1,172 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_declarations.rs` (3 tests).
+
+priv fn edec_spacing_step(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let idx = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok(bdtcg.json_number(4.0 * idx))
+}
+
+priv fn edec_id(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let v = match native_arg_f64(args, 0) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok(bdtcg.json_number(v))
+}
+
+priv fn edec_options() -> ExpressionOptions needs { bjs.TsCompiler } {
+    let spacing = NativeModule.new("brand/spacing")
+        .with_docs("Spacing helpers.")
+        .function("step", edec_spacing_step)
+        .describe("step", "(index: number) => number", "The step of a spacing scale.")
+    let raw = NativeModule.new("brand/raw")
+        .function("untyped", edec_id)
+        .function("described", edec_id)
+        .describe("described", "(value: number) => number", "A described function.")
+        .constant("ratio", bdtcg.json_f64(1.5))
+        .constant("labels", ets_parse("[\"a\",\"b\"]"))
+        .with_docs("Hand-registered.")
+    ExpressionOptions.default()
+        .with_native_module(move spacing)
+        .with_native_module(move raw)
+        .with_module("brand/js", ExpressionModule.javascript("export const x = 1;"))
+}
+
+priv fn edec_parse_declared(source: str) -> Map<str, Vec<str>> needs { bjs.TsCompiler } fails { bjs.JsDiagnostic } {
+    bjs.TsCompiler.validate_dts(source)?
+    let modules: Map<str, Vec<str>> = Map.new()
+    let current: Option<str> = .None
+    for line in source.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("declare module \"") {
+            let rest = std.text.strip_prefix(trimmed, "declare module \"") catch { std.NotFound { .. } => continue }
+            let pair = std.text.split_once(rest, "\"") catch { std.NotFound { .. } => continue }
+            current = .Some(pair.before.clone())
+            modules.insert(pair.before.clone(), [])
+        } else if trimmed == "}" {
+            current = .None
+        } else if current is .Some(mod_name) && trimmed.starts_with("export const ") {
+            let rest = std.text.strip_prefix(trimmed, "export const ") catch { std.NotFound { .. } => continue }
+            let pair = std.text.split_once(rest, ":") catch { std.NotFound { .. } => continue }
+            let list = modules.get_view(mod_name).map { move v => v.to_owned() } ?? []
+            list.push(pair.before.trim())
+            modules.insert(mod_name.clone(), move list)
+        }
+    }
+    modules
+}
+
+priv fn edec_exported(specifier: str) -> Vec<str> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let q = ets_quote(specifier)
+    let doc = """
+{
+  "computed": {
+    "$$type": "fontFamily",
+    "$$value": ["x"],
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { $q: "module" },
+        "js": "Object.keys(module).sort()"
+      }
+    }
+  }
+}
+"""
+    let tokens = ets_resolve_with_opts(doc, edec_options())?
+    let out: Vec<str> = []
+    match ets_token_value(tokens, "computed") {
+        .List { items } => {
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                match std.buf.get<std.json.Value>(items, i).as_str() {
+                    .Some(s) => out.push(s),
+                    .None => assert false,
+                }
+            }
+        }
+        _ => assert false,
+    }
+    out
+}
+
+test "expressions_declarations: declarations parse as valid typescript" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let decls = edec_options().typescript_declarations()
+        let mods = edec_parse_declared(decls)?
+        let keys: Vec<str> = []
+        for k in mods.keys_view() {
+            keys.push(k.clone())
+        }
+        keys.sort_by { a, b => std.text.cmp(a, b) }
+        assert keys.len() == 4
+        assert keys[0] == "brand/raw"
+        assert keys[1] == "brand/spacing"
+        assert keys[2] == "dxn.dtcg"
+        assert keys[3] == "dxn.dtcg/color"
+
+        let vtypes: [str; 13] = [
+            "interface Color",
+            "interface Dimension",
+            "interface Duration",
+            "type CubicBezier",
+            "type FontFamily",
+            "type FontWeight",
+            "type StrokeStyle",
+            "interface Border",
+            "interface Transition",
+            "type Shadow",
+            "type Gradient",
+            "interface Typography",
+            "type ColorSpace",
+        ]
+        for vt in vtypes {
+            assert decls.contains(vt)
+        }
+
+        let builtin_mods = edec_parse_declared(ExpressionOptions.default().typescript_declarations())?
+        let bkeys: Vec<str> = []
+        for k in builtin_mods.keys_view() {
+            bkeys.push(k.clone())
+        }
+        bkeys.sort_by { a, b => std.text.cmp(a, b) }
+        assert bkeys.len() == 2 && bkeys[0] == "dxn.dtcg" && bkeys[1] == "dxn.dtcg/color"
+    }
+}
+
+test "expressions_declarations: every declared export exists at run time" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let mods = edec_parse_declared(edec_options().typescript_declarations())?
+        for spec in mods.keys_view() {
+            let declared_list = mods.get_view(spec).map { move v => v.to_owned() } ?? []
+            declared_list.sort_by { a, b => std.text.cmp(a, b) }
+            let runtime_list = edec_exported(spec)?
+            assert declared_list.len() == runtime_list.len()
+            for i in 0u64..declared_list.len() {
+                assert declared_list[i] == runtime_list[i]
+            }
+        }
+    }
+}
+
+test "expressions_declarations: docs and signatures come from registrations" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let decls = edec_options().typescript_declarations()
+        let snippets: [str; 8] = [
+            "/**\n * Spacing helpers.\n */\ndeclare module \"brand/spacing\" {",
+            "  /**\n   * The step of a spacing scale.\n   */\n  export const step: (index: number) => number;",
+            "  export const untyped: (...args: unknown[]) => unknown;",
+            "  /**\n   * A described function.\n   */\n  export const described: (value: number) => number;",
+            "  export const ratio: number;",
+            "  export const labels: readonly unknown[];",
+            "export const px: (value: number) => Dimension;",
+            "export const convert: (color: Color, space: ColorSpace) => Color;",
+        ]
+        for s in snippets {
+            assert decls.contains(s)
+        }
+        assert !decls.contains("brand/js")
+    }
+}

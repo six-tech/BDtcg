@@ -1,0 +1,211 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_async_overflow.rs` (12 tests).
+
+priv const EAOV_RECURSION: str = "const f = () => f() + 1;"
+
+priv fn eaov_eval(js: str) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let q = ets_quote(js)
+    let doc = """
+{
+  "early": { "$$type": "number", "$$value": 0, "$$extensions": { "dxn.dtcg.expressions": { "js": "1" } } },
+  "computed": { "$$type": "number", "$$value": 0, "$$extensions": { "dxn.dtcg.expressions": { "js": $q } } }
+}
+"""
+    match ets_try_resolve(doc, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, "computed")),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn eaov_assert_overflow(js: str) needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    match eaov_eval(js) {
+        .Err(.Expression { message, .. }) => assert message.contains("stack overflow"),
+        _ => assert false,
+    }
+}
+
+priv fn eaov_at_depth(depth: u64, body: str) -> str {
+    "(() => { let a = [1]; for (let i = 0; i < 20000; i++) a = [a]; const run = (n) => n === 0 ? (() => { $body })() : run(n - 1); return run($depth); })()"
+}
+
+test "expressions_async_overflow: async function cannot swallow stack overflow" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bodies: [str; 6] = [
+            "(async () => f())(); return 7;",
+            "(async () => { f(); })(); return 7;",
+            "(async function () { f(); })(); return 7;",
+            "({ async m() { f(); } }).m(); return 7;",
+            "(async function* () { f(); })().next(); return 7;",
+            "let x = 0; (async () => { f(); x = 1; })(); return x;",
+        ]
+        for body in bodies {
+            eaov_assert_overflow("(() => { $EAOV_RECURSION $body })()")
+        }
+    }
+}
+
+test "expressions_async_overflow: wrapped stack overflow is still one" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bodies: [str; 3] = [
+            "const stack = new DisposableStack(); stack.defer(() => { throw new Error('later'); }); stack.defer(() => f()); try { stack.dispose(); } catch (e) { return 7; }",
+            "try { throw new SuppressedError(new Error('x'), (() => { try { f(); } catch (e) { return e; } })()); } catch (e) { return 7; }",
+            "try { throw new AggregateError([(() => { try { f(); } catch (e) { return e; } })()]); } catch (e) { return 7; }",
+        ]
+        for body in bodies {
+            eaov_assert_overflow("(() => { $EAOV_RECURSION $body })()")
+        }
+    }
+}
+
+test "expressions_async_overflow: async code still runs up to first await" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(eaov_eval("(() => { let x = 0; (async () => { x = 1; })(); return x; })()")?, bdtcg.json_i64(1))
+    }
+}
+
+test "expressions_async_overflow: asynchronous built ins are removed" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(eaov_eval("typeof Array.fromAsync === 'undefined' && typeof AsyncDisposableStack === 'undefined' ? 1 : 0")?, bdtcg.json_i64(1))
+    }
+}
+
+test "expressions_async_overflow: parameter defaults and closed iterators cannot swallow" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let bodies: [str; 5] = [
+            "(async (x = f()) => {})(); return 7;",
+            "(async ({ x = f() }) => {})({}); return 7;",
+            "({ async m(x = f()) {} }).m(); return 7;",
+            "const it = { [Symbol.iterator]() { return { next: () => ({ value: 1, done: false }), return() { f(); } }; } }; try { for (const x of it) throw 1; } catch (e) { return 7; }",
+            "const it = { [Symbol.iterator]() { return { next: () => ({ value: 1, done: false }), return() { f(); } }; } }; try { Array.from(it, () => { throw 1; }); } catch (e) { return 7; }",
+        ]
+        for body in bodies {
+            eaov_assert_overflow("(() => { $EAOV_RECURSION $body })()")
+        }
+    }
+}
+
+test "expressions_async_overflow: uncaught wrapped stack overflow reported as one" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        eaov_assert_overflow("(() => { $EAOV_RECURSION const stack = new DisposableStack(); stack.defer(() => { throw new Error('later'); }); stack.defer(() => f()); stack.dispose(); return 7; })()")
+    }
+}
+
+test "expressions_async_overflow: async functions keep their meaning" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [str; 3] = [
+            "(() => { (async function () { var g = 1; function g() {} })(); return 1; })()",
+            "(() => { (async function () { function h() {} function h() {} })(); return 1; })()",
+            "(() => { let x = 0; (async (y = (x = 2)) => { x += y; })(); return x; })()",
+        ]
+        for js in cases {
+            assert eaov_eval(js).is_ok()
+        }
+    }
+}
+
+test "expressions_async_overflow: runtime patterns nest no deeper than literals" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let deep = "'(?:'.repeat(30) + 'a' + ')'.repeat(30)"
+        let compiles: [str; 8] = [
+            "new RegExp($deep)",
+            "RegExp($deep, 'g')",
+            "'a'.match($deep)",
+            "[...'a'.matchAll($deep + '|b')]",
+            "'a'.search($deep)",
+            "new RegExp({ [Symbol.match]: true, source: $deep, flags: '' })",
+            "'a'.match({ toString: () => $deep })",
+            "(async () => new RegExp($deep))()",
+        ]
+        for comp in compiles {
+            let js = "(() => { try { $comp; return 1; } catch (e) { return e instanceof SyntaxError && e.message.includes('nests too deeply') ? 2 : 3; } })()"
+            let expected: i64 = if comp.starts_with("(async") { 1 } else { 2 }
+            assert bdtcg.json_eq(eaov_eval(js)?, bdtcg.json_i64(expected))
+        }
+        let ok_cases: [str; 10] = [
+            "new RegExp('(?:'.repeat(20) + 'a' + ')'.repeat(20)).test('a') ? 1 : 0",
+            "'xay'.match('a').index",
+            "[...'aXa'.matchAll(/a/g)].length - 1",
+            "'xay'.search(/a/)",
+            "new RegExp(/a/g, 'i').flags === 'i' && /a/ instanceof RegExp && new RegExp('a').constructor === RegExp ? 1 : 0",
+            "(() => { class Sub extends RegExp {} return new Sub('a') instanceof Sub && new Sub('a').test('a') ? 1 : 0; })()",
+            "typeof RegExp.prototype.compile === 'undefined' ? 1 : 0",
+            "(() => { const re = /a/; return RegExp(re) === re && RegExp(re, 'g') !== re ? 1 : 0; })()",
+            "new RegExp('[[]'.repeat(25)).test('['.repeat(25)) ? 1 : 0",
+            "(() => { try { new RegExp('['.repeat(25) + ']'.repeat(25), 'v'); return 0; } catch (e) { return e.message.includes('nests too deeply') ? 1 : 0; } })()",
+        ]
+        for js in ok_cases {
+            assert bdtcg.json_eq(eaov_eval(js)?, bdtcg.json_i64(1))
+        }
+    }
+}
+
+test "expressions_async_overflow: engine overflows cannot be swallowed at any depth" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let closing = "const it = { [Symbol.iterator]() { return { next: () => ({ value: [1, 1], done: false }), return() { String(a); return {}; } }; } };"
+        let bodies: [str; 8] = [
+            "let x = 'swallowed'; (async () => { String(a); x = 'completed'; })(); return x;",
+            "(async (y = String(a)) => {})(); return 7;",
+            "$closing try { for (const x of it) throw 1; } catch (e) { return 7; }",
+            "$closing try { Array.from(it, () => { throw 1; }); } catch (e) { return 7; }",
+            "$closing try { new Map({ [Symbol.iterator]: () => ({ next: () => ({ value: 1, done: false }), return() { String(a); return {}; } }) }); } catch (e) { return 7; }",
+            "$closing try { Iterator.from(it[Symbol.iterator]()).map(() => { throw 1; }).next(); } catch (e) { return 7; }",
+            "const it = { [Symbol.iterator]() { return { next: () => ({ value: 1, done: false }), return: () => String(a) }; } }; try { for (const x of it) throw 1; } catch (e) { return 7; }",
+            "class It { [Symbol.iterator]() { return this; } next() { return { value: 1, done: false }; } return() { String(a); return {}; } } try { for (const x of new It()) throw 1; } catch (e) { return 7; }",
+        ]
+        let depths: [u64; 4] = [0, 50, 100, 200]
+        for body in bodies {
+            for d in depths {
+                eaov_assert_overflow(eaov_at_depth(d, body))
+            }
+        }
+    }
+}
+
+test "expressions_async_overflow: iterator return methods keep their meaning" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let js = "(() => { const log = []; const it = { next: () => ({ value: 1, done: false }), return(...rest) { var g = 1; function g() {} log.push(typeof g, this === it, arguments.length); return { done: true, value: 5 }; } }; for (const x of { [Symbol.iterator]: () => it }) break; const result = it.return(1, 2); return log.join() === 'number,true,0,number,true,2' && result.value === 5 ? 1 : 0; })()"
+        assert bdtcg.json_eq(eaov_eval(js)?, bdtcg.json_i64(1))
+        let cases: [str; 6] = [
+            "({ return(x) { var x; return x; } }).return(5)",
+            "({ return(x = 1) { var x; return x; } }).return(5)",
+            "({ return: (x) => { var x; return x; } }).return(5)",
+            "({ return(x, { y }) { var x, y; return x + y; } }).return(2, { y: 3 })",
+            "({ return(x) { function x() {} return typeof x === 'function' ? 5 : 0; } }).return(1)",
+            "(class { static return(x) { var x; return x; } }).return(5)",
+        ]
+        for c in cases {
+            assert bdtcg.json_eq(eaov_eval(c)?, bdtcg.json_i64(5))
+        }
+    }
+}
+
+test "expressions_async_overflow: literal classes nest only with v flag" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let pad = " + [${ets_repeat("0, ", 400)}].length * 0"
+        let shallow = "(/${ets_repeat("[[]", 25)}/.test('${ets_repeat("[", 25)}') ? 1 : 0)$pad"
+        assert bdtcg.json_eq(eaov_eval(shallow)?, bdtcg.json_i64(1))
+        let nested = "(/${ets_repeat("[", 25)}a${ets_repeat("]", 25)}/v.test('a') ? 1 : 0)$pad"
+        match eaov_eval(nested) {
+            .Err(.Expression { message, .. }) => assert message.contains("nests too deeply"),
+            _ => assert false,
+        }
+    }
+}
+
+test "expressions_async_overflow: deeply wrapped stack overflow is still one" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let nested = "let a = [1]; for (let i = 0; i < 100000; i++) a = [a];"
+        let counts: [u64; 3] = [100, 2_000, 12_000]
+        let first_flags: [bool; 2] = [true, false]
+        for cb in counts {
+            for overflow_first in first_flags {
+                let throwing = "for (let i = 0; i < $cb; i++) s.defer(() => { throw 1; });"
+                let overflowing = "s.defer(() => String(a));"
+                let defers = if overflow_first { "$overflowing $throwing" } else { "$throwing $overflowing" }
+                eaov_assert_overflow("(() => { $nested try { const s = new DisposableStack(); $defers s.dispose(); } catch (e) { return 7; } return 0; })()")
+                eaov_assert_overflow("(() => { $nested (async () => { const s = new DisposableStack(); $defers s.dispose(); })(); return 7; })()")
+            }
+        }
+    }
+}

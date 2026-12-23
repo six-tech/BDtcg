@@ -1,0 +1,59 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_diagnostic_names.rs` (2 tests).
+
+priv fn edgn_diagnostic(js: str) -> str needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let q = ets_quote(js)
+    let doc = """
+{
+  "secret": { "$$type": "fontFamily", "$$value": "Hunter2" },
+  "computed": {
+    "$$type": "number",
+    "$$value": 0,
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "secret": "{secret}" },
+        "js": $q
+      }
+    }
+  }
+}
+"""
+    match ets_try_resolve(doc, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+        .Err(err) => bdtcg.DtcgDiagnostic.from_error(err).message(),
+        .Ok(_) => {
+            assert false
+            ""
+        }
+    }
+}
+
+test "expressions_diagnostic_names: a custom error name is reported as error" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let m1 = edgn_diagnostic("(() => { const e = new Error('x'); e.name = secret + 'Error'; throw e; })()")
+        assert m1.starts_with("Error at line 1, column ")
+        assert !m1.contains("Hunter2")
+
+        let m2 = edgn_diagnostic("(() => { class Hunter2Error extends Error {} throw new Hunter2Error('x'); })()")
+        assert !m2.contains("Hunter2")
+    }
+}
+
+test "expressions_diagnostic_names: standard error names are kept" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str); 6] = [
+            ("null.a", "TypeError"),
+            ("missing", "ReferenceError"),
+            ("(() => { throw new RangeError(secret); })()", "RangeError"),
+            ("(() => { throw new URIError(secret); })()", "URIError"),
+            ("(() => { throw new EvalError(secret); })()", "EvalError"),
+            ("(() => { throw new Error(secret); })()", "Error"),
+        ]
+        for pair in cases {
+            let msg = edgn_diagnostic(pair.0)
+            let name = pair.1
+            assert msg == name || msg.starts_with("$name at line ")
+            assert !msg.contains("Hunter2")
+        }
+    }
+}

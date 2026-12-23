@@ -1,0 +1,55 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_native_finite.rs` (1 test).
+
+priv fn enf_double(args: [std.json.Value]) -> Result<std.json.Value, NativeError> {
+    let opt = match native_arg_opt_f64(args, 0) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e.clone()),
+    }
+    match opt {
+        .Some(v) => .Ok(bdtcg.json_number(v * 2.0)),
+        .None => .Ok(.Null),
+    }
+}
+
+priv fn enf_caught(js: str) -> std.json.Value needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } fails { bdtcg.DtcgError } {
+    let q = ets_quote("(() => { try { $js; return 'no error'; } catch (e) { return e.name + '|' + e.message; } })()")
+    let doc = """
+{
+  "computed": {
+    "$$type": "fontFamily",
+    "$$value": "x",
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "imports": { "dxn.dtcg/color": "color", "brand": ["double"] },
+        "js": $q
+      }
+    }
+  }
+}
+"""
+    let brand = NativeModule.new("brand").function("double", enf_double)
+    let opts = ExpressionOptions.default().with_native_module(move brand)
+    let tokens = ets_resolve_with_opts(doc, opts)?
+    ets_token_value(tokens, "computed")
+}
+
+test "expressions_native_finite: non finite numbers are type errors" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let accent = "{ colorSpace: 'srgb', components: [0.2, 0.4, 0.9] }"
+        let cases: [(str, str); 5] = [
+            ("double(NaN)", "TypeError|brand.double: argument 1 must be a finite number"),
+            ("double(Infinity)", "TypeError|brand.double: argument 1 must be a finite number"),
+            ("color.mix($accent, $accent, NaN)", "TypeError|dxn.dtcg/color.mix: argument 3 must be a finite number"),
+            ("color.lighten($accent, -Infinity)", "TypeError|dxn.dtcg/color.lighten: argument 2 must be a finite number"),
+            ("color.toHex({ colorSpace: 'srgb', components: [NaN, 0, 0] })", "TypeError|dxn.dtcg/color.toHex: arguments must not contain NaN or Infinity"),
+        ]
+        for pair in cases {
+            let expected = pair.1.clone()
+            assert enf_caught(pair.0)?.as_str() == .Some(expected)
+        }
+        assert enf_caught("double(null)")?.as_str() == .Some("no error")
+        assert enf_caught("double()")?.as_str() == .Some("no error")
+    }
+}

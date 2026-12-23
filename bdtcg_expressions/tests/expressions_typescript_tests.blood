@@ -1,0 +1,178 @@
+namespace bdtcg_expressions
+
+// Port of `crates/dxn_dtcg/tests/expressions_typescript.rs` (8 tests).
+
+priv fn etsx_eval(language: str, source: str) -> Result<std.json.Value, bdtcg.DtcgError> needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    let q = ets_quote(source)
+    let doc = """
+{
+  "base": { "$$type": "dimension", "$$value": { "value": 4, "unit": "px" } },
+  "computed": {
+    "$$type": "dimension",
+    "$$value": { "value": 0, "unit": "px" },
+    "$$extensions": {
+      "dxn.dtcg.expressions": {
+        "inputs": { "base": "{base}" },
+        "$language": $q
+      }
+    }
+  }
+}
+"""
+    match ets_try_resolve(doc, ExpressionOptions.default(), bdtcg.RuntimeOptions.default()) {
+        .Ok(tokens) => .Ok(ets_token_value(tokens, "computed")),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn etsx_msg(language: str, source: str) -> str needs { bjs.JsEngine, bjs.TsCompiler, NativeCallHook } {
+    match etsx_eval(language, source) {
+        .Err(.Expression { resource, path, message }) => {
+            assert resource.as_str() == "tokens.json"
+            assert path == "computed"
+            message.clone()
+        }
+        _ => {
+            assert false
+            ""
+        }
+    }
+}
+
+test "expressions_typescript: type annotations assertions and satisfies are removed" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(
+            etsx_eval("ts", "({ value: (base.value as number) * 2, unit: base.unit } satisfies { value: number; unit: string })")?,
+            ets_parse("{\"value\":8,\"unit\":\"px\"}"),
+        )
+        assert bdtcg.json_eq(
+            etsx_eval("ts", "((d: { value: number; unit: string }, k: number): typeof d => ({ ...d, value: d.value * k }))(base, 3)")?,
+            ets_parse("{\"value\":12,\"unit\":\"px\"}"),
+        )
+        assert bdtcg.json_eq(
+            etsx_eval("ts", "<{ value: number; unit: string }>base")?,
+            ets_parse("{\"value\":4,\"unit\":\"px\"}"),
+        )
+        assert bdtcg.json_eq(
+            etsx_eval("ts", "base!")?,
+            ets_parse("{\"value\":4,\"unit\":\"px\"}"),
+        )
+    }
+}
+
+test "expressions_typescript: generics interfaces and type aliases are removed" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let src = """
+(() => {
+  interface Dimension { value: number; unit: 'px' | 'rem' }
+  type Scale = (d: Dimension, k: number) => Dimension;
+  const scale: Scale = <T extends Dimension>(d: T, k: number): T => ({ ...d, value: d.value * k });
+  enum Unit { Px = 'px' }
+  return scale(base as Dimension, 1.5);
+})()
+"""
+        assert bdtcg.json_eq(etsx_eval("ts", src)?, ets_parse("{\"value\":6,\"unit\":\"px\"}"))
+    }
+}
+
+test "expressions_typescript: types are not checked" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        assert bdtcg.json_eq(
+            etsx_eval("ts", "({ value: ('4' as unknown as number) * 1, unit: base.unit as unknown as number })")?,
+            ets_parse("{\"value\":4,\"unit\":\"px\"}"),
+        )
+    }
+}
+
+test "expressions_typescript: syntax errors name authored line and column" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let js_msg = etsx_msg("js", "({ value: base.value *, unit: 'px' })")
+        assert js_msg.contains("SyntaxError")
+        assert js_msg.contains("at line 1, column 23")
+
+        let ts_msg = etsx_msg("ts", "({\n  value: base.value as,\n  unit: 'px' })")
+        assert ts_msg.contains("SyntaxError")
+        assert ts_msg.contains("at line 2, column 23")
+
+        let unterm = etsx_msg("js", "base.value +")
+        assert unterm.contains("at line 1, column 13")
+    }
+}
+
+test "expressions_typescript: uncaught exceptions name authored line and column" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let js_msg = etsx_msg("js", "({\n  value: base.value,\n  unit: missing.unit })")
+        assert js_msg.contains("ReferenceError: missing is not defined")
+        assert js_msg.contains("at line 3, column 9")
+
+        let thrown = etsx_msg("js", "(() => {\n  throw new RangeError('too large');\n})()")
+        assert thrown.contains("RangeError: too large")
+        assert thrown.contains("at line 2, column 13")
+
+        let ts_msg = etsx_msg("ts", "((d: { value: number; unit: string }): number => {\n  const scale: number = 2;\n  return (d as any).value.nope.deeper * scale;\n})(base)")
+        assert ts_msg.contains("TypeError")
+        assert ts_msg.contains("at line 3, column ")
+        let col_s = std.text.rsplit_once(ts_msg, "column ")?.after.trim()
+        let col = std.num.parse_u64(col_s)?
+        assert col >= 10 && col <= 36
+    }
+}
+
+test "expressions_typescript: expression errors map to expression diagnostic code" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        match etsx_eval("ts", "base.value as") {
+            .Err(err) => {
+                let diag = bdtcg.DtcgDiagnostic.from_error(err)
+                assert diag.code() == .Expression
+                assert diag.resource() is .Some(r) && r.as_str() == "tokens.json"
+                assert diag.path() == .Some("computed")
+                assert diag.message().contains("SyntaxError")
+            }
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "expressions_typescript: early errors name authored line and column" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str, u32); 4] = [
+            ("js", "(() => {\n  let a = 1;\n  let a = 2;\n  return base;\n})()", 3),
+            ("ts", "(() => {\n  const b: number = 1;\n  let b = 2;\n  return base;\n})()", 3),
+            ("js", "(() => {\n  return { value: 010, unit: 'px' };\n})()", 2),
+            ("js", "(() => {\n  /(?<a>x)(?<a>y)/;\n  return base;\n})()", 2),
+        ]
+        for triple in cases {
+            let msg = etsx_msg(triple.0, triple.1)
+            assert msg.contains("SyntaxError")
+            assert msg.contains("at line ${triple.2}, column ")
+        }
+    }
+}
+
+test "expressions_typescript: diagnostics keep kind and position without message text" {
+    provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+        let cases: [(str, str); 4] = [
+            ("(() => { throw { secret: 'document text' }; })()", "uncaught exception"),
+            ("(() => {\n  throw new TypeError('secret document text');\n})()", "TypeError at line 2, column 13"),
+            ("({ value: secret_identifier, unit: 'px' })", "ReferenceError at line 1, column 11"),
+            ("'secret' + ", "SyntaxError at line 1, column 12"),
+        ]
+        for pair in cases {
+            let expected = pair.1
+            match etsx_eval("js", pair.0) {
+                .Err(err) => {
+                    let diag = bdtcg.DtcgDiagnostic.from_error(err)
+                    assert diag.code() == .Expression
+                    assert diag.message() == expected
+                    assert !diag.message().contains("secret")
+                    let head = match try { Option.Some(std.text.split_once(expected, " ")?.before) } catch { std.NotFound { .. } => .None } {
+                        .Some(h) => h,
+                        .None => expected.clone(),
+                    }
+                    assert err.to_str().contains(head)
+                }
+                .Ok(_) => assert false,
+            }
+        }
+    }
+}
