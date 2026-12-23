@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   verify:
@@ -17,12 +18,12 @@ jobs:
       BJS_REPO: "${{ github.repository_owner }}/BJs"
     steps:
       - name: Checkout BDtcg
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: ws/BDtcg
 
       - name: Checkout sibling BJs
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.BJS_REPO }}
           path: ws/BJs
@@ -80,8 +81,15 @@ jobs:
         run: cargo build --release --manifest-path BJs/boxc/native/Cargo.toml
 
       - name: Check, lint, and test BDtcg packages (release)
+        shell: bash
         working-directory: ws
         run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            export LD_LIBRARY_PATH="${PWD}/BJs/boxc/native/target/release${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          elif [ "${RUNNER_OS}" = "macOS" ]; then
+            export DYLD_LIBRARY_PATH="${PWD}/BJs/boxc/native/target/release${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
+          fi
           blood --version
           blood check BDtcg/bdtcg
           blood lint BDtcg/bdtcg
