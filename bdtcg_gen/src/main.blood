@@ -1,0 +1,6 @@
+namespace bdtcg_gen
+
+/// Placeholder CLI entrypoint until Wave 2 implements two-stage codegen.
+pub fn main() -> u8 {
+    0
+}

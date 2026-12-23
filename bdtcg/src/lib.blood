@@ -1,0 +1,6 @@
+namespace bdtcg
+
+/// Placeholder version marker until Wave 1-2 port core modules.
+pub fn stub_marker() -> u64 {
+    0
+}

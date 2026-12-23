@@ -1,0 +1,13 @@
+/// JavaScript and TypeScript token expressions built against BJs services.
+Package {
+    name: "bdtcg_expressions"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bdtcg" }
+        Dep { name: "bjs", source: .Path { path: "../../BJs/bjs" } }
+        Dep { name: "bquickjs", source: .Path { path: "../../BJs/bquickjs" }, allow_ffi: true }
+        Dep { name: "boxc", source: .Path { path: "../../BJs/boxc" }, allow_ffi: true }
+    ]
+}

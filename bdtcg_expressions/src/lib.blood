@@ -1,0 +1,6 @@
+namespace bdtcg_expressions
+
+/// Placeholder version marker until Wave 3 ports expression modules.
+pub fn stub_marker() -> u64 {
+    0
+}

@@ -1,0 +1,11 @@
+/// Two-stage Blood codegen and validation CLI for DTCG token types and expression modules.
+Package {
+    name: "bdtcg_gen"
+    version: "0.1.0"
+    entry: "bdtcg_gen.main"
+    caps: [.Fs, .Env, .Process, .Stdio]
+    test_caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "bdtcg" }
+    ]
+}
