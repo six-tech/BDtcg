@@ -77,7 +77,7 @@ Workspace {
 Fetch the prebuilt SHA-256-verified `BJs` native libraries (`boxc_native` + `bquickjs_shim`, **zero Rust required**) when running `bdtcg_expressions` — or build from source if developing `boxc`:
 
 ```sh
-./BJs/scripts/fetch-native.sh v0.1.0          # Linux / macOS (Windows: .\BJs\scripts\fetch-native.ps1 -Tag v0.1.0)
+./BJs/scripts/fetch-native.sh v0.1.1          # Linux / macOS (Windows: .\BJs\scripts\fetch-native.ps1 -Tag v0.1.1)
 # Or build from source: cargo build --release --manifest-path BJs/boxc/native/Cargo.toml
 ```
 

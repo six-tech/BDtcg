@@ -16,7 +16,7 @@ concurrency:
 env:
   BLOOD_VERSION: "0.0.19"
   BJS_REPO: "${{ github.repository_owner }}/BJs"
-  BJS_NATIVE_TAG: "v0.1.0"
+  BJS_NATIVE_TAG: "v0.1.1"
 
 jobs:
   core-and-gen:
