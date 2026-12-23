@@ -1,0 +1,17 @@
+namespace bdtcg
+
+// Stateless converter delegating to `FromDtcgValue`.
+@derive(Copy, std.Eq, std.Show)
+pub struct TypeRegistry {}
+
+pub fn TypeRegistry.new() -> TypeRegistry {
+    TypeRegistry {}
+}
+
+pub fn TypeRegistry.default() -> TypeRegistry {
+    TypeRegistry {}
+}
+
+pub fn TypeRegistry.convert<T: FromDtcgValue>(me: TypeRegistry, token: ResolvedToken) -> T fails { DtcgError } {
+    FromDtcgValue.from_dtcg<T>(token)?
+}

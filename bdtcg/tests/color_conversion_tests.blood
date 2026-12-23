@@ -1,0 +1,406 @@
+namespace bdtcg.tests
+
+// Complete 1:1 port of upstream `tests/color_conversion.rs` with exact
+// tolerances (`1e-12`, `1e-9`, `1e-5`, `1e-3`).
+
+priv fn srgb_color(components: [f64; 3]) -> bdtcg.Color {
+    bdtcg.Color.new(.Srgb, components, 1.0)
+}
+
+priv fn color_close(space: bdtcg.ColorSpace, actual: [f64; 3], expected: [f64; 3], tolerance: f64) -> bool {
+    let hue_idx: Option<u64> = match space {
+        .Hsl | .Hwb => .Some(0),
+        .Lch | .Oklch => .Some(2),
+        _ => .None,
+    }
+    let achromatic = match space {
+        .Hsl => expected[1] < 1e-4,
+        .Hwb => expected[1] + expected[2] > 100.0 - 1e-4,
+        .Lch | .Oklch => expected[1] < 1e-4,
+        _ => false,
+    }
+    for i in 0u64..3 {
+        let is_hue = match hue_idx { .Some(h) => h == i, .None => false }
+        if is_hue {
+            if !achromatic {
+                let diff = std.f64.rem_euclid(actual[i] - expected[i], 360.0)
+                if std.f64.min(diff, 360.0 - diff) > tolerance {
+                    return false
+                }
+            }
+        } else {
+            if std.f64.abs(actual[i] - expected[i]) > tolerance {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn assert_valid_color(color: bdtcg.Color) fails { bdtcg.ValueValidationError } {
+    bdtcg.validate_value_with("color", color.to_json(), bdtcg.ValueExtensions.default())?
+}
+
+priv fn assert_ref_sample(input: [f64; 3], expected: [(bdtcg.ColorSpace, [f64; 3]); 14]) fails { bdtcg.ValueValidationError } {
+    for pair in expected {
+        let space = pair.0
+        let coords = pair.1
+        let converted = srgb_color(input).convert(space)
+        assert converted.color_space == space
+        assert color_close(space, converted.coordinates(), coords, 1e-5)
+        assert_valid_color(converted)?
+        let source = bdtcg.Color.new(space, coords, 1.0)
+        assert color_close(.Srgb, source.convert(.Srgb).coordinates(), input, 1e-5)
+    }
+}
+
+test "conversions match css color 4 reference values" {
+    assert_ref_sample([0.2, 0.4, 0.9], [
+        (.Srgb, [0.2, 0.4, 0.9]),
+        (.SrgbLinear, [0.033104766570885055, 0.13286832155381798, 0.7874122893956174]),
+        (.Hsl, [222.85714285714286, 77.77777777777779, 55.00000000000001]),
+        (.Hwb, [222.85714285714286, 20.000000000000004, 10.0]),
+        (.Lab, [45.68208956390008, 18.96454930556779, -71.03510676556952]),
+        (.Lch, [45.68208956390008, 73.5230611683108, 284.94787286726483]),
+        (.Oklab, [0.5518026071036082, -0.020143382880649652, -0.20047488006532233]),
+        (.Oklch, [0.5518026071036082, 0.20148432547243425, 264.262272720753]),
+        (.DisplayP3, [0.24985133313829072, 0.395240072218916, 0.8688323473100794]),
+        (.A98Rgb, [0.2814316252990777, 0.3994051501298434, 0.8829318770762438]),
+        (.ProphotoRgb, [0.3761814947144651, 0.3374268193233278, 0.8187265198609903]),
+        (.Rec2020, [0.3809174166907831, 0.4320141399110637, 0.8707842013123214]),
+        (.XyzD65, [0.2032765229209613, 0.1589077429439405, 0.7649378507175415]),
+        (.XyzD50, [0.17827199561085255, 0.150349942078824, 0.5756505901809696]),
+    ])?
+    assert_ref_sample([1.0, 0.0, 0.0], [
+        (.Srgb, [1.0, 0.0, 0.0]),
+        (.SrgbLinear, [1.0, 0.0, 0.0]),
+        (.Hsl, [0.0, 100.0, 50.0]),
+        (.Hwb, [0.0, 0.0, 0.0]),
+        (.Lab, [54.29054140467191, 80.80492817043522, 69.89096476862429]),
+        (.Lch, [54.29054140467191, 106.83718160321469, 40.85765650501162]),
+        (.Oklab, [0.6279553639214311, 0.2248630684262744, 0.125846277330585]),
+        (.Oklch, [0.6279553639214311, 0.2576833038053608, 29.23388027962784]),
+        (.DisplayP3, [0.9174875573251656, 0.20028680774084717, 0.13856059121111408]),
+        (.A98Rgb, [0.8585916022954422, 8.152862362272588e-09, 0.0]),
+        (.ProphotoRgb, [0.7022480752276675, 0.2757205310249222, 0.1035476646501957]),
+        (.Rec2020, [0.8234641019745034, 0.328429446017081, 0.18033932898054666]),
+        (.XyzD65, [0.41239079926595934, 0.21263900587151027, 0.01933081871559182]),
+        (.XyzD50, [0.4360657468742693, 0.22249317711056518, 0.01392392146316938]),
+    ])?
+    assert_ref_sample([0.5, 0.5, 0.5], [
+        (.Srgb, [0.5, 0.5, 0.5]),
+        (.SrgbLinear, [0.21404114048223255, 0.21404114048223255, 0.21404114048223255]),
+        (.Hsl, [0.0, 0.0, 50.0]),
+        (.Hwb, [0.0, 50.0, 50.0]),
+        (.Lab, [53.38896474111432, 0.0, 0.0]),
+        (.Lch, [53.38896474111432, 0.0, 0.0]),
+        (.Oklab, [0.5981807305268477, -3.3306690738754696e-16, -5.551115123125783e-17]),
+        (.Oklch, [0.5981807305268477, 0.0, 0.0]),
+        (.DisplayP3, [0.49999999999999994, 0.49999999999999994, 0.5]),
+        (.A98Rgb, [0.4961036984487175, 0.49610369844871743, 0.49610369844871743]),
+        (.ProphotoRgb, [0.42467239487818226, 0.4246723948781822, 0.4246723948781822]),
+        (.Rec2020, [0.5260663507109006, 0.5260663507109006, 0.5260663507109006]),
+        (.XyzD65, [0.20343667060423742, 0.21404114048223255, 0.23310316302365935]),
+        (.XyzD50, [0.20639894634507058, 0.21404114048223258, 0.1766063301384781]),
+    ])?
+    assert_ref_sample([0.95, 0.85, 0.1], [
+        (.Srgb, [0.95, 0.85, 0.1]),
+        (.SrgbLinear, [0.8900054069935289, 0.692071056865372, 0.010022825574869039]),
+        (.Hsl, [52.94117647058823, 89.4736842105263, 52.5]),
+        (.Hwb, [52.94117647058823, 10.000000000000002, 5.0]),
+        (.Lab, [86.739438643861, -3.077634121646411, 82.74648635880143]),
+        (.Lch, [86.739438643861, 82.80370062089034, 92.13005058585145]),
+        (.Oklab, [0.8788077665897969, -0.03259201702340869, 0.17623865518399184]),
+        (.Oklch, [0.8788077665897969, 0.17922695989921866, 100.4774037776861]),
+        (.DisplayP3, [0.9332716430887548, 0.853570029435135, 0.3024017545592103]),
+        (.A98Rgb, [0.9205839892345062, 0.8458929590874369, 0.2263198009665347]),
+        (.ProphotoRgb, [0.8208684275589081, 0.8152407101923698, 0.286086242606225]),
+        (.Rec2020, [0.9048788161974707, 0.8608733753031237, 0.3571134932199463]),
+        (.XyzD65, [0.6163127402787596, 0.684920979299892, 0.10922280836909372]),
+        (.XyzD50, [0.6560871348649651, 0.6947644652328867, 0.08673683334798761]),
+    ])?
+}
+
+test "in gamut round trips through every space return the input" {
+    let interior: [[f64; 3]; 4] = [
+        [0.2, 0.4, 0.9],
+        [0.5, 0.5, 0.5],
+        [0.95, 0.85, 0.1],
+        [0.3, 0.6, 0.2],
+    ]
+    for input in interior {
+        for through in bdtcg.ALL_COLOR_SPACES {
+            for back in bdtcg.ALL_COLOR_SPACES {
+                let start = srgb_color(input).convert(back)
+                let round_trip = start.convert(through).convert(back)
+                assert color_close(back, round_trip.coordinates(), start.coordinates(), 1e-9)
+            }
+        }
+    }
+}
+
+test "none components count as zero" {
+    let color = bdtcg.Color {
+        color_space: .Srgb,
+        components: [.None, .Number { value: 0.5 }, .None],
+        alpha: 1.0,
+        hex: .None,
+    }
+    assert color.coordinates() == [0.0, 0.5, 0.0]
+    assert color.convert(.Srgb).coordinates() == [0.0, 0.5, 0.0]
+
+    let oklch = bdtcg.Color {
+        color_space: .Oklch,
+        components: [.Number { value: 0.7 }, .Number { value: 0.1 }, .None],
+        alpha: 1.0,
+        hex: .None,
+    }
+    let converted = oklch.convert(.Oklab).coordinates()
+    assert std.f64.abs(converted[0] - 0.7) < 1e-12
+    assert std.f64.abs(converted[1] - 0.1) < 1e-12
+    assert std.f64.abs(converted[2]) < 1e-12
+}
+
+test "results are valid dtcg colors" {
+    let p3_red = bdtcg.Color.new(.DisplayP3, [1.0, 0.0, 0.0], 0.5)
+    assert !p3_red.in_gamut(.Srgb)
+    for space in bdtcg.ALL_COLOR_SPACES {
+        let converted = p3_red.convert(space)
+        assert_valid_color(converted)?
+        assert converted.alpha == 0.5
+    }
+    let clipped = p3_red.clamp_to_gamut(.Srgb)
+    assert clipped.in_gamut(.Srgb)
+    assert clipped.coordinates()[0] == 1.0
+    assert clipped.coordinates()[1] == 0.0
+
+    let h = bdtcg.Color.new(.Oklch, [0.6, 0.1, 359.9999999999], 1.0).convert(.Lch)
+    let hue_val = h.coordinates()[2]
+    assert hue_val >= 0.0 && hue_val < 360.0
+    assert_valid_color(h)?
+}
+
+test "mixing defaults to oklch with the shorter hue" {
+    let mixed1 = srgb_color([1.0, 0.0, 0.0]).mix(srgb_color([0.0, 0.0, 1.0]), 0.5)
+    assert mixed1.color_space == .Oklch
+    assert color_close(.Oklch, mixed1.coordinates(), [0.5399845410479274, 0.28544884621992284, 326.6429514479988], 1e-5)
+    assert_valid_color(mixed1)?
+
+    let mixed2 = srgb_color([0.2, 0.4, 0.9]).mix(srgb_color([0.95, 0.85, 0.1]), 0.5)
+    assert mixed2.color_space == .Oklch
+    assert color_close(.Oklch, mixed2.coordinates(), [0.7153051868467025, 0.19035564268582644, 182.36983824921955], 1e-5)
+    assert_valid_color(mixed2)?
+
+    let first = bdtcg.Color.new(.Oklch, [0.5, 0.1, 350.0], 1.0)
+    let second = bdtcg.Color.new(.Oklch, [0.5, 0.1, 10.0], 1.0)
+    let mixed = first.mix(second, 0.5).coordinates()
+    assert std.f64.abs(mixed[2]) < 1e-9 || std.f64.abs(mixed[2] - 360.0) < 1e-9
+
+    let half = bdtcg.Color.new(.Srgb, [1.0, 0.0, 0.0], 0.0).mix_in(
+        bdtcg.Color.new(.Srgb, [0.0, 0.0, 1.0], 1.0),
+        0.5,
+        .Srgb,
+    )
+    assert half.alpha == 0.5
+    assert color_close(.Srgb, half.coordinates(), [0.0, 0.0, 1.0], 1e-12)
+
+    let start = srgb_color([0.2, 0.4, 0.9]).mix_in(srgb_color([1.0, 1.0, 1.0]), 0.0, .Srgb)
+    assert color_close(.Srgb, start.coordinates(), [0.2, 0.4, 0.9], 1e-12)
+}
+
+test "lighten and darken shift oklch lightness in the colors space" {
+    let oklch = bdtcg.Color.new(.Oklch, [0.55, 0.1, 264.0], 1.0)
+    assert color_close(.Oklch, oklch.lighten(0.1).coordinates(), [0.65, 0.1, 264.0], 1e-12)
+    assert color_close(.Oklch, oklch.darken(0.1).coordinates(), [0.45, 0.1, 264.0], 1e-12)
+
+    let accent = srgb_color([0.2, 0.4, 0.9])
+    let lighter = accent.lighten(0.1)
+    assert lighter.color_space == .Srgb
+    let before = accent.convert(.Oklch).coordinates()
+    let after = lighter.convert(.Oklch).coordinates()
+    assert after[0] > before[0] + 0.05
+    let darker = accent.darken(0.1).convert(.Oklch).coordinates()
+    assert std.f64.abs(before[0] - darker[0] - 0.1) < 1e-3
+
+    assert color_close(.Srgb, accent.lighten(5.0).coordinates(), [1.0, 1.0, 1.0], 1e-9)
+    assert color_close(.Srgb, accent.darken(5.0).coordinates(), [0.0, 0.0, 0.0], 1e-9)
+    assert_valid_color(accent.lighten(5.0))?
+}
+
+test "alpha is replaced and clamped" {
+    assert srgb_color([0.1, 0.2, 0.3]).with_alpha(0.25).alpha == 0.25
+    assert srgb_color([0.1, 0.2, 0.3]).with_alpha(2.0).alpha == 1.0
+    assert srgb_color([0.1, 0.2, 0.3]).with_alpha(-1.0).alpha == 0.0
+    let expected = jparse(r#"{"colorSpace":"srgb","components":[0.1,0.2,0.3],"alpha":0.25}"#)?
+    assert bdtcg.json_eq(srgb_color([0.1, 0.2, 0.3]).with_alpha(0.25).to_json(), expected)
+}
+
+test "hex converts both ways" {
+    assert srgb_color([1.0, 0.0, 0.0]).to_hex() == "#ff0000"
+    assert srgb_color([0.2, 0.4, 0.9]).to_hex() == "#3366e6"
+    assert bdtcg.Color.new(.Oklch, [1.0, 0.0, 0.0], 1.0).to_hex() == "#ffffff"
+    assert bdtcg.Color.new(.DisplayP3, [1.0, 0.0, 0.0], 1.0).to_hex() == "#ff0000"
+
+    let .Some(parsed) = bdtcg.Color.from_hex("#3366E6") else { assert false; return }
+    assert parsed.color_space == .Srgb
+    assert parsed.hex == .Some("#3366e6")
+    assert color_close(.Srgb, parsed.coordinates(), [0.2, 0.4, 0.9019607843137255], 1e-12)
+    assert_valid_color(parsed)?
+
+    let invalids: [str; 6] = ["3366e6", "#36e", "#3366e6ff", "#zz66e6", "", "#"]
+    for inv in invalids {
+        assert bdtcg.Color.from_hex(inv) == .None
+    }
+}
+
+test "contrast is the wcag 2 ratio" {
+    let cases: [([f64; 3], [f64; 3], f64); 3] = [
+        ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 21.0),
+        ([0.2, 0.4, 0.9], [1.0, 1.0, 1.0], 5.0261420912568235),
+        ([0.5, 0.5, 0.5], [0.95, 0.85, 0.1], 2.7833578432424066),
+    ]
+    for c in cases {
+        assert std.f64.abs(srgb_color(c.0).contrast(srgb_color(c.1)) - c.2) < 1e-9
+        assert std.f64.abs(srgb_color(c.1).contrast(srgb_color(c.0)) - c.2) < 1e-9
+    }
+    assert std.f64.abs(srgb_color([0.3, 0.3, 0.3]).contrast(srgb_color([0.3, 0.3, 0.3])) - 1.0) < 1e-12
+}
+
+test "gamut tests and clamping cover the rgb spaces" {
+    let p3 = bdtcg.Color.new(.DisplayP3, [0.0, 1.0, 0.0], 1.0)
+    assert p3.in_gamut(.DisplayP3)
+    assert p3.in_gamut(.Rec2020)
+    assert !p3.in_gamut(.Srgb)
+    assert srgb_color([0.2, 0.4, 0.9]).in_gamut(.Srgb)
+    assert srgb_color([0.2, 0.4, 0.9]).in_gamut(.DisplayP3)
+    assert p3.in_gamut(.Oklch)
+
+    let targets: [bdtcg.ColorSpace; 4] = [.Srgb, .SrgbLinear, .A98Rgb, .Rec2020]
+    for space in targets {
+        let clamped = p3.clamp_to_gamut(space)
+        assert clamped.color_space == space
+        assert clamped.in_gamut(space)
+        assert_valid_color(clamped)?
+    }
+}
+
+test "colors serialize as dtcg json" {
+    let color = bdtcg.Color.new(.Oklch, [0.6, 0.15, 250.0], 1.0)
+    assert bdtcg.json_eq(color.to_json(), jparse(r#"{"colorSpace":"oklch","components":[0.6,0.15,250]}"#)?)
+
+    let parsed = bdtcg.Color.from_json(jparse(r#"{"colorSpace":"srgb","components":[1,"none",0],"alpha":0.5}"#)?)?
+    assert parsed.components[1] == .None
+
+    let bad_val = jparse(r#"{"colorSpace":"srgb","components":[2,0,0]}"#)?
+    let bad = try {
+        let _ = bdtcg.Color.from_json(bad_val)?
+        false
+    } catch {
+        bdtcg.ValueValidationError.InvalidValue { .. } => true,
+        _ => ?,
+    }
+    assert bad
+    assert bdtcg.ColorSpace.from_name("display-p3") == .Some(.DisplayP3)
+    assert bdtcg.ColorSpace.from_name("p3") == .None
+}
+
+test "a powerless hue takes the other colors hue when mixing" {
+    let cases: [(bdtcg.ColorSpace, [f64; 3], [f64; 3], [f64; 3]); 4] = [
+        (.Oklch, [1.0, 1.0, 1.0], [0.0, 0.0, 1.0], [0.726006859087212, 0.15660719431724246, 264.05202261636987]),
+        (.Oklch, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.31397768196071557, 0.1288416519026804, 29.23388027962784]),
+        (.Hsl, [1.0, 1.0, 1.0], [0.0, 0.0, 1.0], [240.0, 50.0, 75.0]),
+        (.Lch, [0.5, 0.5, 0.5], [0.2, 0.4, 0.9], [49.5355271525072, 36.7615305841554, 284.9478728672648]),
+    ]
+    for c in cases {
+        let mixed = srgb_color(c.1).mix_in(srgb_color(c.2), 0.5, c.0)
+        assert color_close(c.0, mixed.coordinates(), c.3, 1e-5)
+        let rev = srgb_color(c.2).mix_in(srgb_color(c.1), 0.5, c.0)
+        assert color_close(c.0, rev.coordinates(), c.3, 1e-5)
+    }
+    assert srgb_color([1.0, 1.0, 1.0]).mix(srgb_color([0.0, 0.0, 1.0]), 0.5).to_hex() == "#74a3ff"
+    assert srgb_color([0.0, 0.0, 0.0]).mix(srgb_color([1.0, 0.0, 0.0]), 0.5).to_hex() == "#630000"
+}
+
+test "conversions write powerless hues as zero" {
+    let grays: [[f64; 3]; 4] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [0.5, 0.5, 0.5],
+        [0.18, 0.18, 0.18],
+    ]
+    let cyl: [bdtcg.ColorSpace; 4] = [.Hsl, .Hwb, .Lch, .Oklch]
+    for gray in grays {
+        for space in cyl {
+            let converted = srgb_color(gray).convert(space).coordinates()
+            let hue_i: u64 = match space { .Hsl | .Hwb => 0, _ => 2 }
+            assert converted[hue_i] == 0.0
+        }
+    }
+}
+
+test "round trips of gamut boundary colors return the input" {
+    let starts: [bdtcg.Color; 13] = [
+        srgb_color([1.0, 0.0, 0.0]),
+        srgb_color([0.0, 1.0, 0.0]),
+        srgb_color([0.0, 0.0, 1.0]),
+        srgb_color([1.0, 1.0, 0.0]),
+        srgb_color([0.0, 1.0, 1.0]),
+        srgb_color([1.0, 0.0, 1.0]),
+        srgb_color([0.0, 0.0, 0.0]),
+        srgb_color([1.0, 1.0, 1.0]),
+        srgb_color([0.5, 0.5, 0.5]),
+        srgb_color([0.0, 0.5, 1.0]),
+        bdtcg.Color.new(.DisplayP3, [0.0, 1.0, 0.0], 1.0),
+        bdtcg.Color.new(.Rec2020, [0.0, 1.0, 0.0], 1.0),
+        bdtcg.Color.new(.A98Rgb, [1.0, 0.0, 0.0], 1.0),
+    ]
+    for s in starts {
+        for back in bdtcg.ALL_COLOR_SPACES {
+            if !s.in_gamut(back) {
+                continue
+            }
+            let start = s.convert(back)
+            for through in bdtcg.ALL_COLOR_SPACES {
+                if !start.in_gamut(through) {
+                    continue
+                }
+                let round_trip = start.convert(through).convert(back)
+                assert color_close(back, round_trip.coordinates(), start.coordinates(), 1e-9)
+            }
+        }
+    }
+}
+
+test "colors on a shared gamut boundary are in both gamuts" {
+    let primaries: [[f64; 3]; 4] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ]
+    for p in primaries {
+        assert srgb_color(p).in_gamut(.A98Rgb)
+        assert srgb_color(p).in_gamut(.Rec2020)
+        assert srgb_color(p).in_gamut(.DisplayP3)
+    }
+    let a98_red = bdtcg.Color.new(.A98Rgb, [1.0, 0.0, 0.0], 1.0)
+    assert a98_red.convert(.Oklch).convert(.A98Rgb).in_gamut(.A98Rgb)
+    assert srgb_color([0.0, 1.0, 0.0]).in_gamut(.A98Rgb)
+    assert !bdtcg.Color.new(.Rec2020, [0.0, 1.0, 0.0], 1.0).in_gamut(.DisplayP3)
+}
+
+test "non finite inputs give valid colors" {
+    let accent = srgb_color([0.2, 0.4, 0.9])
+    assert accent.lighten(std.f64.NAN) == accent.convert(.Srgb)
+    assert accent.darken(std.f64.INFINITY).coordinates() == accent.convert(.Srgb).coordinates()
+    assert accent.with_alpha(std.f64.NAN).alpha == 1.0
+    let mixed = accent.mix_in(srgb_color([1.0, 1.0, 1.0]), std.f64.NAN, .Srgb)
+    assert color_close(.Srgb, mixed.coordinates(), [0.2, 0.4, 0.9], 1e-12)
+    let built = bdtcg.Color.new(.Oklch, [std.f64.NAN, -1.0, 400.0], std.f64.NAN)
+    assert built.coordinates() == [0.0, 0.0, 40.0]
+    assert built.alpha == 1.0
+    assert_valid_color(accent.lighten(std.f64.NAN))?
+    assert_valid_color(mixed)?
+    assert_valid_color(built)?
+    assert_valid_color(bdtcg.Color.new(.Srgb, [2.0, -1.0, std.f64.INFINITY], 2.0))?
+}

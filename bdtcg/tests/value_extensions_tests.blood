@@ -1,0 +1,97 @@
+namespace bdtcg.tests
+
+// Foundation tests from `value_extensions.rs`.
+// Runtime-dependent tests handed off to `core-resolver`:
+// - `a_default_runtime_rejects_the_extension_shapes`
+// - `the_full_profile_accepts_the_extensions_through_every_constructor`
+// - `the_full_profile_keeps_every_other_rule_strict`
+
+priv fn ve_typography(line_height_json: str) -> std.json.Value fails { std.json.Bad } {
+    let prefix = r#"{"fontFamily":"Inter","fontSize":{"value":32,"unit":"px"},"fontWeight":700,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":"#
+    jparse("$prefix$line_height_json}")?
+}
+
+priv fn ve_blur() -> std.json.Value fails { std.json.Bad } {
+    jparse(r#"{"kind":"layer","radius":{"value":4,"unit":"px"}}"#)?
+}
+
+test "validation is strict by default" {
+    assert bdtcg.ValueExtensions.default() == bdtcg.ValueExtensions.all()
+        .with_line_height_dimension(false)
+        .with_blur(false)
+        .with_string(false)
+        .with_boolean(false)
+
+    bdtcg.validate_value("typography", ve_typography("1.5")?)?
+
+    let lh_bad = ve_typography(r#"{"value":40,"unit":"px"}"#)?
+    let lh_err = try {
+        bdtcg.validate_value("typography", lh_bad)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert lh_err == .InvalidValue { token_type: "typography" }
+
+    let blur_val = ve_blur()?
+    let blur_err = try {
+        bdtcg.validate_value(bdtcg.BLUR_TYPE, blur_val)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert blur_err == .UnsupportedType { token_type: bdtcg.BLUR_TYPE }
+
+    let blur_err2 = try {
+        bdtcg.validate_value_with(bdtcg.BLUR_TYPE, blur_val, bdtcg.ValueExtensions.default())?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert blur_err2 == blur_err
+}
+
+test "each extension flag is independent" {
+    let lh_only = bdtcg.ValueExtensions.default().with_line_height_dimension(true)
+    bdtcg.validate_value_with("typography", ve_typography(r#"{"value":40,"unit":"px"}"#)?, lh_only)?
+    let blur_val = ve_blur()?
+    let blur_rejected = try {
+        bdtcg.validate_value_with(bdtcg.BLUR_TYPE, blur_val, lh_only)?
+        false
+    } catch {
+        bdtcg.ValueValidationError.UnsupportedType { .. } => true,
+        _ => ?,
+    }
+    assert blur_rejected
+
+    let blur_only = bdtcg.ValueExtensions.default().with_blur(true)
+    bdtcg.validate_value_with(bdtcg.BLUR_TYPE, blur_val, blur_only)?
+    let lh_val = ve_typography(r#"{"value":40,"unit":"px"}"#)?
+    let lh_rejected = try {
+        bdtcg.validate_value_with("typography", lh_val, blur_only)?
+        false
+    } catch {
+        bdtcg.ValueValidationError.InvalidValue { .. } => true,
+        _ => ?,
+    }
+    assert lh_rejected
+}
+
+test "runtime limits and options expose exact upstream defaults" {
+    let limits = bdtcg.RuntimeLimits.default()
+    assert limits.max_documents == 256
+    assert limits.max_reference_depth == 64
+    assert limits.max_alias_depth == 64
+    assert limits.max_value_nodes == 4_000_000
+    assert limits.max_tokens == 100_000
+    assert limits.max_selections == 1_024
+    assert bdtcg.MAX_PATH_DEPTH == 128
+    assert bdtcg.MAX_VALUE_DEPTH == 128
+    assert bdtcg.EXPRESSION_EXTENSION == "dxn.dtcg.expressions"
+    let opts = bdtcg.RuntimeOptions.default().with_limits(limits.with_max_tokens(7))
+    assert opts.limits.max_tokens == 7
+    assert opts.extensions == bdtcg.ValueExtensions.default()
+}

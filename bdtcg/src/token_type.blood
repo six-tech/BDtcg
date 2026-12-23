@@ -1,0 +1,109 @@
+namespace bdtcg
+
+// The single table of token types known by their `$type` spelling: the 13
+// types of DTCG 2025.10 (Format §8, §9) and the 3 opt-in extension types.
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
+pub enum TokenType {
+    Color
+    Dimension
+    FontFamily
+    FontWeight
+    Duration
+    CubicBezier
+    Number
+    StrokeStyle
+    Border
+    Transition
+    Shadow
+    Gradient
+    Typography
+    Blur
+    String
+    Boolean
+}
+
+/// Every token type: the 13 DTCG 2025.10 types in specification order, then
+/// the 3 `dxn.dtcg.*` extension types.
+pub const ALL_TOKEN_TYPES: [TokenType; 16] = [
+    .Color,
+    .Dimension,
+    .FontFamily,
+    .FontWeight,
+    .Duration,
+    .CubicBezier,
+    .Number,
+    .StrokeStyle,
+    .Border,
+    .Transition,
+    .Shadow,
+    .Gradient,
+    .Typography,
+    .Blur,
+    .String,
+    .Boolean,
+]
+
+/// Returns the `$type` spelling for this token type.
+pub fn TokenType.name(me: TokenType) -> str {
+    match me {
+        .Color => "color",
+        .Dimension => "dimension",
+        .FontFamily => "fontFamily",
+        .FontWeight => "fontWeight",
+        .Duration => "duration",
+        .CubicBezier => "cubicBezier",
+        .Number => "number",
+        .StrokeStyle => "strokeStyle",
+        .Border => "border",
+        .Transition => "transition",
+        .Shadow => "shadow",
+        .Gradient => "gradient",
+        .Typography => "typography",
+        .Blur => "dxn.dtcg.blur",
+        .String => "dxn.dtcg.string",
+        .Boolean => "dxn.dtcg.boolean",
+    }
+}
+
+/// Returns the `$type` spelling (alias matching Rust `Display::to_string`).
+pub fn TokenType.to_str(me: TokenType) -> str {
+    me.name()
+}
+
+/// Parses a case-sensitive `$type` spelling into a `TokenType`. Extension types
+/// resolve regardless of `ValueExtensions`; runtime acceptance is checked by
+/// `TokenType.is_enabled`.
+pub fn TokenType.from_name(name: str) -> Option<TokenType> {
+    for tt in ALL_TOKEN_TYPES {
+        if tt.name() == name {
+            return .Some(tt)
+        }
+    }
+    .None
+}
+
+/// Whether this is a `dxn.dtcg.*` extension type rather than a DTCG 2025.10 type.
+pub fn TokenType.is_extension(me: TokenType) -> bool {
+    match me {
+        .Blur | .String | .Boolean => true,
+        _ => false,
+    }
+}
+
+/// Whether validation under `extensions` accepts this type.
+pub fn TokenType.is_enabled(me: TokenType, extensions: ValueExtensions) -> bool {
+    match me {
+        .Blur => extensions.blur,
+        .String => extensions.string,
+        .Boolean => extensions.boolean,
+        _ => true,
+    }
+}
+
+/// The token's effective type as a `TokenType`.
+pub fn ResolvedToken.dtcg_type(me: ResolvedToken) -> Option<TokenType> {
+    match me.token_type {
+        .Some(name) => TokenType.from_name(name),
+        .None => .None,
+    }
+}

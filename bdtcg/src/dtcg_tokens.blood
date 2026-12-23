@@ -1,0 +1,297 @@
+namespace bdtcg
+
+// Whether a token or group is deprecated (`$deprecated`, Format §5.2.4).
+@derive(std.Eq, std.Hash, std.Show)
+pub enum Deprecation {
+    NotDeprecated
+    Deprecated
+    DeprecatedWithReason { reason: str }
+}
+
+pub fn Deprecation.default() -> Deprecation {
+    .NotDeprecated
+}
+
+/// Reads a `$deprecated` JSON value (`true`, `false`, or a reason string).
+pub fn Deprecation.from_json(value: std.json.Value) -> Deprecation {
+    match value {
+        .Str { value: reason } => .DeprecatedWithReason { reason: reason.clone() },
+        .Bool { value: true } => .Deprecated,
+        _ => .NotDeprecated,
+    }
+}
+
+pub fn Deprecation.is_deprecated(me: Deprecation) -> bool {
+    match me {
+        .NotDeprecated => false,
+        _ => true,
+    }
+}
+
+pub fn Deprecation.reason(me: Deprecation) -> Option<str> {
+    match me {
+        .DeprecatedWithReason { reason } => .Some(reason.clone()),
+        _ => .None,
+    }
+}
+
+pub fn Deprecation.to_json(me: Deprecation) -> std.json.Value {
+    match me {
+        .NotDeprecated => .Bool { value: false },
+        .Deprecated => .Bool { value: true },
+        .DeprecatedWithReason { reason } => .Str { value: reason.clone() },
+    }
+}
+
+/// One resolved token.
+@derive(std.Eq)
+pub struct ResolvedToken {
+    pub path: str
+    pub token_type: Option<str>
+    pub authored_value: std.json.Value
+    pub value: std.json.Value
+    pub snapshot: Option<std.json.Value>
+    pub extensions: std.json.Value
+    pub description: Option<str>
+    pub deprecated: Deprecation
+    pub source: ResourceId
+}
+
+/// A group of the merged token structure containing at least one resolved token.
+@derive(std.Eq)
+pub struct ResolvedGroup {
+    pub path: str
+    pub token_type: Option<str>
+    pub description: Option<str>
+    pub deprecated: Option<Deprecation>
+    pub extensions: std.json.Value
+}
+
+/// One direct member of a group in resolution order.
+@derive(std.Eq)
+pub enum GroupChild {
+    Token { token: ResolvedToken }
+    Group { group: ResolvedGroup }
+}
+
+pub fn GroupChild.path(me: GroupChild) -> str {
+    match me {
+        .Token { token } => token.path.clone(),
+        .Group { group } => group.path.clone(),
+    }
+}
+
+pub fn GroupChild.name(me: GroupChild) -> str {
+    let path = me.path()
+    match try { Option.Some(std.text.rsplit_once(path, ".")?) } catch { std.NotFound { .. } => .None } {
+        .Some(pair) => pair.after,
+        .None => path,
+    }
+}
+
+/// The resolved tokens and groups of one resolution, keeping resolution order.
+@derive(std.Eq)
+pub struct ResolvedTokens {
+    priv tokens: Vec<ResolvedToken>
+    priv token_index: Map<str, u64>
+    priv groups: Vec<ResolvedGroup>
+    priv group_index: Map<str, u64>
+    priv fingerprint: str
+}
+
+pub fn ResolvedTokens.new() -> ResolvedTokens {
+    ResolvedTokens {
+        tokens: [],
+        token_index: Map.new(),
+        groups: [],
+        group_index: Map.new(),
+        fingerprint: "",
+    }
+}
+
+pub fn ResolvedTokens.default() -> ResolvedTokens {
+    ResolvedTokens.new()
+}
+
+pub fn ResolvedTokens.len(me: ResolvedTokens) -> u64 {
+    me.tokens.len()
+}
+
+pub fn ResolvedTokens.is_empty(me: ResolvedTokens) -> bool {
+    me.tokens.is_empty()
+}
+
+pub fn ResolvedTokens.fingerprint(me: ResolvedTokens) -> str {
+    me.fingerprint.clone()
+}
+
+pub fn ResolvedTokens.set_fingerprint(mut me: ResolvedTokens, move fp: str) {
+    me.fingerprint = move fp
+}
+
+pub fn ResolvedTokens.insert_token(mut me: ResolvedTokens, move token: ResolvedToken) {
+    let path = token.path.clone()
+    match me.token_index.get_view(path) {
+        .Some(idx) => {
+            me.tokens.set(idx, move token) catch { std.NotFound { .. } => assert false }
+        }
+        .None => {
+            let idx = me.tokens.len()
+            me.token_index.insert(move path, idx)
+            me.tokens.push(move token)
+        }
+    }
+}
+
+pub fn ResolvedTokens.insert_group(mut me: ResolvedTokens, move group: ResolvedGroup) {
+    let path = group.path.clone()
+    match me.group_index.get_view(path) {
+        .Some(idx) => {
+            me.groups.set(idx, move group) catch { std.NotFound { .. } => assert false }
+        }
+        .None => {
+            let idx = me.groups.len()
+            me.group_index.insert(move path, idx)
+            me.groups.push(move group)
+        }
+    }
+}
+
+pub fn ResolvedTokens.get(me: ResolvedTokens, path: str) -> Option<ResolvedToken> {
+    match me.token_index.get_view(path) {
+        .Some(idx) => me.tokens.get_cloned(idx),
+        .None => .None,
+    }
+}
+
+pub fn ResolvedTokens.get_view(me: ResolvedTokens, path: str) -> Option<view ResolvedToken> {
+    match me.token_index.get_view(path) {
+        .Some(idx) => me.tokens.get_view(idx),
+        .None => .None,
+    }
+}
+
+pub fn ResolvedTokens.group(me: ResolvedTokens, path: str) -> Option<ResolvedGroup> {
+    match me.group_index.get_view(path) {
+        .Some(idx) => me.groups.get_cloned(idx),
+        .None => .None,
+    }
+}
+
+pub fn ResolvedTokens.group_view(me: ResolvedTokens, path: str) -> Option<view ResolvedGroup> {
+    match me.group_index.get_view(path) {
+        .Some(idx) => me.groups.get_view(idx),
+        .None => .None,
+    }
+}
+
+/// Returns all resolved tokens in resolution order.
+pub fn ResolvedTokens.items_view(me: ResolvedTokens) -> [ResolvedToken] {
+    me.tokens.view_of()
+}
+
+/// Returns all groups containing at least one resolved token.
+pub fn ResolvedTokens.groups_view(me: ResolvedTokens) -> [ResolvedGroup] {
+    me.groups.view_of()
+}
+
+/// Converts the token at `path` into `T` via `FromDtcgValue`.
+pub fn ResolvedTokens.get_as<T: FromDtcgValue>(me: ResolvedTokens, path: str) -> T fails { DtcgError } {
+    match me.get_view(path) {
+        .Some(token) => FromDtcgValue.from_dtcg<T>(token)?,
+        .None => fail .Projection {
+            path: path.clone(),
+            message: "required token is missing",
+        },
+    }
+}
+
+/// The direct members of the group at `path` (`""` for the merged root) in
+/// resolution order, placing each subgroup at the position of its first token.
+pub fn ResolvedTokens.children(me: ResolvedTokens, path: str) -> Option<Vec<GroupChild>> {
+    if !me.group_index.contains(path) {
+        return .None
+    }
+    let prefix = if path.is_empty() { "" } else { "$path." }
+    let out: Vec<GroupChild> = []
+    let seen_groups: Set<str> = Set.new()
+    for token in me.tokens {
+        let rest = std.text.strip_prefix(token.path, prefix) catch {
+            std.NotFound { .. } => continue,
+        }
+        match try { Option.Some(std.text.split_once(rest, ".")?) } catch { std.NotFound { .. } => .None } {
+            .None => out.push(.Token { token: token.clone() }),
+            .Some(pair) => {
+                let seg = pair.before
+                if seen_groups.insert(seg.clone()) {
+                    let gpath = if prefix.is_empty() { seg } else { "$prefix$seg" }
+                    match me.group(gpath) {
+                        .Some(g) => out.push(.Group { group: move g }),
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+    .Some(move out)
+}
+
+/// Order-independent semantic equality over tokens, groups, and JSON values.
+pub fn ResolvedTokens.eq_semantic(me: ResolvedTokens, other: ResolvedTokens) -> bool {
+    if me.fingerprint != other.fingerprint
+        || me.tokens.len() != other.tokens.len()
+        || me.groups.len() != other.groups.len()
+    {
+        return false
+    }
+    for tok in me.tokens {
+        let .Some(o) = other.get_view(tok.path) else { return false }
+        if tok.token_type != o.token_type
+            || tok.description != o.description
+            || tok.deprecated != o.deprecated
+            || tok.source != o.source
+            || !json_eq(tok.authored_value, o.authored_value)
+            || !json_eq(tok.value, o.value)
+            || !json_eq(tok.extensions, o.extensions)
+        {
+            return false
+        }
+        match tok.snapshot {
+            .Some(sa) => match o.snapshot {
+                .Some(sb) => if !json_eq(sa, sb) { return false },
+                .None => return false,
+            },
+            .None => if o.snapshot.is_some() { return false },
+        }
+    }
+    for grp in me.groups {
+        let .Some(og) = other.group_view(grp.path) else { return false }
+        if grp.token_type != og.token_type
+            || grp.description != og.description
+            || grp.deprecated != og.deprecated
+            || !json_eq(grp.extensions, og.extensions)
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// Projection contract implemented manually or emitted by `bdtcg_gen`.
+pub trait DtcgTokens {
+    fn project_at(tokens: ResolvedTokens, registry: TypeRegistry, root: str) -> Self fails { DtcgError }
+    fn project(tokens: ResolvedTokens, registry: TypeRegistry) -> Self fails { DtcgError } {
+        DtcgTokens.project_at<Self>(tokens, registry, "")?
+    }
+}
+
+/// Joins two dotted token paths, ignoring empty parts.
+pub fn join_token_path(root: str, path: str) -> str {
+    if root.is_empty() {
+        path.clone()
+    } else if path.is_empty() {
+        root.clone()
+    } else {
+        "$root.$path"
+    }
+}

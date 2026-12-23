@@ -1,0 +1,95 @@
+namespace bdtcg.tests
+
+priv fn vs_color() -> str {
+    r#"{"colorSpace":"srgb","components":[0.2,0.4,0.9]}"#
+}
+
+priv fn assert_round_trip(actual: std.json.Value, expected_raw: str) fails { std.json.Bad } {
+    assert bdtcg.json_eq(actual, jparse(expected_raw)?)
+}
+
+priv fn assert_rejects_msg(err: bdtcg.ValueValidationError) {
+    assert err.to_str().contains("does not match DTCG type")
+}
+
+test "every model round trips its dtcg json" {
+    let c_raw = vs_color()
+    assert_round_trip(bdtcg.Color.from_json(jparse(c_raw)?)?.to_json(), c_raw)?
+
+    let oklch_raw = r#"{"colorSpace":"oklch","components":[0.5,0.1,"none"],"alpha":0.5}"#
+    assert_round_trip(bdtcg.Color.from_json(jparse(oklch_raw)?)?.to_json(), oklch_raw)?
+
+    let dim_raw = r#"{"value":4,"unit":"px"}"#
+    assert_round_trip(bdtcg.Dimension.from_json(jparse(dim_raw)?)?.to_json(), dim_raw)?
+
+    let dur_raw = r#"{"value":0.25,"unit":"s"}"#
+    assert_round_trip(bdtcg.Duration.from_json(jparse(dur_raw)?)?.to_json(), dur_raw)?
+
+    let cb_raw = "[0.4,0,0.2,1]"
+    assert_round_trip(bdtcg.CubicBezier.from_json(jparse(cb_raw)?)?.to_json(), cb_raw)?
+
+    let ff1 = r#""Inter""#
+    assert_round_trip(bdtcg.FontFamily.from_json(jparse(ff1)?)?.to_json(), ff1)?
+
+    let ff2 = r#"["Inter","sans-serif"]"#
+    assert_round_trip(bdtcg.FontFamily.from_json(jparse(ff2)?)?.to_json(), ff2)?
+
+    assert_round_trip(bdtcg.FontWeight.from_json(jparse("600")?)?.to_json(), "600")?
+
+    let ss1 = r#""dashed""#
+    assert_round_trip(bdtcg.StrokeStyle.from_json(jparse(ss1)?)?.to_json(), ss1)?
+
+    let ss2 = r#"{"dashArray":[{"value":2,"unit":"px"},{"value":1,"unit":"px"}],"lineCap":"round"}"#
+    assert_round_trip(bdtcg.StrokeStyle.from_json(jparse(ss2)?)?.to_json(), ss2)?
+
+    let br_raw = r#"{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"width":{"value":1,"unit":"px"},"style":"solid"}"#
+    assert_round_trip(bdtcg.Border.from_json(jparse(br_raw)?)?.to_json(), br_raw)?
+
+    let tr_raw = r#"{"duration":{"value":200,"unit":"ms"},"delay":{"value":0,"unit":"ms"},"timingFunction":[0.5,0,1,1]}"#
+    assert_round_trip(bdtcg.Transition.from_json(jparse(tr_raw)?)?.to_json(), tr_raw)?
+
+    let sh_single = r#"{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":2,"unit":"px"},"blur":{"value":4,"unit":"px"},"spread":{"value":0,"unit":"px"}}"#
+    assert_round_trip(bdtcg.Shadow.from_json(jparse(sh_single)?)?.to_json(), sh_single)?
+
+    let sh_multi = r#"[{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":2,"unit":"px"},"blur":{"value":4,"unit":"px"},"spread":{"value":0,"unit":"px"}},{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":2,"unit":"px"},"blur":{"value":4,"unit":"px"},"spread":{"value":0,"unit":"px"},"inset":true}]"#
+    assert_round_trip(bdtcg.Shadow.from_json(jparse(sh_multi)?)?.to_json(), sh_multi)?
+
+    let gr_raw = r#"[{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"position":0},{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"position":1}]"#
+    assert_round_trip(bdtcg.Gradient.from_json(jparse(gr_raw)?)?.to_json(), gr_raw)?
+
+    let ty_raw = r#"{"fontFamily":"Inter","fontSize":{"value":16,"unit":"px"},"fontWeight":400,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":1.5}"#
+    assert_round_trip(bdtcg.Typography.from_json(jparse(ty_raw)?)?.to_json(), ty_raw)?
+}
+
+test "invalid json is rejected as its dtcg type" {
+    let v_color = jparse(r#"{"colorSpace":"srgb","components":[2,0,0]}"#)?
+    let v_dim = jparse(r#"{"value":4,"unit":"em"}"#)?
+    let v_dur = jparse(r#"{"value":1,"unit":"min"}"#)?
+    let v_cb = jparse("[2,0,0,1]")?
+    let v_ff = jparse("4")?
+    let v_fw = jparse("1200")?
+    let v_ss = jparse(r#""wavy""#)?
+    let v_br = jparse(r#"{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]},"style":"solid"}"#)?
+    let v_tr = jparse(r#"{"duration":{"value":200,"unit":"ms"}}"#)?
+    let v_sh = jparse(r#"{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]}}"#)?
+    let v_gr = jparse(r#"[{"color":{"colorSpace":"srgb","components":[0.2,0.4,0.9]}}]"#)?
+    let v_ty = jparse(r#"{"fontFamily":"Inter"}"#)?
+
+    assert_rejects_msg(try { let _ = bdtcg.Color.from_json(v_color)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.Dimension.from_json(v_dim)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.Duration.from_json(v_dur)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.CubicBezier.from_json(v_cb)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.FontFamily.from_json(v_ff)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.FontWeight.from_json(v_fw)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.StrokeStyle.from_json(v_ss)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.Border.from_json(v_br)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.Transition.from_json(v_tr)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.Shadow.from_json(v_sh)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.Gradient.from_json(v_gr)?; assert false; return } catch { e => e })
+    assert_rejects_msg(try { let _ = bdtcg.Typography.from_json(v_ty)?; assert false; return } catch { e => e })
+}
+
+test "font weight keywords deserialize to their number" {
+    let weight = bdtcg.FontWeight.from_json(jparse(r#""bold""#)?)?
+    assert bdtcg.json_eq(weight.to_json(), jparse("700")?)
+}

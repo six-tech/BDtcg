@@ -1,0 +1,437 @@
+namespace bdtcg
+
+// Validation of final DTCG 2025.10 token values and opt-in value extensions.
+
+/// Extension type for layer and background blur effects (`ValueExtensions.blur`).
+pub const BLUR_TYPE: str = "dxn.dtcg.blur"
+
+/// Extension type for string values (`ValueExtensions.string`).
+pub const STRING_TYPE: str = "dxn.dtcg.string"
+
+/// Extension type for boolean values (`ValueExtensions.boolean`).
+pub const BOOLEAN_TYPE: str = "dxn.dtcg.boolean"
+
+/// A final DTCG 2025.10 token-value validation failure.
+@derive(std.Eq, std.Show)
+pub enum ValueValidationError {
+    UnsupportedType { token_type: str }
+    InvalidValue { token_type: str }
+}
+
+pub fn ValueValidationError.to_str(me: ValueValidationError) -> str {
+    match me {
+        .UnsupportedType { token_type } => "unsupported DTCG type `$token_type` for final 2025.10",
+        .InvalidValue { token_type } => "resolved value does not match DTCG type `$token_type`",
+    }
+}
+
+/// Validates a resolved value strictly against the 13 DTCG 2025.10 types.
+pub fn validate_value(token_type: str, value: std.json.Value) fails { ValueValidationError } {
+    validate_value_with(token_type, value, ValueExtensions.default())?
+}
+
+/// Validates a resolved value against the 13 DTCG 2025.10 types and the value
+/// shapes enabled by `extensions`.
+pub fn validate_value_with(token_type: str, value: std.json.Value, extensions: ValueExtensions) fails { ValueValidationError } {
+    let kind = match TokenType.from_name(token_type) {
+        .Some(k) => {
+            if !k.is_enabled(extensions) {
+                fail .UnsupportedType { token_type: token_type.clone() }
+            }
+            k
+        }
+        .None => fail .UnsupportedType { token_type: token_type.clone() },
+    }
+    let valid = match kind {
+        .Color => is_valid_color_json(value),
+        .Dimension => is_valid_dimension_json(value),
+        .FontFamily => is_valid_font_family_json(value),
+        .FontWeight => is_valid_font_weight_json(value),
+        .Duration => is_valid_duration_json(value),
+        .CubicBezier => is_valid_cubic_bezier_json(value),
+        .Number => value.is_number(),
+        .StrokeStyle => is_valid_stroke_style_json(value),
+        .Border => is_valid_border_json(value),
+        .Transition => is_valid_transition_json(value),
+        .Shadow => is_valid_shadow_json(value),
+        .Gradient => is_valid_gradient_json(value),
+        .Typography => is_valid_typography_json(value, extensions.line_height_dimension),
+        .Blur => is_valid_blur_json(value),
+        .String => value.is_str(),
+        .Boolean => value.is_bool(),
+    }
+    if !valid {
+        fail .InvalidValue { token_type: token_type.clone() }
+    }
+}
+
+priv fn str_in(needle: str, list: [str]) -> bool {
+    for item in list {
+        if item == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// Checks that `value` is an object containing every `required` key and no key
+/// outside `required` and `optional`.
+priv fn is_exact_object(value: std.json.Value, required: [str], optional: [str]) -> bool {
+    match value {
+        .Object { keys, .. } => {
+            for req in required {
+                if value.get_view(req).is_none() {
+                    return false
+                }
+            }
+            for i in 0u64..std.buf.len<str>(keys) {
+                let k = std.buf.get<str>(keys, i)
+                if !str_in(k, required) && !str_in(k, optional) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn is_ascii_hex_str(s: str, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn component_in_range(comp: std.json.Value, has_min: bool, min_val: f64, has_max: bool, max_val: f64, inclusive_max: bool) -> bool {
+    match comp.as_str_view() {
+        .Some(s) => return s == "none",
+        .None => {}
+    }
+    match comp.as_f64() {
+        .Some(v) => {
+            if has_min && v < min_val {
+                return false
+            }
+            if has_max {
+                if inclusive_max {
+                    if v > max_val { return false }
+                } else {
+                    if v >= max_val { return false }
+                }
+            }
+            true
+        }
+        .None => false,
+    }
+}
+
+priv fn is_valid_color_json(value: std.json.Value) -> bool {
+    if !is_exact_object(value, ["colorSpace", "components"], ["alpha", "hex"]) {
+        return false
+    }
+    let .Some(space_v) = value.get_view("colorSpace") else { return false }
+    let .Some(space) = space_v.as_str_view() else { return false }
+    let .Some(comps_v) = value.get_view("components") else { return false }
+    let .List { items } = comps_v else { return false }
+    if std.buf.len<std.json.Value>(items) != 3 {
+        return false
+    }
+    let c0 = std.buf.get<std.json.Value>(items, 0)
+    let c1 = std.buf.get<std.json.Value>(items, 1)
+    let c2 = std.buf.get<std.json.Value>(items, 2)
+    let ok_comps = if space == "srgb"
+        || space == "srgb-linear"
+        || space == "display-p3"
+        || space == "a98-rgb"
+        || space == "prophoto-rgb"
+        || space == "rec2020"
+        || space == "xyz-d65"
+        || space == "xyz-d50"
+    {
+        component_in_range(c0, true, 0.0, true, 1.0, true)
+            && component_in_range(c1, true, 0.0, true, 1.0, true)
+            && component_in_range(c2, true, 0.0, true, 1.0, true)
+    } else if space == "hsl" || space == "hwb" {
+        component_in_range(c0, true, 0.0, true, 360.0, false)
+            && component_in_range(c1, true, 0.0, true, 100.0, true)
+            && component_in_range(c2, true, 0.0, true, 100.0, true)
+    } else if space == "lab" {
+        component_in_range(c0, true, 0.0, true, 100.0, true)
+            && component_in_range(c1, false, 0.0, false, 0.0, true)
+            && component_in_range(c2, false, 0.0, false, 0.0, true)
+    } else if space == "lch" {
+        component_in_range(c0, true, 0.0, true, 100.0, true)
+            && component_in_range(c1, true, 0.0, false, 0.0, true)
+            && component_in_range(c2, true, 0.0, true, 360.0, false)
+    } else if space == "oklab" {
+        component_in_range(c0, true, 0.0, true, 1.0, true)
+            && component_in_range(c1, false, 0.0, false, 0.0, true)
+            && component_in_range(c2, false, 0.0, false, 0.0, true)
+    } else if space == "oklch" {
+        component_in_range(c0, true, 0.0, true, 1.0, true)
+            && component_in_range(c1, true, 0.0, false, 0.0, true)
+            && component_in_range(c2, true, 0.0, true, 360.0, false)
+    } else {
+        return false
+    }
+    if !ok_comps {
+        return false
+    }
+    match value.get_view("alpha") {
+        .Some(alpha) => match alpha.as_f64() {
+            .Some(a) => if a < 0.0 || a > 1.0 { return false },
+            .None => return false,
+        },
+        .None => {}
+    }
+    match value.get_view("hex") {
+        .Some(hex) => match hex.as_str_view() {
+            .Some(h) => {
+                if h.len() != 7 || h.byte(0) != '#' || !is_ascii_hex_str(h, 1, 7) {
+                    return false
+                }
+            }
+            .None => return false,
+        },
+        .None => {}
+    }
+    true
+}
+
+priv fn is_valid_measured_json(value: std.json.Value, unit_a: str, unit_b: str) -> bool {
+    if !is_exact_object(value, ["value", "unit"], []) {
+        return false
+    }
+    let .Some(v) = value.get_view("value") else { return false }
+    if !v.is_number() {
+        return false
+    }
+    let .Some(u) = value.get_view("unit") else { return false }
+    match u.as_str_view() {
+        .Some(s) => s == unit_a || s == unit_b,
+        .None => false,
+    }
+}
+
+priv fn is_valid_dimension_json(value: std.json.Value) -> bool {
+    is_valid_measured_json(value, "px", "rem")
+}
+
+priv fn is_valid_duration_json(value: std.json.Value) -> bool {
+    is_valid_measured_json(value, "ms", "s")
+}
+
+priv fn is_valid_font_family_json(value: std.json.Value) -> bool {
+    if value.is_str() {
+        return true
+    }
+    match value {
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            if n == 0 {
+                return false
+            }
+            for i in 0u64..n {
+                if !std.buf.get<std.json.Value>(items, i).is_str() {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn is_valid_font_weight_json(value: std.json.Value) -> bool {
+    match value.as_f64() {
+        .Some(w) => return w >= 1.0 && w <= 1000.0,
+        .None => {}
+    }
+    match value.as_str_view() {
+        .Some(w) => FontWeight.keyword(w).is_some(),
+        .None => false,
+    }
+}
+
+priv fn is_valid_cubic_bezier_json(value: std.json.Value) -> bool {
+    match value {
+        .List { items } => {
+            if std.buf.len<std.json.Value>(items) != 4 {
+                return false
+            }
+            let x1 = std.buf.get<std.json.Value>(items, 0)
+            let y1 = std.buf.get<std.json.Value>(items, 1)
+            let x2 = std.buf.get<std.json.Value>(items, 2)
+            let y2 = std.buf.get<std.json.Value>(items, 3)
+            if !x1.is_number() || !y1.is_number() || !x2.is_number() || !y2.is_number() {
+                return false
+            }
+            let .Some(fx1) = x1.as_f64() else { return false }
+            let .Some(fx2) = x2.as_f64() else { return false }
+            fx1 >= 0.0 && fx1 <= 1.0 && fx2 >= 0.0 && fx2 <= 1.0
+        }
+        _ => false,
+    }
+}
+
+priv fn is_valid_line_style_name(s: str) -> bool {
+    s == "solid"
+        || s == "dashed"
+        || s == "dotted"
+        || s == "double"
+        || s == "groove"
+        || s == "ridge"
+        || s == "outset"
+        || s == "inset"
+}
+
+priv fn is_valid_stroke_style_json(value: std.json.Value) -> bool {
+    match value.as_str_view() {
+        .Some(s) => return is_valid_line_style_name(s),
+        .None => {}
+    }
+    if !is_exact_object(value, ["dashArray", "lineCap"], []) {
+        return false
+    }
+    let .Some(da) = value.get_view("dashArray") else { return false }
+    let .List { items } = da else { return false }
+    let n = std.buf.len<std.json.Value>(items)
+    if n == 0 {
+        return false
+    }
+    for i in 0u64..n {
+        if !is_valid_dimension_json(std.buf.get<std.json.Value>(items, i)) {
+            return false
+        }
+    }
+    let .Some(lc) = value.get_view("lineCap") else { return false }
+    match lc.as_str_view() {
+        .Some(s) => s == "round" || s == "butt" || s == "square",
+        .None => false,
+    }
+}
+
+priv fn is_valid_border_json(value: std.json.Value) -> bool {
+    if !is_exact_object(value, ["color", "width", "style"], []) {
+        return false
+    }
+    let .Some(c) = value.get_view("color") else { return false }
+    let .Some(w) = value.get_view("width") else { return false }
+    let .Some(s) = value.get_view("style") else { return false }
+    is_valid_color_json(c) && is_valid_dimension_json(w) && is_valid_stroke_style_json(s)
+}
+
+priv fn is_valid_transition_json(value: std.json.Value) -> bool {
+    if !is_exact_object(value, ["duration", "delay", "timingFunction"], []) {
+        return false
+    }
+    let .Some(d) = value.get_view("duration") else { return false }
+    let .Some(dl) = value.get_view("delay") else { return false }
+    let .Some(tf) = value.get_view("timingFunction") else { return false }
+    is_valid_duration_json(d) && is_valid_duration_json(dl) && is_valid_cubic_bezier_json(tf)
+}
+
+priv fn is_valid_shadow_object_json(value: std.json.Value) -> bool {
+    if !is_exact_object(value, ["color", "offsetX", "offsetY", "blur", "spread"], ["inset"]) {
+        return false
+    }
+    let .Some(c) = value.get_view("color") else { return false }
+    let .Some(ox) = value.get_view("offsetX") else { return false }
+    let .Some(oy) = value.get_view("offsetY") else { return false }
+    let .Some(bl) = value.get_view("blur") else { return false }
+    let .Some(sp) = value.get_view("spread") else { return false }
+    if !is_valid_color_json(c)
+        || !is_valid_dimension_json(ox)
+        || !is_valid_dimension_json(oy)
+        || !is_valid_dimension_json(bl)
+        || !is_valid_dimension_json(sp)
+    {
+        return false
+    }
+    match value.get_view("inset") {
+        .Some(ins) => ins.is_bool(),
+        .None => true,
+    }
+}
+
+priv fn is_valid_shadow_json(value: std.json.Value) -> bool {
+    if is_valid_shadow_object_json(value) {
+        return true
+    }
+    match value {
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            if n == 0 {
+                return false
+            }
+            for i in 0u64..n {
+                if !is_valid_shadow_object_json(std.buf.get<std.json.Value>(items, i)) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn is_valid_gradient_json(value: std.json.Value) -> bool {
+    match value {
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            if n == 0 {
+                return false
+            }
+            for i in 0u64..n {
+                let stop = std.buf.get<std.json.Value>(items, i)
+                if !is_exact_object(stop, ["color", "position"], []) {
+                    return false
+                }
+                let .Some(c) = stop.get_view("color") else { return false }
+                let .Some(p) = stop.get_view("position") else { return false }
+                if !is_valid_color_json(c) || !p.is_number() {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn is_valid_typography_json(value: std.json.Value, line_height_dimension: bool) -> bool {
+    if !is_exact_object(
+        value,
+        ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight"],
+        [],
+    ) {
+        return false
+    }
+    let .Some(ff) = value.get_view("fontFamily") else { return false }
+    let .Some(fs) = value.get_view("fontSize") else { return false }
+    let .Some(fw) = value.get_view("fontWeight") else { return false }
+    let .Some(ls) = value.get_view("letterSpacing") else { return false }
+    let .Some(lh) = value.get_view("lineHeight") else { return false }
+    let lh_ok = lh.is_number() || (line_height_dimension && is_valid_dimension_json(lh))
+    is_valid_font_family_json(ff)
+        && is_valid_dimension_json(fs)
+        && is_valid_font_weight_json(fw)
+        && is_valid_dimension_json(ls)
+        && lh_ok
+}
+
+priv fn is_valid_blur_json(value: std.json.Value) -> bool {
+    if !is_exact_object(value, ["kind", "radius"], []) {
+        return false
+    }
+    let .Some(k) = value.get_view("kind") else { return false }
+    let .Some(r) = value.get_view("radius") else { return false }
+    let kind_ok = match k.as_str_view() {
+        .Some(s) => s == "layer" || s == "background",
+        .None => false,
+    }
+    kind_ok && is_valid_dimension_json(r)
+}

@@ -1,0 +1,66 @@
+namespace bdtcg.tests
+
+// Foundation tests from `derive_projection.rs` using manual `DtcgTokens` and
+// `DtcgComponentTokens` impls (matching what `bdtcg_gen` emits in Wave 2).
+// Runtime-dependent test handed off to `core-resolver`:
+// - `runtime.project::<PaletteView>` / `runtime.project::<ButtonView>` in `derive_runtime_tests.blood`
+
+@derive(std.Eq)
+priv struct PaletteView {
+    pub main: str
+    pub extra: Map<str, str>
+}
+
+impl bdtcg.DtcgTokens for PaletteView {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> PaletteView fails { bdtcg.DtcgError } {
+        let base = bdtcg.join_token_path(root, "palette")
+        let key = bdtcg.join_token_path(base, "primary")
+        let .Some(tok) = tokens.get_view(key) else {
+            fail .Projection { path: key, message: "required token is missing" }
+        }
+        let main = registry.convert<str>(tok)?
+        PaletteView { main, extra: Map.new() }
+    }
+}
+
+@derive(std.Eq)
+priv struct ButtonView {
+    pub fill: str
+}
+
+impl bdtcg.DtcgTokens for ButtonView {
+    fn project_at(tokens: bdtcg.ResolvedTokens, registry: bdtcg.TypeRegistry, root: str) -> ButtonView fails { bdtcg.DtcgError } {
+        let key = bdtcg.join_token_path(root, "button.fill")
+        let .Some(tok) = tokens.get_view(key) else {
+            fail .Projection { path: key, message: "required token is missing" }
+        }
+        let fill = registry.convert<str>(tok)?
+        ButtonView { fill }
+    }
+}
+
+impl bdtcg.DtcgComponentTokens for ButtonView {
+    fn component_id() -> str {
+        "button"
+    }
+}
+
+test "join_token_path ignores empty parts" {
+    assert bdtcg.join_token_path("", "") == ""
+    assert bdtcg.join_token_path("", "primary") == "primary"
+    assert bdtcg.join_token_path("palette", "") == "palette"
+    assert bdtcg.join_token_path("palette", "primary") == "palette.primary"
+}
+
+test "projects renamed root fields and tolerates unprojected tokens" {
+    let tokens = bdtcg.ResolvedTokens.new()
+    tokens.insert_token(make_test_token("palette.primary", .Some("fontFamily"), jparse(r#""teal""#)?)?)
+    tokens.insert_token(make_test_token("palette.spacing", .Some("number"), jparse("8")?)?)
+    tokens.insert_token(make_test_token("button.fill", .Some("fontFamily"), jparse(r#""blue""#)?)?)
+
+    let reg = bdtcg.TypeRegistry.new()
+    let palette = bdtcg.DtcgTokens.project<PaletteView>(tokens, reg)?
+    assert palette == PaletteView { main: "teal", extra: Map.new() }
+    assert bdtcg.DtcgComponentTokens.component_id<ButtonView>() == "button"
+    assert bdtcg.DtcgTokens.project<ButtonView>(tokens, reg)?.fill == "blue"
+}

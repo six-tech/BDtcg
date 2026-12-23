@@ -1,6 +1,8 @@
 namespace bdtcg
 
-/// Placeholder version marker until Wave 1-2 port core modules.
-pub fn stub_marker() -> u64 {
-    0
-}
+// Pure Blood DTCG 2025.10 design-token library (`caps: []`).
+//
+// Foundation types, diagnostics, resource identifiers, RFC 6901 JSON
+// pointers, value validation, typed value models, 14-space CSS Color 4
+// conversions, and projection traits live in this namespace.
+pub const VERSION: str = "0.1.0"

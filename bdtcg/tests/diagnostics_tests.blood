@@ -1,0 +1,80 @@
+namespace bdtcg.tests
+
+test "diagnostics expose logical context without document bodies" {
+    let res = bdtcg.ResourceId.parse("tokens/private.json")?
+    let err: bdtcg.DtcgError = .Token {
+        resource: res.clone(),
+        path: "palette.primary",
+        message: "expected color, body={secret}",
+    }
+    let diag = err.diagnostic()
+    assert diag == bdtcg.DtcgDiagnostic.from_error(err)
+    assert diag.code() == .Token
+    assert diag.code().as_str() == "token"
+    assert diag.resource() == .Some(res)
+    assert diag.path() == .Some("palette.primary")
+    assert diag.message() == "expected color, body={secret}"
+    assert !std.text.show(diag).contains(r#"private.json":{"$value"#)
+}
+
+test "diagnostics provide structured codes and details" {
+    let res = bdtcg.ResourceId.parse("tokens.json")?
+    let unresolved: bdtcg.DtcgError = .UnresolvedReference {
+        resource: res.clone(),
+        path: "button.bg",
+        target: "missing.color",
+        message: "missing alias target",
+    }
+    let diag = unresolved.diagnostic()
+    assert diag.code() == .UnresolvedReference
+    assert diag.code().as_str() == "unresolved_reference"
+    assert diag.target() == .Some("missing.color")
+    assert diag.detail() == .Some(.UnresolvedReference { target: "missing.color" })
+
+    let expr_err: bdtcg.DtcgError = .Expression {
+        resource: res.clone(),
+        path: "spacing.lg",
+        message: "SyntaxError: unexpected token at line 1, column 7",
+    }
+    let expr_diag = expr_err.diagnostic()
+    assert expr_diag.code() == .Expression
+    assert expr_diag.expression_kind() == .Some(.SyntaxError)
+    assert expr_diag.message() == "SyntaxError at line 1, column 7"
+
+    let type_err: bdtcg.DtcgError = .TokenType {
+        resource: res,
+        path: "size.sm",
+        message: "expected number",
+    }
+    assert type_err.diagnostic().detail() == .Some(.TokenType)
+}
+
+test "diagnostics classify and redact expression error names and non-standard messages" {
+    let res = bdtcg.ResourceId.parse("tokens.json")?
+    let cases: [(str, bdtcg.ExpressionDiagnosticKind, str)] = [
+        ("AggregateError: secret", .AggregateError, "AggregateError"),
+        ("EvalError: secret", .EvalError, "EvalError"),
+        ("InternalError: secret", .InternalError, "InternalError"),
+        ("RangeError: secret at line 3, column 12", .RangeError, "RangeError at line 3, column 12"),
+        ("ReferenceError: x", .ReferenceError, "ReferenceError"),
+        ("TypeError: bad", .TypeError, "TypeError"),
+        ("URIError: bad", .UriError, "URIError"),
+        ("SecretLeakError: token=abc", .Error, "Error"),
+        ("uncaught exception: secret", .UncaughtException, "uncaught exception"),
+        ("stack overflow in helper", .StackOverflow, "stack overflow"),
+        ("expression result is not a JSON value", .NonJsonResult, "result is not a JSON value"),
+        ("the source nests too deeply", .NestingDepth, "source nests too deeply"),
+        ("dynamic `import()` is disabled", .DynamicImport, "dynamic import"),
+        ("bogus payload at line nope, column 2", .InvalidExpression, "invalid expression"),
+    ]
+    for c in cases {
+        let err: bdtcg.DtcgError = .Expression {
+            resource: res.clone(),
+            path: "p",
+            message: c.0.clone(),
+        }
+        let diag = err.diagnostic()
+        assert diag.expression_kind() == .Some(c.1)
+        assert diag.message() == c.2
+    }
+}

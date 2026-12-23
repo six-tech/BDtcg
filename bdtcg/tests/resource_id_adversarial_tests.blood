@@ -1,0 +1,32 @@
+namespace bdtcg.tests
+
+test "canonicalizes relative references and keeps fragments out of catalog keys" {
+    let parent = bdtcg.ResourceId.parse("themes/base/root.json")?
+    let reference = parent.resolve("../shared/palette.json#/colors/primary")?
+
+    assert reference.resource_id().as_str() == "themes/shared/palette.json"
+    assert reference.fragment() == .Some("/colors/primary")
+    assert reference.original() == "../shared/palette.json#/colors/primary"
+    assert parent.resolve("#/tokens/button")?.resource_id() == parent
+}
+
+test "rejects invalid logical resource references" {
+    let parent = bdtcg.ResourceId.parse("themes/base/root.json")?
+    let invalids: [str; 5] = [
+        "",
+        "/absolute.json",
+        "../../../escape.json",
+        "#not-a-pointer",
+        "#/tokens/~2bad",
+    ]
+    for inv in invalids {
+        let failed = try {
+            let _ = parent.resolve(inv)?
+            false
+        } catch {
+            bdtcg.DtcgError.InvalidResourceId { .. } | bdtcg.DtcgError.InvalidPointer { .. } => true,
+            _ => ?,
+        }
+        assert failed
+    }
+}

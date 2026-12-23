@@ -1,0 +1,59 @@
+namespace bdtcg
+
+// Converts one resolved token into a typed Blood value. Wrong shapes fail
+// with `DtcgError.Projection` naming the token path.
+pub trait FromDtcgValue {
+    fn from_dtcg(token: ResolvedToken) -> Self fails { DtcgError }
+}
+
+impl FromDtcgValue for str {
+    fn from_dtcg(token: ResolvedToken) -> str fails { DtcgError } {
+        match token.value.as_str() {
+            .Some(s) => s,
+            .None => fail .Projection {
+                path: token.path.clone(),
+                message: "expected string value",
+            },
+        }
+    }
+}
+
+impl FromDtcgValue for f64 {
+    fn from_dtcg(token: ResolvedToken) -> f64 fails { DtcgError } {
+        match token.value.as_f64() {
+            .Some(n) => n,
+            .None => fail .Projection {
+                path: token.path.clone(),
+                message: "expected numeric value",
+            },
+        }
+    }
+}
+
+impl FromDtcgValue for f32 {
+    /// Fails for a number outside the finite `f32` range instead of returning infinity.
+    fn from_dtcg(token: ResolvedToken) -> f32 fails { DtcgError } {
+        let value = FromDtcgValue.from_dtcg<f64>(token)?
+        let narrowed = value.to_f32()
+        if std.f32.is_finite(narrowed) {
+            narrowed
+        } else {
+            fail .Projection {
+                path: token.path.clone(),
+                message: "expected numeric value within f32 range",
+            }
+        }
+    }
+}
+
+impl FromDtcgValue for bool {
+    fn from_dtcg(token: ResolvedToken) -> bool fails { DtcgError } {
+        match token.value.as_bool() {
+            .Some(b) => b,
+            .None => fail .Projection {
+                path: token.path.clone(),
+                message: "expected boolean value",
+            },
+        }
+    }
+}

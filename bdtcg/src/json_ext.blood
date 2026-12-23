@@ -1,0 +1,689 @@
+namespace bdtcg
+
+// JSON helpers over `std.json.Value` matching `serde_json` `preserve_order`
+// semantics:
+// - Object member insertion order is preserved.
+// - Duplicate keys collapse last-key-wins at the position of their first key.
+// - `shift_remove` removes a key while keeping the remaining member order.
+// - `json_number(f64)` emits integral values within +/-2^53 as `i64`
+//   (`-0.0` -> `0`) so they compare equal to authored integers.
+// - Canonical sorted-key JSON serialization supports SHA-256 fingerprinting.
+
+/// Maximum JSON nesting depth matching `serde_json` and DTCG `MAX_VALUE_DEPTH`.
+pub const JSON_MAX_DEPTH: u64 = 128
+
+/// Maximum exact integer magnitude representable in IEEE-754 `f64` (2^53).
+priv const MAX_EXACT_F64_INT: f64 = 9_007_199_254_740_992.0
+
+/// Order-preserving JSON object wrapper matching `serde_json::Map` with
+/// `preserve_order` (last-key-wins on `insert`, keeping the first key slot,
+/// and order-preserving `shift_remove`).
+@derive(std.Eq)
+pub struct JsonObject {
+    pub keys: Vec<str>
+    pub values: Vec<std.json.Value>
+}
+
+pub fn JsonObject.new() -> JsonObject {
+    JsonObject { keys: [], values: [] }
+}
+
+pub fn JsonObject.with_capacity(cap: u64) -> JsonObject {
+    JsonObject {
+        keys: Vec.with_capacity<str>(cap),
+        values: Vec.with_capacity<std.json.Value>(cap),
+    }
+}
+
+pub fn JsonObject.len(me: JsonObject) -> u64 {
+    me.keys.len()
+}
+
+pub fn JsonObject.is_empty(me: JsonObject) -> bool {
+    me.keys.is_empty()
+}
+
+pub fn JsonObject.find_index(me: JsonObject, key: str) -> Option<u64> {
+    for i in 0u64..me.keys.len() {
+        if me.keys[i] == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn JsonObject.contains(me: JsonObject, key: str) -> bool {
+    me.find_index(key).is_some()
+}
+
+pub fn JsonObject.get_view(me: JsonObject, key: str) -> Option<view std.json.Value> {
+    match me.find_index(key) {
+        .Some(i) => me.values.get_view(i),
+        .None => .None,
+    }
+}
+
+pub fn JsonObject.get_cloned(me: JsonObject, key: str) -> Option<std.json.Value> {
+    match me.find_index(key) {
+        .Some(i) => .Some(me.values[i].clone()),
+        .None => .None,
+    }
+}
+
+/// Inserts `(key, value)` preserving first-key position if `key` already exists.
+pub fn JsonObject.insert(mut me: JsonObject, move key: str, move value: std.json.Value) {
+    match me.find_index(key) {
+        .Some(i) => {
+            me.values.set(i, move value) catch { std.NotFound { .. } => assert false }
+        }
+        .None => {
+            me.keys.push(move key)
+            me.values.push(move value)
+        }
+    }
+}
+
+/// Removes `key` while preserving the order of all remaining members.
+pub fn JsonObject.shift_remove(mut me: JsonObject, key: str) -> Option<std.json.Value> {
+    match me.find_index(key) {
+        .Some(i) => {
+            let removed_key = try { Option.Some(me.keys.remove(i)?) } catch { std.NotFound { .. } => .None }
+            if removed_key.is_none() {
+                return .None
+            }
+            try { Option.Some(me.values.remove(i)?) } catch { std.NotFound { .. } => .None }
+        }
+        .None => .None,
+    }
+}
+
+pub fn JsonObject.into_value(move me: JsonObject) -> std.json.Value {
+    match move me {
+        JsonObject { keys, values } => {
+            let kbuf: buf<str> = std.buf.new<str>()
+            let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            let ktmp = keys
+            let vtmp = values
+            let kn = ktmp.len()
+            let vn = vtmp.len()
+            let count = std.num.min<u64>(kn, vn)
+            std.buf.reserve<str>(mut kbuf, count)
+            std.buf.reserve<std.json.Value>(mut vbuf, count)
+            for _ in 0u64..count {
+                // Reverse afterwards to preserve order in O(N) without shifting.
+                let k = ktmp.pop() catch { std.NotFound { .. } => break }
+                let v = vtmp.pop() catch { std.NotFound { .. } => break }
+                std.buf.push<str>(mut kbuf, move k)
+                std.buf.push<std.json.Value>(mut vbuf, move v)
+            }
+            reverse_buf_str(mut kbuf)
+            reverse_buf_val(mut vbuf)
+            .Object { keys: kbuf, values: vbuf }
+        }
+    }
+}
+
+pub fn JsonObject.from_value(v: std.json.Value) -> Option<JsonObject> {
+    match v {
+        .Object { keys, values } => {
+            let out = collapse_object_buffers(keys, values)
+            .Some(out)
+        }
+        _ => .None,
+    }
+}
+
+priv fn reverse_buf_str(mut b: buf<str>) {
+    let n = std.buf.len<str>(b)
+    loop (lo: u64 = 0, hi: u64 = n) {
+        if lo + 1 >= hi {
+            break
+        }
+        std.buf.swap<str>(mut b, lo, hi - 1)
+        continue(lo + 1, hi - 1)
+    }
+}
+
+priv fn reverse_buf_val(mut b: buf<std.json.Value>) {
+    let n = std.buf.len<std.json.Value>(b)
+    loop (lo: u64 = 0, hi: u64 = n) {
+        if lo + 1 >= hi {
+            break
+        }
+        std.buf.swap<std.json.Value>(mut b, lo, hi - 1)
+        continue(lo + 1, hi - 1)
+    }
+}
+
+priv fn collapse_object_buffers(keys: buf<str>, values: buf<std.json.Value>) -> JsonObject {
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    let out_keys: Vec<str> = Vec.with_capacity<str>(n)
+    let out_vals: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+    if n <= 12 {
+        for i in 0u64..n {
+            let k = std.buf.get<str>(keys, i)
+            let found: Option<u64> = .None
+            for j in 0u64..out_keys.len() {
+                if out_keys[j] == k {
+                    found = .Some(j)
+                    break
+                }
+            }
+            match found {
+                .Some(idx) => {
+                    out_vals.set(idx, std.buf.get<std.json.Value>(values, i).clone()) catch { std.NotFound { .. } => assert false }
+                }
+                .None => {
+                    out_keys.push(k.clone())
+                    out_vals.push(std.buf.get<std.json.Value>(values, i).clone())
+                }
+            }
+        }
+    } else {
+        let positions: Map<str, u64> = Map.new()
+        for i in 0u64..n {
+            let k = std.buf.get<str>(keys, i)
+            match positions.get_view(k) {
+                .Some(idx_view) => {
+                    out_vals.set(idx_view, std.buf.get<std.json.Value>(values, i).clone()) catch { std.NotFound { .. } => assert false }
+                }
+                .None => {
+                    let idx = out_keys.len()
+                    positions.insert(k.clone(), idx)
+                    out_keys.push(k.clone())
+                    out_vals.push(std.buf.get<std.json.Value>(values, i).clone())
+                }
+            }
+        }
+    }
+    JsonObject { keys: out_keys, values: out_vals }
+}
+
+priv fn collapse_object_buffers_move(move keys: buf<str>, move values: buf<std.json.Value>) -> (buf<str>, buf<std.json.Value>) {
+    let klen = std.buf.len<str>(keys)
+    let vlen = std.buf.len<std.json.Value>(values)
+    let n = std.num.min<u64>(klen, vlen)
+    // Drain from the back so last duplicate wins while keeping first-key order.
+    let tmp_keys: buf<str> = keys
+    let tmp_vals: buf<std.json.Value> = values
+    let raw_keys: Vec<str> = Vec.with_capacity<str>(n)
+    let raw_vals: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+    for _ in 0u64..klen {
+        raw_keys.push(std.buf.pop<str>(mut tmp_keys))
+    }
+    for _ in 0u64..vlen {
+        raw_vals.push(std.buf.pop<std.json.Value>(mut tmp_vals))
+    }
+    // raw_keys/raw_vals are now reversed; walk backwards for insertion order.
+    let out_keys: Vec<str> = Vec.with_capacity<str>(n)
+    let out_vals: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+    if n <= 12 {
+        for _ in 0u64..n {
+            let k = raw_keys.pop() catch { std.NotFound { .. } => break }
+            let v = raw_vals.pop() catch { std.NotFound { .. } => break }
+            let found: Option<u64> = .None
+            for j in 0u64..out_keys.len() {
+                if out_keys[j] == k {
+                    found = .Some(j)
+                    break
+                }
+            }
+            match found {
+                .Some(idx) => {
+                    out_vals.set(idx, move v) catch { std.NotFound { .. } => assert false }
+                }
+                .None => {
+                    out_keys.push(move k)
+                    out_vals.push(move v)
+                }
+            }
+        }
+    } else {
+        let positions: Map<str, u64> = Map.new()
+        for _ in 0u64..n {
+            let k = raw_keys.pop() catch { std.NotFound { .. } => break }
+            let v = raw_vals.pop() catch { std.NotFound { .. } => break }
+            match positions.get_view(k) {
+                .Some(idx_view) => {
+                    out_vals.set(idx_view, move v) catch { std.NotFound { .. } => assert false }
+                }
+                .None => {
+                    let idx = out_keys.len()
+                    positions.insert(k.clone(), idx)
+                    out_keys.push(move k)
+                    out_vals.push(move v)
+                }
+            }
+        }
+    }
+    let obj = JsonObject { keys: out_keys, values: out_vals }
+    match obj.into_value() {
+        .Object { keys: ok, values: ov } => (ok, ov),
+        _ => (std.buf.new<str>(), std.buf.new<std.json.Value>()),
+    }
+}
+
+/// Parses JSON text enforcing `JSON_MAX_DEPTH` and collapsing duplicate object
+/// keys last-key-wins while preserving first-key insertion order.
+pub fn parse_json_last_wins(text: str) -> std.json.Value fails { std.json.Bad } {
+    parse_json_bytes_last_wins(text)?
+}
+
+/// Parses UTF-8 JSON bytes enforcing `JSON_MAX_DEPTH` and collapsing duplicate
+/// object keys last-key-wins while preserving first-key insertion order.
+pub fn parse_json_bytes_last_wins(bytes: [u8]) -> std.json.Value fails { std.json.Bad } {
+    let raw = std.json.decode_value_bytes(bytes, JSON_MAX_DEPTH)?
+    normalize_json_last_wins(move raw)
+}
+
+priv enum NormFrame {
+    Enter { v: std.json.Value }
+    BuildList { count: u64 }
+    BuildObject { keys: buf<str> }
+}
+
+/// Recursively (using an explicit heap stack) collapses duplicate object keys
+/// last-key-wins across the entire JSON tree.
+pub fn normalize_json_last_wins(move value: std.json.Value) -> std.json.Value {
+    let work: Vec<NormFrame> = [.Enter { v: move value }]
+    let results: Vec<std.json.Value> = []
+    loop {
+        let frame = work.pop() catch { std.NotFound { .. } => break }
+        match move frame {
+            .Enter { v } => match move v {
+                .List { items } => {
+                    let n = std.buf.len<std.json.Value>(items)
+                    work.push(.BuildList { count: n })
+                    let tmp = items
+                    for _ in 0u64..n {
+                        work.push(.Enter { v: std.buf.pop<std.json.Value>(mut tmp) })
+                    }
+                }
+                .Object { keys, values } => {
+                    let (ckeys, cvals) = collapse_object_buffers_move(move keys, move values)
+                    let n = std.buf.len<std.json.Value>(cvals)
+                    work.push(.BuildObject { keys: ckeys })
+                    let tmp = cvals
+                    for _ in 0u64..n {
+                        work.push(.Enter { v: std.buf.pop<std.json.Value>(mut tmp) })
+                    }
+                }
+                scalar => results.push(move scalar),
+            },
+            .BuildList { count } => {
+                let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                std.buf.reserve<std.json.Value>(mut items, count)
+                for _ in 0u64..count {
+                    let elem = results.pop() catch { std.NotFound { .. } => break }
+                    std.buf.push<std.json.Value>(mut items, move elem)
+                }
+                reverse_buf_val(mut items)
+                results.push(.List { items })
+            }
+            .BuildObject { keys } => {
+                let n = std.buf.len<str>(keys)
+                let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                std.buf.reserve<std.json.Value>(mut values, n)
+                for _ in 0u64..n {
+                    let elem = results.pop() catch { std.NotFound { .. } => break }
+                    std.buf.push<std.json.Value>(mut values, move elem)
+                }
+                reverse_buf_val(mut values)
+                results.push(.Object { keys, values })
+            }
+        }
+    }
+    results.pop() catch { std.NotFound { .. } => .Null }
+}
+
+/// Null JSON value constructor.
+pub fn json_null() -> std.json.Value {
+    .Null
+}
+
+/// Boolean JSON value constructor.
+pub fn json_bool(b: bool) -> std.json.Value {
+    .Bool { value: b }
+}
+
+/// String JSON value constructor.
+pub fn json_str(move s: str) -> std.json.Value {
+    .Str { value: move s }
+}
+
+/// Signed integer JSON value constructor.
+pub fn json_i64(n: i64) -> std.json.Value {
+    std.json.Value.from_i64(n)
+}
+
+/// Unsigned integer JSON value constructor.
+pub fn json_u64(n: u64) -> std.json.Value {
+    std.json.Value.from_u64(n)
+}
+
+/// Finite float JSON value constructor (`NaN`/`Infinity` become `null`).
+pub fn json_f64(n: f64) -> std.json.Value {
+    std.json.Value.from_f64(n)
+}
+
+/// Converts `value` to a JSON number matching `serde_json` emission rules:
+/// integral values within `[-2^53, 2^53]` emit as integers (`-0.0` -> `0`);
+/// non-finite floats emit as `null`.
+pub fn json_number(value: f64) -> std.json.Value {
+    if !std.f64.is_finite(value) {
+        return .Null
+    }
+    if std.f64.fract(value) == 0.0 && std.f64.abs(value) <= MAX_EXACT_F64_INT {
+        if value == 0.0 {
+            return std.json.Value.from_i64(0)
+        }
+        return std.json.Value.from_i64(value.to_i64())
+    }
+    std.json.Value.from_f64(value)
+}
+
+/// Builds an empty JSON object.
+pub fn json_empty_object() -> std.json.Value {
+    .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+/// Builds a JSON list from an owned `Vec<std.json.Value>`.
+pub fn json_list_from_vec(move items: Vec<std.json.Value>) -> std.json.Value {
+    let tmp = items
+    let n = tmp.len()
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.buf.reserve<std.json.Value>(mut out, n)
+    for _ in 0u64..n {
+        let elem = tmp.pop() catch { std.NotFound { .. } => break }
+        std.buf.push<std.json.Value>(mut out, move elem)
+    }
+    reverse_buf_val(mut out)
+    .List { items: out }
+}
+
+/// Builds a JSON list of strings.
+pub fn json_str_list(items: Vec<str>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.buf.reserve<std.json.Value>(mut out, items.len())
+    for item in items {
+        std.buf.push<std.json.Value>(mut out, .Str { value: item.clone() })
+    }
+    .List { items: out }
+}
+
+/// Borrows the value stored under `key` (last-key-wins).
+pub fn json_get_view(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    v.get_view(key)
+}
+
+/// Clones the value stored under `key` (last-key-wins).
+pub fn json_get_cloned(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .Some(fv) => .Some(fv.to_owned()),
+        .None => .None,
+    }
+}
+
+/// Returns the string stored under `key`, if present and a JSON string.
+pub fn json_get_str(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_str(),
+        .None => .None,
+    }
+}
+
+/// Returns a borrowed view of the string stored under `key`, if present and a JSON string.
+pub fn json_get_str_view(v: std.json.Value, key: str) -> Option<view str> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_str_view(),
+        .None => .None,
+    }
+}
+
+/// Returns the boolean stored under `key`, if present and a JSON boolean.
+pub fn json_get_bool(v: std.json.Value, key: str) -> Option<bool> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_bool(),
+        .None => .None,
+    }
+}
+
+/// Returns the `f64` stored under `key`, if present and a JSON number.
+pub fn json_get_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_f64(),
+        .None => .None,
+    }
+}
+
+/// Whether `v` is an object containing `key`.
+pub fn json_contains_key(v: std.json.Value, key: str) -> bool {
+    v.get_view(key).is_some()
+}
+
+/// Removes `key` from a JSON object while preserving the order of remaining
+/// keys, returning the removed value if present (last-key-wins).
+pub fn json_shift_remove(mut v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let obj = collapse_object_buffers(keys, values)
+            let removed = obj.shift_remove(key)
+            v = obj.into_value()
+            removed
+        }
+        _ => .None,
+    }
+}
+
+/// Inserts or updates `key` on a JSON object while preserving first-key order
+/// and collapsing any duplicate keys last-key-wins.
+pub fn json_set(mut v: std.json.Value, move key: str, move val: std.json.Value) {
+    match v {
+        .Object { keys, values } => {
+            let obj = collapse_object_buffers(keys, values)
+            obj.insert(move key, move val)
+            v = obj.into_value()
+        }
+        _ => {
+            let obj = JsonObject.with_capacity(1)
+            obj.insert(move key, move val)
+            v = obj.into_value()
+        }
+    }
+}
+
+/// Counts JSON nodes across `v` (every scalar, list, or object counts as 1).
+/// DTCG values are bounded to `MAX_VALUE_DEPTH` (128).
+pub fn json_node_count(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => {
+            let total: u64 = 1
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                total += json_node_count(std.buf.get<std.json.Value>(items, i))
+            }
+            total
+        }
+        .Object { keys, values } => {
+            let total: u64 = 1
+            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            for i in 0u64..n {
+                total += json_node_count(std.buf.get<std.json.Value>(values, i))
+            }
+            total
+        }
+        _ => 1,
+    }
+}
+
+/// Classifies a JSON number token as integer vs float matching `serde_json::Number`.
+priv fn number_is_float_text(text: str) -> bool {
+    text.contains(".") || text.contains("e") || text.contains("E")
+}
+
+/// Compares two JSON numbers matching `serde_json::Number::eq`:
+/// integers compare strictly as integers (`i64` or `u64` text); floats compare
+/// numerically (`-0.0 == 0.0`); an integer never equals a float.
+priv fn json_numbers_eq(a: std.json.Number, b: std.json.Number) -> bool {
+    let af = number_is_float_text(a.text)
+    let bf = number_is_float_text(b.text)
+    if af != bf {
+        return false
+    }
+    if !af {
+        if a.text == b.text {
+            return true
+        }
+        // Normalize `-0` vs `0` if encountered in raw unnormalized JSON.
+        if (a.text == "-0" || a.text == "0") && (b.text == "-0" || b.text == "0") {
+            return true
+        }
+        return false
+    }
+    let av = std.num.parse_f64(a.text) catch {
+        std.Malformed { .. } => return a.text == b.text,
+    }
+    let bv = std.num.parse_f64(b.text) catch {
+        std.Malformed { .. } => return a.text == b.text,
+    }
+    av == bv
+}
+
+/// Compares two JSON values matching `serde_json::Value::eq`:
+/// - Objects ignore member order and collapse duplicate keys last-key-wins.
+/// - Numbers distinguish integer vs float (`1 != 1.0`).
+pub fn json_eq(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Null => match b {
+            .Null => true,
+            _ => false,
+        },
+        .Bool { value: av } => match b {
+            .Bool { value: bv } => av == bv,
+            _ => false,
+        },
+        .Number { value: an } => match b {
+            .Number { value: bn } => json_numbers_eq(an, bn),
+            _ => false,
+        },
+        .Str { value: as_ } => match b {
+            .Str { value: bs } => as_ == bs,
+            _ => false,
+        },
+        .List { items: ai } => match b {
+            .List { items: bi } => {
+                let an = std.buf.len<std.json.Value>(ai)
+                let bn = std.buf.len<std.json.Value>(bi)
+                if an != bn { return false }
+                for i in 0u64..an {
+                    if !json_eq(std.buf.get<std.json.Value>(ai, i), std.buf.get<std.json.Value>(bi, i)) {
+                        return false
+                    }
+                }
+                true
+            }
+            _ => false,
+        },
+        .Object { keys: ak, values: av } => match b {
+            .Object { keys: bk, values: bv } => {
+                let an = std.num.min<u64>(std.buf.len<str>(ak), std.buf.len<std.json.Value>(av))
+                let bn = std.num.min<u64>(std.buf.len<str>(bk), std.buf.len<std.json.Value>(bv))
+                let a_uniq = unique_last_indices(ak, an)
+                let b_uniq = unique_last_indices(bk, bn)
+                if a_uniq.len() != b_uniq.len() { return false }
+                for ai in a_uniq {
+                    let key = std.buf.get<str>(ak, ai)
+                    match b.get_view(key) {
+                        .Some(bv_view) => {
+                            if !json_eq(std.buf.get<std.json.Value>(av, ai), bv_view) {
+                                return false
+                            }
+                        }
+                        .None => return false,
+                    }
+                }
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
+priv fn unique_last_indices(keys: buf<str>, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(n)
+    if n <= 12 {
+        for i in 0u64..n {
+            let k = std.buf.get<str>(keys, i)
+            let is_last = for j in (i + 1)..n {
+                if std.buf.get<str>(keys, j) == k {
+                    break false
+                }
+            } else {
+                true
+            }
+            if is_last {
+                out.push(i)
+            }
+        }
+    } else {
+        let last: Map<str, u64> = Map.new()
+        for i in 0u64..n {
+            last.insert(std.buf.get<str>(keys, i).clone(), i)
+        }
+        last.for_each { _, idx => out.push(idx) }
+    }
+    out
+}
+
+/// Encodes `v` as compact JSON preserving object member order.
+pub fn json_encode_value(v: std.json.Value) -> str {
+    std.json.Value.encode(v)
+}
+
+/// Encodes `v` as canonical compact JSON with recursively sorted object keys
+/// (and duplicate keys collapsed last-key-wins) for deterministic SHA-256
+/// fingerprinting.
+pub fn encode_canonical_json(v: std.json.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    write_canonical_json(v, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Writes canonical sorted-key compact JSON bytes for `v` into `out`.
+/// DTCG values are bounded to `MAX_VALUE_DEPTH` (128).
+pub fn write_canonical_json(v: std.json.Value, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null"),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Number { value } => out.push_str(value.text),
+        .Str { value } => std.json.push_str(mut out, value),
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            out.push_byte('[')
+            for i in 0u64..n {
+                if i > 0 {
+                    out.push_byte(',')
+                }
+                write_canonical_json(std.buf.get<std.json.Value>(items, i), mut out)
+            }
+            out.push_byte(']')
+        }
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            let indices = unique_last_indices(keys, n)
+            indices.sort_by { a, b =>
+                std.text.cmp(std.buf.get<str>(keys, a), std.buf.get<str>(keys, b))
+            }
+            out.push_byte('{')
+            for pos in 0u64..indices.len() {
+                if pos > 0 {
+                    out.push_byte(',')
+                }
+                let entry_idx = indices[pos]
+                std.json.push_str(mut out, std.buf.get<str>(keys, entry_idx))
+                out.push_byte(':')
+                write_canonical_json(std.buf.get<std.json.Value>(values, entry_idx), mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}

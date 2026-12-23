@@ -1,0 +1,75 @@
+namespace bdtcg.tests
+
+// Foundation tests from `resource_id_drive_prefix.rs`.
+// Runtime-dependent tests handed off to `core-resolver`:
+// - resolver_source_with_a_drive_prefix_fails_instead_of_requesting_the_document
+// - modifier_context_with_a_drive_prefix_fails_instead_of_requesting_the_document
+
+priv const COLON_PATHS: [str; 7] = [
+    "C:/x.json",
+    "c:x.json",
+    "a/C:/b.json",
+    "https://example.com/a.json",
+    "a/../C:/x.json",
+    "tokens.json:hidden",
+    r"tokens.json::$DATA",
+]
+
+priv fn assert_invalid_resource_id_parse(path: str) {
+    let err = try {
+        let _ = bdtcg.ResourceId.parse(path)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    match err {
+        .InvalidResourceId { id } => assert id == path,
+        _ => assert false,
+    }
+}
+
+priv fn assert_invalid_resource_id_resolve(parent: bdtcg.ResourceId, input: str, expected: str) {
+    let err = try {
+        let _ = parent.resolve(input)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    match err {
+        .InvalidResourceId { id } => assert id == expected,
+        _ => assert false,
+    }
+}
+
+test "parse rejects a colon in any segment" {
+    for path in COLON_PATHS {
+        assert_invalid_resource_id_parse(path)
+    }
+}
+
+test "resolve rejects a colon in any segment" {
+    let parents: [str; 2] = ["root.json", "themes/base/root.json"]
+    for p in parents {
+        let parent = bdtcg.ResourceId.parse(p)?
+        for path in COLON_PATHS {
+            assert_invalid_resource_id_resolve(parent, path, path)
+            assert_invalid_resource_id_resolve(parent, "$path#/colors/primary", path)
+        }
+    }
+}
+
+test "climbing cannot move a drive segment to the front" {
+    let parent = bdtcg.ResourceId.parse("themes/root.json")?
+    assert_invalid_resource_id_resolve(parent, "../C:/x.json", "../C:/x.json")
+    assert_invalid_resource_id_resolve(parent, "C:/../../x.json", "C:/../../x.json")
+}
+
+test "colons remain valid in fragments" {
+    let parent = bdtcg.ResourceId.parse("themes/root.json")?
+    let reference = parent.resolve("palette.json#/colors/a:b")?
+    assert reference.resource_id().as_str() == "themes/palette.json"
+    assert reference.fragment() == .Some("/colors/a:b")
+    assert parent.resolve("#/c:d")?.resource_id() == parent
+}

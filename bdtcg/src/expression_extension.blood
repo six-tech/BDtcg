@@ -1,0 +1,4 @@
+namespace bdtcg
+
+// The `$extensions` key of token expressions (`dxn.dtcg.expressions`).
+pub const EXPRESSION_EXTENSION: str = "dxn.dtcg.expressions"

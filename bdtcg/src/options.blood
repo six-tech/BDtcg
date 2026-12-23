@@ -1,0 +1,172 @@
+namespace bdtcg
+
+// Fixed nesting bounds matching `serde_json`'s recursion limit.
+pub const MAX_PATH_DEPTH: u64 = 128
+pub const MAX_VALUE_DEPTH: u64 = 128
+
+/// Bounds on the work one runtime call may perform.
+@derive(Copy, std.Eq, std.Show)
+pub struct RuntimeLimits {
+    pub max_documents: u64 = 256
+    pub max_reference_depth: u64 = 64
+    pub max_alias_depth: u64 = 64
+    pub max_value_nodes: u64 = 4_000_000
+    pub max_tokens: u64 = 100_000
+    pub max_selections: u64 = 1_024
+}
+
+pub fn RuntimeLimits.default() -> RuntimeLimits {
+    RuntimeLimits {}
+}
+
+pub fn RuntimeLimits.with_max_documents(me: RuntimeLimits, limit: u64) -> RuntimeLimits {
+    RuntimeLimits {
+        max_documents: limit,
+        max_reference_depth: me.max_reference_depth,
+        max_alias_depth: me.max_alias_depth,
+        max_value_nodes: me.max_value_nodes,
+        max_tokens: me.max_tokens,
+        max_selections: me.max_selections,
+    }
+}
+
+pub fn RuntimeLimits.with_max_reference_depth(me: RuntimeLimits, limit: u64) -> RuntimeLimits {
+    RuntimeLimits {
+        max_documents: me.max_documents,
+        max_reference_depth: limit,
+        max_alias_depth: me.max_alias_depth,
+        max_value_nodes: me.max_value_nodes,
+        max_tokens: me.max_tokens,
+        max_selections: me.max_selections,
+    }
+}
+
+pub fn RuntimeLimits.with_max_alias_depth(me: RuntimeLimits, limit: u64) -> RuntimeLimits {
+    RuntimeLimits {
+        max_documents: me.max_documents,
+        max_reference_depth: me.max_reference_depth,
+        max_alias_depth: limit,
+        max_value_nodes: me.max_value_nodes,
+        max_tokens: me.max_tokens,
+        max_selections: me.max_selections,
+    }
+}
+
+pub fn RuntimeLimits.with_max_value_nodes(me: RuntimeLimits, limit: u64) -> RuntimeLimits {
+    RuntimeLimits {
+        max_documents: me.max_documents,
+        max_reference_depth: me.max_reference_depth,
+        max_alias_depth: me.max_alias_depth,
+        max_value_nodes: limit,
+        max_tokens: me.max_tokens,
+        max_selections: me.max_selections,
+    }
+}
+
+pub fn RuntimeLimits.with_max_tokens(me: RuntimeLimits, limit: u64) -> RuntimeLimits {
+    RuntimeLimits {
+        max_documents: me.max_documents,
+        max_reference_depth: me.max_reference_depth,
+        max_alias_depth: me.max_alias_depth,
+        max_value_nodes: me.max_value_nodes,
+        max_tokens: limit,
+        max_selections: me.max_selections,
+    }
+}
+
+pub fn RuntimeLimits.with_max_selections(me: RuntimeLimits, limit: u64) -> RuntimeLimits {
+    RuntimeLimits {
+        max_documents: me.max_documents,
+        max_reference_depth: me.max_reference_depth,
+        max_alias_depth: me.max_alias_depth,
+        max_value_nodes: me.max_value_nodes,
+        max_tokens: me.max_tokens,
+        max_selections: limit,
+    }
+}
+
+/// Value shapes beyond DTCG 2025.10 that a runtime may accept. All are off by
+/// default so validation follows the specification strictly.
+@derive(Copy, std.Eq, std.Show)
+pub struct ValueExtensions {
+    pub line_height_dimension: bool = false
+    pub blur: bool = false
+    pub string: bool = false
+    pub boolean: bool = false
+}
+
+pub fn ValueExtensions.default() -> ValueExtensions {
+    ValueExtensions {}
+}
+
+pub fn ValueExtensions.all() -> ValueExtensions {
+    ValueExtensions {
+        line_height_dimension: true,
+        blur: true,
+        string: true,
+        boolean: true,
+    }
+}
+
+pub fn ValueExtensions.with_line_height_dimension(me: ValueExtensions, enabled: bool) -> ValueExtensions {
+    ValueExtensions {
+        line_height_dimension: enabled,
+        blur: me.blur,
+        string: me.string,
+        boolean: me.boolean,
+    }
+}
+
+pub fn ValueExtensions.with_blur(me: ValueExtensions, enabled: bool) -> ValueExtensions {
+    ValueExtensions {
+        line_height_dimension: me.line_height_dimension,
+        blur: enabled,
+        string: me.string,
+        boolean: me.boolean,
+    }
+}
+
+pub fn ValueExtensions.with_string(me: ValueExtensions, enabled: bool) -> ValueExtensions {
+    ValueExtensions {
+        line_height_dimension: me.line_height_dimension,
+        blur: me.blur,
+        string: enabled,
+        boolean: me.boolean,
+    }
+}
+
+pub fn ValueExtensions.with_boolean(me: ValueExtensions, enabled: bool) -> ValueExtensions {
+    ValueExtensions {
+        line_height_dimension: me.line_height_dimension,
+        blur: me.blur,
+        string: me.string,
+        boolean: enabled,
+    }
+}
+
+/// How a `DtcgRuntime` bounds its work and validates values.
+/// Expression runtime options live in `bdtcg_expressions` and attach via
+/// `bdtcg.ExprHook` so `bdtcg` stays strictly `caps: []` with zero VM deps.
+@derive(Copy, std.Eq, std.Show)
+pub struct RuntimeOptions {
+    pub limits: RuntimeLimits = RuntimeLimits {}
+    pub extensions: ValueExtensions = ValueExtensions {}
+}
+
+pub fn RuntimeOptions.default() -> RuntimeOptions {
+    RuntimeOptions {}
+}
+
+pub fn RuntimeOptions.with_limits(me: RuntimeOptions, limits: RuntimeLimits) -> RuntimeOptions {
+    RuntimeOptions {
+        limits,
+        extensions: me.extensions,
+    }
+}
+
+pub fn RuntimeOptions.with_extensions(me: RuntimeOptions, extensions: ValueExtensions) -> RuntimeOptions {
+    RuntimeOptions {
+        limits: me.limits,
+        extensions,
+    }
+}

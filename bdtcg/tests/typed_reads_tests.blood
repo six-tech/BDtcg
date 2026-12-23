@@ -1,0 +1,114 @@
+namespace bdtcg.tests
+
+// Foundation tests from `typed_reads.rs` using manually constructed `ResolvedTokens`.
+// Runtime-dependent test handed off to `core-resolver`:
+// - `children_follow_the_merged_structure_of_a_resolver`
+
+priv fn sample_resolved_tokens() -> bdtcg.ResolvedTokens fails { bdtcg.DtcgError, std.json.Bad } {
+    let tokens = bdtcg.ResolvedTokens.new()
+    tokens.insert_group(make_test_group("", .None))
+    tokens.insert_group(make_test_group("space", .Some("dimension")))
+    tokens.insert_group(make_test_group("space.inset", .Some("dimension")))
+    tokens.insert_group(make_test_group("space.scale", .Some("number")))
+
+    tokens.insert_token(make_test_token("space.sm", .Some("dimension"), jparse(r#"{"value":4,"unit":"px"}"#)?)?)
+    tokens.insert_token(make_test_token("space.inset.card", .Some("dimension"), jparse(r#"{"value":12,"unit":"px"}"#)?)?)
+    tokens.insert_token(make_test_token(r"space.inset.$root", .Some("dimension"), jparse(r#"{"value":8,"unit":"px"}"#)?)?)
+    tokens.insert_token(make_test_token("space.md", .Some("dimension"), jparse(r#"{"value":4,"unit":"px"}"#)?)?)
+    tokens.insert_token(make_test_token("space.scale.ratio", .Some("number"), jparse("1.5")?)?)
+    tokens.insert_token(make_test_token("brand", .Some("fontFamily"), jparse(r#""Inter""#)?)?)
+    tokens.insert_token(make_test_token("ink", .Some("color"), jparse(r#"{"colorSpace":"srgb","components":[0,0,0]}"#)?)?)
+    tokens
+}
+
+test "get_as converts the token at a path" {
+    let tokens = sample_resolved_tokens()?
+    let md: bdtcg.Dimension = tokens.get_as<bdtcg.Dimension>("space.md")?
+    assert md == bdtcg.Dimension { value: 4.0, unit: .Px }
+    assert tokens.get_as<f64>("space.scale.ratio")? == 1.5
+    assert tokens.get_as<str>("brand")? == "Inter"
+    assert tokens.get_as<bdtcg.Color>("ink")?.alpha == 1.0
+    assert tokens.get_as<bdtcg.Dimension>(r"space.inset.$root")?.value == 8.0
+    assert tokens.get_as<bdtcg.TypedValue>("space.sm")? is .Dimension { .. }
+}
+
+test "get_as names a missing path" {
+    let tokens = sample_resolved_tokens()?
+    let paths: [str; 4] = ["space.lg", "space", "", "space.sm.value"]
+    for path in paths {
+        let err = try {
+            let _ = tokens.get_as<bdtcg.Dimension>(path)?
+            assert false
+            return
+        } catch {
+            e => e,
+        }
+        assert err == .Projection { path: path.clone(), message: "required token is missing" }
+    }
+    let err = try {
+        let _ = tokens.get_as<bdtcg.Dimension>("space.lg")?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert err.to_str() == "projection `space.lg`: required token is missing"
+}
+
+test "get_as reports a wrong shape as the conversion does" {
+    let tokens = sample_resolved_tokens()?
+    let num_err = try {
+        let _ = tokens.get_as<f64>("space.sm")?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert num_err == .Projection { path: "space.sm", message: "expected numeric value" }
+
+    let col_err = try {
+        let _ = tokens.get_as<bdtcg.Color>("brand")?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert col_err == .Projection { path: "brand", message: "expected a color value" }
+}
+
+test "children lists direct tokens and subgroups in resolution order" {
+    let tokens = sample_resolved_tokens()?
+    let .Some(space) = tokens.children("space") else { assert false; return }
+    assert space.len() == 4
+    assert space[0] is .Token { .. } && space[0].name() == "sm"
+    assert space[1] is .Group { .. } && space[1].name() == "inset"
+    assert space[2] is .Token { .. } && space[2].name() == "md"
+    match space[3] {
+        .Group { group } => {
+            assert group.path == "space.scale"
+            assert group.token_type == .Some("number")
+        }
+        _ => assert false,
+    }
+
+    let .Some(root) = tokens.children("") else { assert false; return }
+    assert root.len() == 3
+    assert root[0] is .Group { .. } && root[0].name() == "space"
+    assert root[1] is .Token { .. } && root[1].name() == "brand"
+    assert root[2] is .Token { .. } && root[2].name() == "ink"
+
+    let .Some(inset) = tokens.children("space.inset") else { assert false; return }
+    assert inset.len() == 2
+    assert inset[0] is .Token { .. } && inset[0].name() == "card"
+    assert inset[1] is .Token { .. } && inset[1].name() == r"$root"
+    assert inset[1].path() == r"space.inset.$root"
+}
+
+test "children of a token or an unknown path is none" {
+    let tokens = sample_resolved_tokens()?
+    assert tokens.children("space.sm") == .None
+    assert tokens.children("space.lg") == .None
+    assert tokens.children("spa") == .None
+    assert tokens.children("space.") == .None
+    assert bdtcg.ResolvedTokens.default().children("") == .None
+}

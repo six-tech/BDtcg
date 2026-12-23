@@ -1,0 +1,101 @@
+namespace bdtcg.tests
+
+// Foundation tests from `resource_id_portability.rs`.
+// Runtime-method assertions handed off to `core-resolver`:
+// - DtcgRuntime.{set_root,provide_json,contains_document,replace_json,remove_document,from_json}
+//   checks in `ids_with_fragments_are_rejected_everywhere_an_id_is_named`.
+
+priv fn assert_parse_invalid_id(id: str) {
+    let err = try {
+        let _ = bdtcg.ResourceId.parse(id)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert err is .InvalidResourceId { .. }
+}
+
+priv fn assert_resolve_invalid_id(parent: bdtcg.ResourceId, input: str) {
+    let err = try {
+        let _ = parent.resolve(input)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert err is .InvalidResourceId { .. }
+}
+
+test "ids with fragments are rejected by ResourceId parse" {
+    let ids: [str; 3] = ["tokens.json#/colors", "tokens.json#", "#/colors"]
+    for id in ids {
+        assert_parse_invalid_id(id)
+    }
+}
+
+test "references keep their fragments" {
+    let parent = bdtcg.ResourceId.parse("themes/root.json")?
+    let reference = parent.resolve("palette.json#/colors/primary")?
+    assert reference.resource_id().as_str() == "themes/palette.json"
+    assert reference.fragment() == .Some("/colors/primary")
+    assert parent.resolve("#/sets/base")?.resource_id() == parent
+}
+
+test "non portable segments are rejected" {
+    let rejected: [str; 25] = [
+        "nul\0.json",
+        "a/b\x01.json",
+        "tab\t.json",
+        "line\n.json",
+        "del\x7f.json",
+        "a<b.json",
+        "a>b.json",
+        "a\"b.json",
+        "a|b.json",
+        "what?.json",
+        "star*.json",
+        "trailing.",
+        "dir./file.json",
+        "trailing ",
+        "dir /file.json",
+        "...",
+        "CON",
+        "con.json",
+        "Prn.tokens.json",
+        "aux",
+        "themes/NUL.json",
+        "COM1",
+        "com9.json",
+        "LPT1.txt",
+        "lpt9",
+    ]
+    let parent = bdtcg.ResourceId.parse("themes/root.json")?
+    for id in rejected {
+        assert_parse_invalid_id(id)
+        assert_resolve_invalid_id(parent, id)
+        assert_resolve_invalid_id(parent, "$id#/x")
+    }
+}
+
+test "portable ids keep working" {
+    let cases: [(str, str); 12] = [
+        ("tokens.json", "tokens.json"),
+        ("themes/base/root.json", "themes/base/root.json"),
+        ("themes/../shared/palette.json", "shared/palette.json"),
+        ("ünïcödé/файл.json", "ünïcödé/файл.json"),
+        ("console.json", "console.json"),
+        ("com0.json", "com0.json"),
+        ("com10.json", "com10.json"),
+        ("lpt.json", "lpt.json"),
+        ("connection/aux-tokens.json", "connection/aux-tokens.json"),
+        (".hidden.json", ".hidden.json"),
+        ("with space.json", "with space.json"),
+        ("percent%20.json", "percent%20.json"),
+    ]
+    for c in cases {
+        assert bdtcg.ResourceId.parse(c.0)?.as_str() == c.1
+    }
+    let parent = bdtcg.ResourceId.parse("themes/base/root.json")?
+    assert parent.resolve("../shared/palette.json")?.resource_id().as_str() == "themes/shared/palette.json"
+}

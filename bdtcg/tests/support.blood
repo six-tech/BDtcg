@@ -1,0 +1,129 @@
+namespace bdtcg.tests
+
+// Shared test harness helpers for `bdtcg/tests/`.
+// All disk access uses `std.sys.Fs` (`provide { std.sys.SystemFs }` at test sites);
+// `bdtcg/src/` remains strictly `caps: []`.
+
+/// Resolves the root directory of the vendored DTCG 2025.10 test suite relative
+/// to whichever workspace directory `blood test` runs from.
+pub fn find_dtcg_suite_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let candidates: [str; 3] = [
+        "BDtcg/bdtcg/tests/fixtures/dtcg-test-suite/2025.10",
+        "bdtcg/tests/fixtures/dtcg-test-suite/2025.10",
+        "tests/fixtures/dtcg-test-suite/2025.10",
+    ]
+    for candidate in candidates {
+        if (std.sys.Fs.exists("$candidate/format/manifest.json") ?? false) {
+            return candidate.clone()
+        }
+    }
+    fail std.sys.IoError { kind: .NotFound, path: "2025.10" }
+}
+
+/// Reads a UTF-8 file to `str`.
+pub fn read_to_string(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+/// Reads raw bytes of a file.
+pub fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(path)?
+}
+
+/// Lists direct entries of `dir` as `(joined_path, is_dir)`.
+pub fn read_dir(dir: str) -> Vec<(str, bool)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    let out: Vec<(str, bool)> = Vec.with_capacity<(str, bool)>(entries.len())
+    for entry in entries {
+        let joined = std.path.join(dir, entry.name)
+        let is_dir = entry.kind is .Dir
+        out.push((joined, is_dir))
+    }
+    out
+}
+
+/// Recursively collects every regular file path under `root` (sorted by traversal order).
+pub fn collect_files_recursive(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stack: Vec<str> = [root.clone()]
+    let files: Vec<str> = []
+    loop {
+        let dir = stack.pop() catch { std.NotFound { .. } => break }
+        let entries = read_dir(dir)?
+        for entry in entries {
+            if entry.1 {
+                stack.push(entry.0.clone())
+            } else {
+                files.push(entry.0.clone())
+            }
+        }
+    }
+    files.sort_by { a, b => std.text.cmp(a, b) }
+    files
+}
+
+/// Returns the number of `\r` (0x0D) bytes in `bytes`.
+pub fn count_cr_bytes(bytes: [u8]) -> u64 {
+    let count: u64 = 0
+    for b in bytes {
+        if b == '\r' {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Asserts that `bytes` contains zero `\r` bytes (LF-only invariant).
+pub fn assert_lf_only(_path: str, bytes: [u8]) {
+    let cr = count_cr_bytes(bytes)
+    assert cr == 0
+}
+
+/// Monotonic wall-clock stopwatch backed by `std.time.Timer`.
+@derive(Copy)
+pub struct Stopwatch {
+    priv timer: std.time.Timer
+}
+
+pub fn Stopwatch.start() -> Stopwatch needs { std.sys.Clock } {
+    Stopwatch { timer: std.time.Timer.start() }
+}
+
+pub fn Stopwatch.elapsed_ms(sw: Stopwatch) -> u64 needs { std.sys.Clock } {
+    sw.timer.elapsed_ms()
+}
+
+pub fn Stopwatch.elapsed_ns(sw: Stopwatch) -> u64 needs { std.sys.Clock } {
+    sw.timer.elapsed_ns()
+}
+
+/// Parses JSON literal text in tests (failing the test on invalid JSON).
+pub fn jparse(text: str) -> std.json.Value fails { std.json.Bad } {
+    bdtcg.parse_json_last_wins(text)?
+}
+
+/// Constructs a test `ResolvedToken` with defaults matching DTCG resolution.
+pub fn make_test_token(path: str, token_type: Option<str>, value: std.json.Value) -> bdtcg.ResolvedToken fails { bdtcg.DtcgError } {
+    let src = bdtcg.ResourceId.parse("tokens.json")?
+    bdtcg.ResolvedToken {
+        path: path.clone(),
+        token_type: token_type.clone(),
+        authored_value: value.clone(),
+        value: value.clone(),
+        snapshot: .None,
+        extensions: .Null,
+        description: .None,
+        deprecated: .NotDeprecated,
+        source: src,
+    }
+}
+
+/// Constructs a test `ResolvedGroup` with no metadata except `token_type`.
+pub fn make_test_group(path: str, token_type: Option<str>) -> bdtcg.ResolvedGroup {
+    bdtcg.ResolvedGroup {
+        path: path.clone(),
+        token_type: token_type.clone(),
+        description: .None,
+        deprecated: .None,
+        extensions: .Null,
+    }
+}

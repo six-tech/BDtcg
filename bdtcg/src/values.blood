@@ -1,0 +1,961 @@
+namespace bdtcg
+
+// Typed Blood models of resolved DTCG 2025.10 values and opt-in extensions.
+
+/// The 14 color spaces of the DTCG Color module (Color §4.2).
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum ColorSpace {
+    Srgb
+    SrgbLinear
+    Hsl
+    Hwb
+    Lab
+    Lch
+    Oklab
+    Oklch
+    DisplayP3
+    A98Rgb
+    ProphotoRgb
+    Rec2020
+    XyzD65
+    XyzD50
+}
+
+pub const ALL_COLOR_SPACES: [ColorSpace; 14] = [
+    .Srgb,
+    .SrgbLinear,
+    .Hsl,
+    .Hwb,
+    .Lab,
+    .Lch,
+    .Oklab,
+    .Oklch,
+    .DisplayP3,
+    .A98Rgb,
+    .ProphotoRgb,
+    .Rec2020,
+    .XyzD65,
+    .XyzD50,
+]
+
+pub fn ColorSpace.name(me: ColorSpace) -> str {
+    match me {
+        .Srgb => "srgb",
+        .SrgbLinear => "srgb-linear",
+        .Hsl => "hsl",
+        .Hwb => "hwb",
+        .Lab => "lab",
+        .Lch => "lch",
+        .Oklab => "oklab",
+        .Oklch => "oklch",
+        .DisplayP3 => "display-p3",
+        .A98Rgb => "a98-rgb",
+        .ProphotoRgb => "prophoto-rgb",
+        .Rec2020 => "rec2020",
+        .XyzD65 => "xyz-d65",
+        .XyzD50 => "xyz-d50",
+    }
+}
+
+pub fn ColorSpace.from_name(name: str) -> Option<ColorSpace> {
+    for space in ALL_COLOR_SPACES {
+        if space.name() == name {
+            return .Some(space)
+        }
+    }
+    .None
+}
+
+/// One color component: a number, or the `"none"` keyword.
+@derive(Copy, std.Eq, std.Show)
+pub enum Component {
+    Number { value: f64 }
+    None
+}
+
+/// A `color` value.
+@derive(std.Eq, std.Show)
+pub struct Color {
+    pub color_space: ColorSpace
+    pub components: [Component; 3]
+    pub alpha: f64
+    pub hex: Option<str>
+}
+
+/// The unit of a `dimension`.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum DimensionUnit {
+    Px
+    Rem
+}
+
+/// A `dimension` value.
+@derive(Copy, std.Eq, std.Show)
+pub struct Dimension {
+    pub value: f64
+    pub unit: DimensionUnit
+}
+
+pub fn Dimension.to_px(me: Dimension, rem_base: f64) -> f64 {
+    match me.unit {
+        .Px => me.value,
+        .Rem => me.value * rem_base,
+    }
+}
+
+/// The unit of a `duration`.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum DurationUnit {
+    Ms
+    S
+}
+
+/// A `duration` value.
+@derive(Copy, std.Eq, std.Show)
+pub struct Duration {
+    pub value: f64
+    pub unit: DurationUnit
+}
+
+pub fn Duration.to_millis(me: Duration) -> f64 {
+    match me.unit {
+        .Ms => me.value,
+        .S => me.value * 1000.0,
+    }
+}
+
+/// A `fontFamily` value: one name, or names in fallback order.
+@derive(std.Eq, std.Show)
+pub struct FontFamily {
+    pub names: Vec<str>
+}
+
+/// A `fontWeight` value in `[1, 1000]`. Keywords map to numeric weights.
+@derive(Copy, std.Eq, std.Show)
+pub struct FontWeight {
+    pub value: f64
+}
+
+/// Returns the numeric weight of a DTCG font-weight keyword (Format §8.4).
+pub fn FontWeight.keyword(name: str) -> Option<f64> {
+    if name == "thin" || name == "hairline" {
+        .Some(100.0)
+    } else if name == "extra-light" || name == "ultra-light" {
+        .Some(200.0)
+    } else if name == "light" {
+        .Some(300.0)
+    } else if name == "normal" || name == "regular" || name == "book" {
+        .Some(400.0)
+    } else if name == "medium" {
+        .Some(500.0)
+    } else if name == "semi-bold" || name == "demi-bold" {
+        .Some(600.0)
+    } else if name == "bold" {
+        .Some(700.0)
+    } else if name == "extra-bold" || name == "ultra-bold" {
+        .Some(800.0)
+    } else if name == "black" || name == "heavy" {
+        .Some(900.0)
+    } else if name == "extra-black" || name == "ultra-black" {
+        .Some(950.0)
+    } else {
+        .None
+    }
+}
+
+/// A `cubicBezier` value: `[x1, y1, x2, y2]`.
+@derive(Copy, std.Eq, std.Show)
+pub struct CubicBezier {
+    pub points: [f64; 4]
+}
+
+/// A predefined `strokeStyle` keyword.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum LineStyle {
+    Solid
+    Dashed
+    Dotted
+    Double
+    Groove
+    Ridge
+    Outset
+    Inset
+}
+
+/// The `lineCap` of a dashed `strokeStyle`.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum LineCap {
+    Round
+    Butt
+    Square
+}
+
+/// A `strokeStyle` value: a keyword or a dash pattern.
+@derive(std.Eq, std.Show)
+pub enum StrokeStyle {
+    Style { style: LineStyle }
+    Dashes { dash_array: Vec<Dimension>, line_cap: LineCap }
+}
+
+/// A `border` value.
+@derive(std.Eq, std.Show)
+pub struct Border {
+    pub color: Color
+    pub width: Dimension
+    pub style: StrokeStyle
+}
+
+/// A `transition` value.
+@derive(Copy, std.Eq, std.Show)
+pub struct Transition {
+    pub duration: Duration
+    pub delay: Duration
+    pub timing_function: CubicBezier
+}
+
+/// One layer of a `shadow`.
+@derive(std.Eq, std.Show)
+pub struct ShadowLayer {
+    pub color: Color
+    pub offset_x: Dimension
+    pub offset_y: Dimension
+    pub blur: Dimension
+    pub spread: Dimension
+    pub inset: bool
+}
+
+/// A `shadow` value: its layers (one for a single shadow object).
+@derive(std.Eq, std.Show)
+pub struct Shadow {
+    pub layers: Vec<ShadowLayer>
+}
+
+/// One stop of a `gradient`.
+@derive(std.Eq, std.Show)
+pub struct GradientStop {
+    pub color: Color
+    pub position: f64
+}
+
+/// A `gradient` value.
+@derive(std.Eq, std.Show)
+pub struct Gradient {
+    pub stops: Vec<GradientStop>
+}
+
+/// A typography `lineHeight`: multiplier or opt-in dimension.
+@derive(Copy, std.Eq, std.Show)
+pub enum LineHeight {
+    Multiplier { value: f64 }
+    Dimension { value: Dimension }
+}
+
+/// A `typography` value.
+@derive(std.Eq, std.Show)
+pub struct Typography {
+    pub font_family: FontFamily
+    pub font_size: Dimension
+    pub font_weight: FontWeight
+    pub letter_spacing: Dimension
+    pub line_height: LineHeight
+}
+
+/// The kind of a blur effect.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum BlurKind {
+    Layer
+    Background
+}
+
+/// A `dxn.dtcg.blur` value (`ValueExtensions.blur`).
+@derive(Copy, std.Eq, std.Show)
+pub struct Blur {
+    pub kind: BlurKind
+    pub radius: Dimension
+}
+
+/// A resolved value converted by its DTCG type (16 variants).
+@derive(std.Eq, std.Show)
+pub enum TypedValue {
+    Color { value: Color }
+    Dimension { value: Dimension }
+    FontFamily { value: FontFamily }
+    FontWeight { value: FontWeight }
+    Duration { value: Duration }
+    CubicBezier { value: CubicBezier }
+    Number { value: f64 }
+    StrokeStyle { value: StrokeStyle }
+    Border { value: Border }
+    Transition { value: Transition }
+    Shadow { value: Shadow }
+    Gradient { value: Gradient }
+    Typography { value: Typography }
+    Blur { value: Blur }
+    String { value: str }
+    Boolean { value: bool }
+}
+
+/// Validates `value` as `token_type` with `extensions`, then converts it.
+pub fn TypedValue.from_resolved(token_type: str, value: std.json.Value, extensions: ValueExtensions) -> TypedValue fails { ValueValidationError } {
+    validate_value_with(token_type, value, extensions)?
+    let .Some(kind) = TokenType.from_name(token_type) else {
+        fail .UnsupportedType { token_type: token_type.clone() }
+    }
+    match kind {
+        .Color => .Color { value: parse_color_unchecked(value) },
+        .Dimension => .Dimension { value: parse_dimension_unchecked(value) },
+        .FontFamily => .FontFamily { value: parse_font_family_unchecked(value) },
+        .FontWeight => .FontWeight { value: parse_font_weight_unchecked(value) },
+        .Duration => .Duration { value: parse_duration_unchecked(value) },
+        .CubicBezier => .CubicBezier { value: parse_cubic_bezier_unchecked(value) },
+        .Number => .Number { value: req_f64(value) },
+        .StrokeStyle => .StrokeStyle { value: parse_stroke_style_unchecked(value) },
+        .Border => .Border { value: parse_border_unchecked(value) },
+        .Transition => .Transition { value: parse_transition_unchecked(value) },
+        .Shadow => .Shadow { value: parse_shadow_unchecked(value) },
+        .Gradient => .Gradient { value: parse_gradient_unchecked(value) },
+        .Typography => .Typography { value: parse_typography_unchecked(value) },
+        .Blur => .Blur { value: parse_blur_unchecked(value) },
+        .String => .String { value: req_str(value) },
+        .Boolean => .Boolean { value: value.as_bool() ?? false },
+    }
+}
+
+/// The token type this value was converted by.
+pub fn TypedValue.token_type(me: TypedValue) -> TokenType {
+    match me {
+        .Color { .. } => .Color,
+        .Dimension { .. } => .Dimension,
+        .FontFamily { .. } => .FontFamily,
+        .FontWeight { .. } => .FontWeight,
+        .Duration { .. } => .Duration,
+        .CubicBezier { .. } => .CubicBezier,
+        .Number { .. } => .Number,
+        .StrokeStyle { .. } => .StrokeStyle,
+        .Border { .. } => .Border,
+        .Transition { .. } => .Transition,
+        .Shadow { .. } => .Shadow,
+        .Gradient { .. } => .Gradient,
+        .Typography { .. } => .Typography,
+        .Blur { .. } => .Blur,
+        .String { .. } => .String,
+        .Boolean { .. } => .Boolean,
+    }
+}
+
+/// Converts the resolved value by the token's effective type under `extensions`.
+pub fn ResolvedToken.typed(me: ResolvedToken, extensions: ValueExtensions) -> TypedValue fails { DtcgError } {
+    let .Some(token_type) = me.token_type else {
+        fail projection_error(me, "token has no DTCG type")
+    }
+    TypedValue.from_resolved(token_type, me.value, extensions) catch {
+        e => fail projection_error(me, e.to_str()),
+    }
+}
+
+priv fn projection_error(token: ResolvedToken, message: str) -> DtcgError {
+    .Projection { path: token.path.clone(), message: message.clone() }
+}
+
+priv fn req_field(obj: std.json.Value, key: str) -> view std.json.Value {
+    match obj.get_view(key) {
+        .Some(v) => v,
+        .None => {
+            assert false
+            obj
+        }
+    }
+}
+
+priv fn req_f64(v: std.json.Value) -> f64 {
+    v.as_f64() ?? 0.0
+}
+
+priv fn req_str(v: std.json.Value) -> str {
+    v.as_str() ?? ""
+}
+
+priv fn parse_component(v: std.json.Value) -> Component {
+    match v.as_f64() {
+        .Some(n) => .Number { value: n },
+        .None => .None,
+    }
+}
+
+priv fn parse_color_unchecked(value: std.json.Value) -> Color {
+    let space_name = req_str(req_field(value, "colorSpace"))
+    let color_space = ColorSpace.from_name(space_name) ?? .Srgb
+    let comps_val = req_field(value, "components")
+    let c0: Component = .None
+    let c1: Component = .None
+    let c2: Component = .None
+    match comps_val {
+        .List { items } => {
+            c0 = parse_component(std.buf.get<std.json.Value>(items, 0))
+            c1 = parse_component(std.buf.get<std.json.Value>(items, 1))
+            c2 = parse_component(std.buf.get<std.json.Value>(items, 2))
+        }
+        _ => {}
+    }
+    let alpha = match value.get_view("alpha") {
+        .Some(a) => req_f64(a),
+        .None => 1.0,
+    }
+    let hex: Option<str> = match value.get_view("hex") {
+        .Some(h) => h.as_str(),
+        .None => Option.None,
+    }
+    Color {
+        color_space,
+        components: [c0, c1, c2],
+        alpha,
+        hex,
+    }
+}
+
+priv fn parse_dimension_unchecked(value: std.json.Value) -> Dimension {
+    let unit_str = req_str(req_field(value, "unit"))
+    Dimension {
+        value: req_f64(req_field(value, "value")),
+        unit: if unit_str == "px" { .Px } else { .Rem },
+    }
+}
+
+priv fn parse_duration_unchecked(value: std.json.Value) -> Duration {
+    let unit_str = req_str(req_field(value, "unit"))
+    Duration {
+        value: req_f64(req_field(value, "value")),
+        unit: if unit_str == "ms" { .Ms } else { .S },
+    }
+}
+
+priv fn parse_font_family_unchecked(value: std.json.Value) -> FontFamily {
+    let names: Vec<str> = []
+    match value {
+        .List { items } => {
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                names.push(req_str(std.buf.get<std.json.Value>(items, i)))
+            }
+        }
+        _ => names.push(req_str(value)),
+    }
+    FontFamily { names }
+}
+
+priv fn parse_font_weight_unchecked(value: std.json.Value) -> FontWeight {
+    match value.as_f64() {
+        .Some(n) => FontWeight { value: n },
+        .None => FontWeight { value: FontWeight.keyword(req_str(value)) ?? 400.0 },
+    }
+}
+
+priv fn parse_cubic_bezier_unchecked(value: std.json.Value) -> CubicBezier {
+    match value {
+        .List { items } => CubicBezier {
+            points: [
+                req_f64(std.buf.get<std.json.Value>(items, 0)),
+                req_f64(std.buf.get<std.json.Value>(items, 1)),
+                req_f64(std.buf.get<std.json.Value>(items, 2)),
+                req_f64(std.buf.get<std.json.Value>(items, 3)),
+            ],
+        },
+        _ => CubicBezier { points: [0.0, 0.0, 0.0, 0.0] },
+    }
+}
+
+priv fn parse_line_style(keyword: str) -> LineStyle {
+    if keyword == "solid" {
+        .Solid
+    } else if keyword == "dashed" {
+        .Dashed
+    } else if keyword == "dotted" {
+        .Dotted
+    } else if keyword == "double" {
+        .Double
+    } else if keyword == "groove" {
+        .Groove
+    } else if keyword == "ridge" {
+        .Ridge
+    } else if keyword == "outset" {
+        .Outset
+    } else {
+        .Inset
+    }
+}
+
+priv fn parse_stroke_style_unchecked(value: std.json.Value) -> StrokeStyle {
+    match value.as_str_view() {
+        .Some(keyword) => return .Style { style: parse_line_style(keyword) },
+        .None => {}
+    }
+    let dash_array: Vec<Dimension> = []
+    match req_field(value, "dashArray") {
+        .List { items } => {
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                dash_array.push(parse_dimension_unchecked(std.buf.get<std.json.Value>(items, i)))
+            }
+        }
+        _ => {}
+    }
+    let cap_str = req_str(req_field(value, "lineCap"))
+    let line_cap: LineCap = if cap_str == "round" {
+        .Round
+    } else if cap_str == "butt" {
+        .Butt
+    } else {
+        .Square
+    }
+    .Dashes { dash_array, line_cap }
+}
+
+priv fn parse_border_unchecked(value: std.json.Value) -> Border {
+    Border {
+        color: parse_color_unchecked(req_field(value, "color")),
+        width: parse_dimension_unchecked(req_field(value, "width")),
+        style: parse_stroke_style_unchecked(req_field(value, "style")),
+    }
+}
+
+priv fn parse_transition_unchecked(value: std.json.Value) -> Transition {
+    Transition {
+        duration: parse_duration_unchecked(req_field(value, "duration")),
+        delay: parse_duration_unchecked(req_field(value, "delay")),
+        timing_function: parse_cubic_bezier_unchecked(req_field(value, "timingFunction")),
+    }
+}
+
+priv fn parse_shadow_layer_unchecked(value: std.json.Value) -> ShadowLayer {
+    let inset = match value.get_view("inset") {
+        .Some(ins) => ins.as_bool() ?? false,
+        .None => false,
+    }
+    ShadowLayer {
+        color: parse_color_unchecked(req_field(value, "color")),
+        offset_x: parse_dimension_unchecked(req_field(value, "offsetX")),
+        offset_y: parse_dimension_unchecked(req_field(value, "offsetY")),
+        blur: parse_dimension_unchecked(req_field(value, "blur")),
+        spread: parse_dimension_unchecked(req_field(value, "spread")),
+        inset,
+    }
+}
+
+priv fn parse_shadow_unchecked(value: std.json.Value) -> Shadow {
+    let layers: Vec<ShadowLayer> = []
+    match value {
+        .List { items } => {
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                layers.push(parse_shadow_layer_unchecked(std.buf.get<std.json.Value>(items, i)))
+            }
+        }
+        _ => layers.push(parse_shadow_layer_unchecked(value)),
+    }
+    Shadow { layers }
+}
+
+priv fn parse_gradient_unchecked(value: std.json.Value) -> Gradient {
+    let stops: Vec<GradientStop> = []
+    match value {
+        .List { items } => {
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                let stop = std.buf.get<std.json.Value>(items, i)
+                stops.push(GradientStop {
+                    color: parse_color_unchecked(req_field(stop, "color")),
+                    position: std.f64.clamp(req_f64(req_field(stop, "position")), 0.0, 1.0),
+                })
+            }
+        }
+        _ => {}
+    }
+    Gradient { stops }
+}
+
+priv fn parse_typography_unchecked(value: std.json.Value) -> Typography {
+    let lh_val = req_field(value, "lineHeight")
+    let line_height: LineHeight = match lh_val.as_f64() {
+        .Some(m) => .Multiplier { value: m },
+        .None => .Dimension { value: parse_dimension_unchecked(lh_val) },
+    }
+    Typography {
+        font_family: parse_font_family_unchecked(req_field(value, "fontFamily")),
+        font_size: parse_dimension_unchecked(req_field(value, "fontSize")),
+        font_weight: parse_font_weight_unchecked(req_field(value, "fontWeight")),
+        letter_spacing: parse_dimension_unchecked(req_field(value, "letterSpacing")),
+        line_height,
+    }
+}
+
+priv fn parse_blur_unchecked(value: std.json.Value) -> Blur {
+    let k = req_str(req_field(value, "kind"))
+    Blur {
+        kind: if k == "layer" { .Layer } else { .Background },
+        radius: parse_dimension_unchecked(req_field(value, "radius")),
+    }
+}
+
+// DTCG JSON serialization (`to_json`) and validated deserialization (`from_json`).
+
+/// The DTCG JSON form of this color (`alpha` emitted only when not `1.0`).
+pub fn Color.to_json(me: Color) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("colorSpace", .Str { value: me.color_space.name() })
+    let comps: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(3)
+    for c in me.components {
+        match c {
+            .Number { value } => comps.push(json_number(value)),
+            .None => comps.push(.Str { value: "none" }),
+        }
+    }
+    obj.push("components", json_list_from_vec(move comps))
+    if me.alpha != 1.0 {
+        obj.push("alpha", json_number(me.alpha))
+    }
+    match me.hex {
+        .Some(h) => obj.push("hex", .Str { value: h.clone() }),
+        .None => {}
+    }
+    obj.finish()
+}
+
+pub fn Color.from_json(value: std.json.Value) -> Color fails { ValueValidationError } {
+    validate_value_with("color", value, ValueExtensions.all())?
+    parse_color_unchecked(value)
+}
+
+pub fn Dimension.to_json(me: Dimension) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("value", json_number(me.value))
+    obj.push("unit", .Str { value: match me.unit { .Px => "px", .Rem => "rem" } })
+    obj.finish()
+}
+
+pub fn Dimension.from_json(value: std.json.Value) -> Dimension fails { ValueValidationError } {
+    validate_value_with("dimension", value, ValueExtensions.all())?
+    parse_dimension_unchecked(value)
+}
+
+pub fn Duration.to_json(me: Duration) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("value", json_number(me.value))
+    obj.push("unit", .Str { value: match me.unit { .Ms => "ms", .S => "s" } })
+    obj.finish()
+}
+
+pub fn Duration.from_json(value: std.json.Value) -> Duration fails { ValueValidationError } {
+    validate_value_with("duration", value, ValueExtensions.all())?
+    parse_duration_unchecked(value)
+}
+
+pub fn CubicBezier.to_json(me: CubicBezier) -> std.json.Value {
+    let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(4)
+    for p in me.points {
+        items.push(json_number(p))
+    }
+    json_list_from_vec(move items)
+}
+
+pub fn CubicBezier.from_json(value: std.json.Value) -> CubicBezier fails { ValueValidationError } {
+    validate_value_with("cubicBezier", value, ValueExtensions.all())?
+    parse_cubic_bezier_unchecked(value)
+}
+
+pub fn FontFamily.to_json(me: FontFamily) -> std.json.Value {
+    if me.names.len() == 1 {
+        return .Str { value: me.names[0].clone() }
+    }
+    json_str_list(me.names)
+}
+
+pub fn FontFamily.from_json(value: std.json.Value) -> FontFamily fails { ValueValidationError } {
+    validate_value_with("fontFamily", value, ValueExtensions.all())?
+    parse_font_family_unchecked(value)
+}
+
+pub fn FontWeight.to_json(me: FontWeight) -> std.json.Value {
+    json_number(me.value)
+}
+
+pub fn FontWeight.from_json(value: std.json.Value) -> FontWeight fails { ValueValidationError } {
+    validate_value_with("fontWeight", value, ValueExtensions.all())?
+    parse_font_weight_unchecked(value)
+}
+
+pub fn StrokeStyle.to_json(me: StrokeStyle) -> std.json.Value {
+    match me {
+        .Style { style } => .Str {
+            value: match style {
+                .Solid => "solid",
+                .Dashed => "dashed",
+                .Dotted => "dotted",
+                .Double => "double",
+                .Groove => "groove",
+                .Ridge => "ridge",
+                .Outset => "outset",
+                .Inset => "inset",
+            },
+        },
+        .Dashes { dash_array, line_cap } => {
+            let dashes: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(dash_array.len())
+            for d in dash_array {
+                dashes.push(d.to_json())
+            }
+            let obj = std.json.object()
+            obj.push("dashArray", json_list_from_vec(move dashes))
+            obj.push("lineCap", .Str {
+                value: match line_cap {
+                    .Round => "round",
+                    .Butt => "butt",
+                    .Square => "square",
+                },
+            })
+            obj.finish()
+        }
+    }
+}
+
+pub fn StrokeStyle.from_json(value: std.json.Value) -> StrokeStyle fails { ValueValidationError } {
+    validate_value_with("strokeStyle", value, ValueExtensions.all())?
+    parse_stroke_style_unchecked(value)
+}
+
+pub fn Border.to_json(me: Border) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("color", me.color.to_json())
+    obj.push("width", me.width.to_json())
+    obj.push("style", me.style.to_json())
+    obj.finish()
+}
+
+pub fn Border.from_json(value: std.json.Value) -> Border fails { ValueValidationError } {
+    validate_value_with("border", value, ValueExtensions.all())?
+    parse_border_unchecked(value)
+}
+
+pub fn Transition.to_json(me: Transition) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("duration", me.duration.to_json())
+    obj.push("delay", me.delay.to_json())
+    obj.push("timingFunction", me.timing_function.to_json())
+    obj.finish()
+}
+
+pub fn Transition.from_json(value: std.json.Value) -> Transition fails { ValueValidationError } {
+    validate_value_with("transition", value, ValueExtensions.all())?
+    parse_transition_unchecked(value)
+}
+
+pub fn ShadowLayer.to_json(me: ShadowLayer) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("color", me.color.to_json())
+    obj.push("offsetX", me.offset_x.to_json())
+    obj.push("offsetY", me.offset_y.to_json())
+    obj.push("blur", me.blur.to_json())
+    obj.push("spread", me.spread.to_json())
+    if me.inset {
+        obj.push("inset", .Bool { value: true })
+    }
+    obj.finish()
+}
+
+pub fn Shadow.to_json(me: Shadow) -> std.json.Value {
+    if me.layers.len() == 1 {
+        return me.layers[0].to_json()
+    }
+    let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(me.layers.len())
+    for layer in me.layers {
+        items.push(layer.to_json())
+    }
+    json_list_from_vec(move items)
+}
+
+pub fn Shadow.from_json(value: std.json.Value) -> Shadow fails { ValueValidationError } {
+    validate_value_with("shadow", value, ValueExtensions.all())?
+    parse_shadow_unchecked(value)
+}
+
+pub fn Gradient.to_json(me: Gradient) -> std.json.Value {
+    let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(me.stops.len())
+    for stop in me.stops {
+        let obj = std.json.object()
+        obj.push("color", stop.color.to_json())
+        obj.push("position", json_number(stop.position))
+        items.push(obj.finish())
+    }
+    json_list_from_vec(move items)
+}
+
+pub fn Gradient.from_json(value: std.json.Value) -> Gradient fails { ValueValidationError } {
+    validate_value_with("gradient", value, ValueExtensions.all())?
+    parse_gradient_unchecked(value)
+}
+
+pub fn Typography.to_json(me: Typography) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("fontFamily", me.font_family.to_json())
+    obj.push("fontSize", me.font_size.to_json())
+    obj.push("fontWeight", me.font_weight.to_json())
+    obj.push("letterSpacing", me.letter_spacing.to_json())
+    obj.push("lineHeight", match me.line_height {
+        .Multiplier { value } => json_number(value),
+        .Dimension { value } => value.to_json(),
+    })
+    obj.finish()
+}
+
+pub fn Typography.from_json(value: std.json.Value) -> Typography fails { ValueValidationError } {
+    validate_value_with("typography", value, ValueExtensions.all())?
+    parse_typography_unchecked(value)
+}
+
+pub fn Blur.to_json(me: Blur) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("kind", .Str { value: match me.kind { .Layer => "layer", .Background => "background" } })
+    obj.push("radius", me.radius.to_json())
+    obj.finish()
+}
+
+pub fn Blur.from_json(value: std.json.Value) -> Blur fails { ValueValidationError } {
+    validate_value_with(BLUR_TYPE, value, ValueExtensions.all())?
+    parse_blur_unchecked(value)
+}
+
+// `FromDtcgValue` implementations for all typed models.
+
+priv fn expect_model_error(token: ResolvedToken, token_type: str) -> DtcgError {
+    projection_error(token, "expected a $token_type value")
+}
+
+impl FromDtcgValue for Color {
+    fn from_dtcg(token: ResolvedToken) -> Color fails { DtcgError } {
+        validate_value_with("color", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "color"),
+        }
+        parse_color_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Dimension {
+    fn from_dtcg(token: ResolvedToken) -> Dimension fails { DtcgError } {
+        validate_value_with("dimension", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "dimension"),
+        }
+        parse_dimension_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for FontFamily {
+    fn from_dtcg(token: ResolvedToken) -> FontFamily fails { DtcgError } {
+        validate_value_with("fontFamily", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "fontFamily"),
+        }
+        parse_font_family_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for FontWeight {
+    fn from_dtcg(token: ResolvedToken) -> FontWeight fails { DtcgError } {
+        validate_value_with("fontWeight", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "fontWeight"),
+        }
+        parse_font_weight_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Duration {
+    fn from_dtcg(token: ResolvedToken) -> Duration fails { DtcgError } {
+        validate_value_with("duration", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "duration"),
+        }
+        parse_duration_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for CubicBezier {
+    fn from_dtcg(token: ResolvedToken) -> CubicBezier fails { DtcgError } {
+        validate_value_with("cubicBezier", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "cubicBezier"),
+        }
+        parse_cubic_bezier_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for StrokeStyle {
+    fn from_dtcg(token: ResolvedToken) -> StrokeStyle fails { DtcgError } {
+        validate_value_with("strokeStyle", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "strokeStyle"),
+        }
+        parse_stroke_style_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Border {
+    fn from_dtcg(token: ResolvedToken) -> Border fails { DtcgError } {
+        validate_value_with("border", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "border"),
+        }
+        parse_border_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Transition {
+    fn from_dtcg(token: ResolvedToken) -> Transition fails { DtcgError } {
+        validate_value_with("transition", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "transition"),
+        }
+        parse_transition_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Shadow {
+    fn from_dtcg(token: ResolvedToken) -> Shadow fails { DtcgError } {
+        validate_value_with("shadow", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "shadow"),
+        }
+        parse_shadow_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Gradient {
+    fn from_dtcg(token: ResolvedToken) -> Gradient fails { DtcgError } {
+        validate_value_with("gradient", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "gradient"),
+        }
+        parse_gradient_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Typography {
+    fn from_dtcg(token: ResolvedToken) -> Typography fails { DtcgError } {
+        validate_value_with("typography", token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, "typography"),
+        }
+        parse_typography_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for Blur {
+    fn from_dtcg(token: ResolvedToken) -> Blur fails { DtcgError } {
+        validate_value_with(BLUR_TYPE, token.value, ValueExtensions.all()) catch {
+            _ => fail expect_model_error(token, BLUR_TYPE),
+        }
+        parse_blur_unchecked(token.value)
+    }
+}
+
+impl FromDtcgValue for LineHeight {
+    fn from_dtcg(token: ResolvedToken) -> LineHeight fails { DtcgError } {
+        match token.value.as_f64() {
+            .Some(m) => return .Multiplier { value: m },
+            .None => {}
+        }
+        validate_value_with("dimension", token.value, ValueExtensions.default()) catch {
+            _ => fail projection_error(token, "expected a number or dimension value"),
+        }
+        .Dimension { value: parse_dimension_unchecked(token.value) }
+    }
+}
+
+impl FromDtcgValue for TypedValue {
+    fn from_dtcg(token: ResolvedToken) -> TypedValue fails { DtcgError } {
+        token.typed(ValueExtensions.all())?
+    }
+}

@@ -1,0 +1,190 @@
+namespace bdtcg
+
+// A fragment-free, portable logical document id such as `themes/base.json`.
+// Callers can join it onto a base directory without re-validating it.
+@derive(std.Eq, std.Ord, std.Hash, std.Show)
+pub struct ResourceId {
+    priv value: str
+}
+
+/// A parsed reference relative to a `ResourceId`, keeping its fragment separate.
+@derive(std.Eq, std.Show)
+pub struct DocumentReference {
+    priv resource_id: ResourceId
+    priv fragment: Option<str>
+    priv original: str
+}
+
+/// Parses and canonicalizes a document id. Ids name whole documents, so a `#`
+/// fragment is rejected rather than dropped.
+pub fn ResourceId.parse(value: str) -> ResourceId fails { DtcgError } {
+    if value.is_empty() || value.contains("#") {
+        fail .InvalidResourceId { id: value.clone() }
+    }
+    ResourceId { value: normalize_resource_path(.None, value)? }
+}
+
+/// Resolves a reference (`path#/fragment`, or `#/fragment` for this document)
+/// relative to this id. The fragment is kept separately.
+pub fn ResourceId.resolve(me: ResourceId, value: str) -> DocumentReference fails { DtcgError } {
+    if value.is_empty() {
+        fail .InvalidResourceId { id: value.clone() }
+    }
+    let (path, fragment) = split_reference(value)?
+    let resolved_id = if path.is_empty() {
+        me.clone()
+    } else {
+        ResourceId { value: normalize_resource_path(.Some(me.value.clone()), path)? }
+    }
+    DocumentReference {
+        resource_id: resolved_id,
+        fragment,
+        original: value.clone(),
+    }
+}
+
+pub fn ResourceId.as_str(me: ResourceId) -> str {
+    me.value.clone()
+}
+
+pub fn ResourceId.as_view(me: ResourceId) -> view str {
+    me.value
+}
+
+pub fn DocumentReference.resource_id(me: DocumentReference) -> ResourceId {
+    me.resource_id.clone()
+}
+
+pub fn DocumentReference.resource_id_view(me: DocumentReference) -> view ResourceId {
+    me.resource_id
+}
+
+pub fn DocumentReference.fragment(me: DocumentReference) -> Option<str> {
+    me.fragment.clone()
+}
+
+pub fn DocumentReference.original(me: DocumentReference) -> str {
+    me.original.clone()
+}
+
+priv fn split_reference(value: str) -> (str, Option<str>) fails { DtcgError } {
+    let hash_count = value.count("#")
+    if hash_count == 0 {
+        return (value.clone(), .None)
+    }
+    if hash_count > 1 {
+        fail .InvalidPointer { pointer: value.clone() }
+    }
+    let pair = std.text.split_once(value, "#") catch {
+        std.NotFound { .. } => return (value.clone(), .None),
+    }
+    let path = pair.before
+    let frag = pair.after
+    if !frag.is_empty() && !frag.starts_with("/") {
+        fail .InvalidPointer { pointer: value.clone() }
+    }
+    validate_fragment(frag) catch {
+        DtcgError.InvalidPointer { .. } => fail .InvalidPointer { pointer: value.clone() },
+        _ => fail .InvalidPointer { pointer: value.clone() },
+    }
+    let kept_frag: Option<str> = if frag.is_empty() { .None } else { .Some(move frag) }
+    (move path, move kept_frag)
+}
+
+priv fn is_forbidden_path_byte(b: u8) -> bool {
+    b < 0x20
+        || b == 0x7f
+        || b == '\\'
+        || b == ':'
+        || b == '#'
+        || b == '<'
+        || b == '>'
+        || b == '"'
+        || b == '|'
+        || b == '?'
+        || b == '*'
+}
+
+priv fn has_forbidden_path_char(path: str) -> bool {
+    let n = path.len()
+    loop (i: u64 = 0) {
+        if i >= n {
+            break false
+        }
+        let b = path.byte(i)
+        if b < 0x80 {
+            if is_forbidden_path_byte(b) {
+                break true
+            }
+            continue(i + 1)
+        }
+        // Decode UTF-8 scalar to reject C1 control characters (U+0080..=U+009F).
+        let dec = std.text.decode_char_bounded(path, i, n)
+        if dec.c >= 0x80 && dec.c <= 0x9f {
+            break true
+        }
+        let step = if dec.len == 0 { 1 } else { dec.len }
+        continue(i + step)
+    }
+}
+
+/// Canonicalizes `path` relative to `parent`'s directory. Rejects:
+/// - leading `/`, any `\`, and `:` in any segment (drive letters, URI schemes, ADS);
+/// - `#`, control characters (NUL/C0/DEL/C1), and `< > " | ? *`;
+/// - empty and `.` segments, `..` above root, and segments ending in `.` or space;
+/// - Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`)
+///   in any case, with or without an extension.
+priv fn normalize_resource_path(parent: Option<str>, path: str) -> str fails { DtcgError } {
+    if path.starts_with("/") || has_forbidden_path_char(path) {
+        fail .InvalidResourceId { id: path.clone() }
+    }
+    let parts: Vec<str> = []
+    match parent {
+        .Some(p) => {
+            match try { Option.Some(std.text.rsplit_once(p, "/")?) } catch { std.NotFound { .. } => .None } {
+                .Some(pair) => {
+                    for seg in pair.before.split("/") {
+                        parts.push(seg.clone())
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." {
+            fail .InvalidResourceId { id: path.clone() }
+        } else if part == ".." {
+            let _ = parts.pop() catch {
+                std.NotFound { .. } => fail .InvalidResourceId { id: path.clone() },
+            }
+        } else {
+            let last = part.byte(part.len() - 1)
+            if last == '.' || last == ' ' || is_device_name(part) {
+                fail .InvalidResourceId { id: path.clone() }
+            }
+            parts.push(part.clone())
+        }
+    }
+    if parts.is_empty() {
+        fail .InvalidResourceId { id: path.clone() }
+    }
+    std.text.join(parts, "/")
+}
+
+/// Whether the segment's stem (before the first `.`) is a Windows reserved device name.
+priv fn is_device_name(segment: str) -> bool {
+    let stem = match try { Option.Some(std.text.split_once(segment, ".")?) } catch { std.NotFound { .. } => .None } {
+        .Some(pair) => std.text.ascii_upper_str(pair.before),
+        .None => std.text.ascii_upper_str(segment),
+    }
+    if stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" {
+        return true
+    }
+    if stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) {
+        let digit = stem.byte(3)
+        return digit >= '1' && digit <= '9'
+    }
+    false
+}

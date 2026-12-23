@@ -1,0 +1,159 @@
+namespace bdtcg.tests
+
+// Foundation tests from `string_boolean_values.rs`.
+// Runtime-dependent tests handed off to `core-resolver`:
+// - runtime error assertion inside `both_types_are_off_by_default`
+// - `values_resolve_with_group_types_and_aliases`
+// - `aliases_must_target_their_own_type`
+// - runtime projection assertions inside `typed_values_and_projection_read_them`
+// - `exported_documents_resolve_again_with_the_extensions`
+
+priv fn sb_both() -> bdtcg.ValueExtensions {
+    bdtcg.ValueExtensions.default().with_string(true).with_boolean(true)
+}
+
+test "both types are off by default" {
+    assert !bdtcg.ValueExtensions.default().string && !bdtcg.ValueExtensions.default().boolean
+    assert bdtcg.ValueExtensions.all().string && bdtcg.ValueExtensions.all().boolean
+
+    let sign_in = jparse(r#""Sign in""#)?
+    let s_err = try {
+        bdtcg.validate_value(bdtcg.STRING_TYPE, sign_in)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert s_err == .UnsupportedType { token_type: bdtcg.STRING_TYPE }
+
+    let true_val = jparse("true")?
+    let b_err = try {
+        bdtcg.validate_value(bdtcg.BOOLEAN_TYPE, true_val)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert b_err == .UnsupportedType { token_type: bdtcg.BOOLEAN_TYPE }
+
+    let pre_s_val = jparse(r#""x""#)?
+    let pre_s = try {
+        bdtcg.validate_value_with("string", pre_s_val, bdtcg.ValueExtensions.all())?
+        false
+    } catch {
+        bdtcg.ValueValidationError.UnsupportedType { .. } => true,
+        _ => ?,
+    }
+    let pre_b_val = jparse("true")?
+    let pre_b = try {
+        bdtcg.validate_value_with("boolean", pre_b_val, bdtcg.ValueExtensions.all())?
+        false
+    } catch {
+        bdtcg.ValueValidationError.UnsupportedType { .. } => true,
+        _ => ?,
+    }
+    assert pre_s && pre_b
+}
+
+test "the types are named like the other extension types" {
+    assert bdtcg.STRING_TYPE == "dxn.dtcg.string"
+    assert bdtcg.BOOLEAN_TYPE == "dxn.dtcg.boolean"
+    assert bdtcg.TokenType.from_name(bdtcg.STRING_TYPE) == .Some(.String)
+    assert bdtcg.TokenType.from_name(bdtcg.BOOLEAN_TYPE) == .Some(.Boolean)
+    assert bdtcg.TokenType.String.is_extension() && bdtcg.TokenType.Boolean.is_extension()
+}
+
+test "each flag accepts only its own shape" {
+    let string_ext = bdtcg.ValueExtensions.default().with_string(true)
+    let boolean_ext = bdtcg.ValueExtensions.default().with_boolean(true)
+    bdtcg.validate_value_with(bdtcg.STRING_TYPE, jparse(r#""x""#)?, string_ext)?
+    bdtcg.validate_value_with(bdtcg.STRING_TYPE, jparse(r#""""#)?, string_ext)?
+    bdtcg.validate_value_with(bdtcg.BOOLEAN_TYPE, jparse("false")?, boolean_ext)?
+
+    let tv_val = jparse("true")?
+    let bad_b_under_s = try {
+        bdtcg.validate_value_with(bdtcg.BOOLEAN_TYPE, tv_val, string_ext)?
+        false
+    } catch {
+        bdtcg.ValueValidationError.UnsupportedType { .. } => true,
+        _ => ?,
+    }
+    let xv_val = jparse(r#""x""#)?
+    let bad_s_under_b = try {
+        bdtcg.validate_value_with(bdtcg.STRING_TYPE, xv_val, boolean_ext)?
+        false
+    } catch {
+        bdtcg.ValueValidationError.UnsupportedType { .. } => true,
+        _ => ?,
+    }
+    assert bad_b_under_s && bad_s_under_b
+
+    let bad_strings: [str; 5] = ["1", "true", "null", r#"["x"]"#, r#"{"value":"x"}"#]
+    for raw in bad_strings {
+        let val = jparse(raw)?
+        let err = try {
+            bdtcg.validate_value_with(bdtcg.STRING_TYPE, val, string_ext)?
+            assert false
+            return
+        } catch {
+            e => e,
+        }
+        assert err == .InvalidValue { token_type: bdtcg.STRING_TYPE }
+    }
+
+    let bad_bools: [str; 5] = [r#""true""#, "1", "0", "null", "[true]"]
+    for raw in bad_bools {
+        let val = jparse(raw)?
+        let err = try {
+            bdtcg.validate_value_with(bdtcg.BOOLEAN_TYPE, val, boolean_ext)?
+            assert false
+            return
+        } catch {
+            e => e,
+        }
+        assert err == .InvalidValue { token_type: bdtcg.BOOLEAN_TYPE }
+    }
+}
+
+test "typed values and projection read string and boolean tokens" {
+    let submit = make_test_token("label.submit", .Some(bdtcg.STRING_TYPE), jparse(r#""Sign in""#)?)?
+    let visible = make_test_token("visible", .Some(bdtcg.BOOLEAN_TYPE), jparse("true")?)?
+    let compact = make_test_token("flags.compact", .Some(bdtcg.BOOLEAN_TYPE), jparse("false")?)?
+
+    let s_typed = submit.typed(sb_both())?
+    assert s_typed == .String { value: "Sign in" }
+    assert s_typed.token_type() == .String
+
+    let b_typed = visible.typed(sb_both())?
+    assert b_typed == .Boolean { value: true }
+    assert b_typed.token_type() == .Boolean
+
+    let rejected = try {
+        let _ = submit.typed(bdtcg.ValueExtensions.default())?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert rejected is .Projection { .. }
+
+    let tokens = bdtcg.ResolvedTokens.new()
+    tokens.insert_token(submit)
+    tokens.insert_token(visible)
+    tokens.insert_token(compact)
+    assert tokens.get_as<bdtcg.TypedValue>("visible")? == .Boolean { value: true }
+    assert tokens.get_as<str>("label.submit")? == "Sign in"
+    assert !tokens.get_as<bool>("flags.compact")?
+
+    let wrong = try {
+        let _ = tokens.get_as<bool>("label.submit")?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    match wrong {
+        .Projection { message, .. } => assert message == "expected boolean value",
+        _ => assert false,
+    }
+}

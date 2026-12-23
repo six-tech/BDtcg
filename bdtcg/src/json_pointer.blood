@@ -1,0 +1,174 @@
+namespace bdtcg
+
+// RFC 6901 JSON Pointers in URI-fragment form, shared by resource fragments,
+// value-level `$ref`s and token-level `$ref`s.
+
+/// Splits a local `$ref` (`#/a/b`) into unescaped reference tokens.
+pub fn pointer_parts(pointer: str) -> Vec<str> fails { DtcgError } {
+    if !pointer.starts_with("#/") {
+        fail .InvalidPointer { pointer: pointer.clone() }
+    }
+    let tail: view str = pointer[1..pointer.len()]
+    fragment_parts_view(tail) catch {
+        DtcgError.InvalidPointer { .. } => fail .InvalidPointer { pointer: pointer.clone() },
+        _ => fail .InvalidPointer { pointer: pointer.clone() },
+    }
+}
+
+/// Splits a URI fragment (without `#`): `%XX` sequences are decoded first,
+/// then the result is split on `/` and `~1`/`~0` are unescaped (RFC 6901 §6).
+/// The empty fragment addresses the whole document.
+pub fn fragment_parts(fragment: str) -> Vec<str> fails { DtcgError } {
+    fragment_parts_view(fragment)?
+}
+
+priv fn fragment_parts_view(fragment: view str) -> Vec<str> fails { DtcgError } {
+    let decoded = match percent_decode(fragment) {
+        .Some(s) => s,
+        .None => fail .InvalidPointer { pointer: fragment.to_owned() },
+    }
+    if decoded.is_empty() {
+        return []
+    }
+    let rest = std.text.strip_prefix(decoded, "/") catch {
+        std.NotFound { .. } => fail .InvalidPointer { pointer: fragment.to_owned() },
+    }
+    let parts = rest.split("/")
+    let out: Vec<str> = Vec.with_capacity<str>(parts.len())
+    for part in parts {
+        match unescape_pointer_part(part) {
+            .Some(unescaped) => out.push(move unescaped),
+            .None => fail .InvalidPointer { pointer: fragment.to_owned() },
+        }
+    }
+    out
+}
+
+/// Validates a URI fragment without keeping its parts.
+pub fn validate_fragment(fragment: str) fails { DtcgError } {
+    let _ = fragment_parts(fragment)?
+}
+
+/// Escapes a single RFC 6901 reference token (`~` -> `~0`, `/` -> `~1`).
+pub fn escape_pointer_part(part: str) -> str {
+    part.replace("~", "~0").replace("/", "~1")
+}
+
+/// The plain (not percent-encoded) JSON Pointer string of `parts`.
+pub fn plain_pointer(parts: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    for part in parts {
+        out.push_byte('/')
+        out.push_str(escape_pointer_part(part))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Follows `parts` from `value`. An array index is `0` or a decimal number
+/// without a leading zero or sign, and must name an existing element.
+pub fn walk_json_pointer(value: std.json.Value, parts: [str]) -> Option<view std.json.Value> {
+    let cur: view std.json.Value = value
+    for part in parts {
+        match cur {
+            .Object { .. } => match cur.get_view(part) {
+                .Some(next) => cur = next,
+                .None => return .None,
+            },
+            .List { items } => match parse_array_index(part) {
+                .Some(idx) => {
+                    if idx >= std.buf.len<std.json.Value>(items) {
+                        return .None
+                    }
+                    cur = std.buf.get<std.json.Value>(items, idx)
+                }
+                .None => return .None,
+            },
+            _ => return .None,
+        }
+    }
+    .Some(cur)
+}
+
+priv fn parse_array_index(part: str) -> Option<u64> {
+    if part == "0" {
+        return .Some(0)
+    }
+    if part.is_empty() || part.byte(0) == '0' {
+        return .None
+    }
+    for i in 0u64..part.len() {
+        if !std.text.is_ascii_digit(part.byte(i)) {
+            return .None
+        }
+    }
+    try { Option.Some(std.num.parse_u64(part)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn unescape_pointer_part(value: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    let n = value.len()
+    loop (i: u64 = 0) {
+        if i >= n {
+            break
+        }
+        let b = value.byte(i)
+        if b == '~' {
+            if i + 1 >= n {
+                return .None
+            }
+            let next = value.byte(i + 1)
+            if next == '0' {
+                out.push_byte('~')
+            } else if next == '1' {
+                out.push_byte('/')
+            } else {
+                return .None
+            }
+            continue(i + 2)
+        }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn percent_decode(value: view str) -> Option<str> {
+    if !value.contains("%") {
+        return .Some(value.to_owned())
+    }
+    let n = value.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    loop (i: u64 = 0) {
+        if i >= n {
+            break
+        }
+        let b = value.byte(i)
+        if b == '%' {
+            if i + 2 >= n {
+                return .None
+            }
+            let .Some(hi) = hex_val(value.byte(i + 1)) else { return .None }
+            let .Some(lo) = hex_val(value.byte(i + 2)) else { return .None }
+            out.push_byte((hi << 4) | lo)
+            continue(i + 3)
+        }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+}

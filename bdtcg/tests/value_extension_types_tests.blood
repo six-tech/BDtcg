@@ -1,0 +1,68 @@
+namespace bdtcg.tests
+
+priv fn vet_typography(line_height_json: str) -> std.json.Value fails { std.json.Bad } {
+    let prefix = r#"{"fontFamily":"Inter","fontSize":{"value":32,"unit":"px"},"fontWeight":700,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":"#
+    jparse("$prefix$line_height_json}")?
+}
+
+priv fn vet_validate(token_type: str, value: std.json.Value) fails { bdtcg.ValueValidationError } {
+    bdtcg.validate_value_with(token_type, value, bdtcg.ValueExtensions.all())?
+}
+
+test "line height accepts number and dimension" {
+    vet_validate("typography", vet_typography("1.5")?)?
+    vet_validate("typography", vet_typography(r#"{"value":40,"unit":"px"}"#)?)?
+    vet_validate("typography", vet_typography(r#"{"value":2.5,"unit":"rem"}"#)?)?
+}
+
+test "line height rejects other shapes" {
+    let invalids: [str; 5] = [
+        r#""auto""#,
+        r#""40px""#,
+        r#"{"value":40,"unit":"em"}"#,
+        r#"{"value":"40","unit":"px"}"#,
+        "null",
+    ]
+    for raw in invalids {
+        let val = vet_typography(raw)?
+        let rejected = try {
+            vet_validate("typography", val)?
+            false
+        } catch {
+            bdtcg.ValueValidationError.InvalidValue { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+}
+
+test "blur extension type accepts layer and background blurs" {
+    vet_validate(bdtcg.BLUR_TYPE, jparse(r#"{"kind":"layer","radius":{"value":4,"unit":"px"}}"#)?)?
+    vet_validate(bdtcg.BLUR_TYPE, jparse(r#"{"kind":"background","radius":{"value":0,"unit":"px"}}"#)?)?
+    let invalids: [str; 4] = [
+        r#"{"kind":"motion","radius":{"value":4,"unit":"px"}}"#,
+        r#"{"kind":"layer","radius":4}"#,
+        r#"{"kind":"layer"}"#,
+        r#"{"kind":"layer","radius":{"value":4,"unit":"px"},"extra":true}"#,
+    ]
+    for raw in invalids {
+        let val = jparse(raw)?
+        let rejected = try {
+            vet_validate(bdtcg.BLUR_TYPE, val)?
+            false
+        } catch {
+            bdtcg.ValueValidationError.InvalidValue { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+    let one = jparse("1")?
+    let unknown = try {
+        vet_validate("dxn.dtcg.other", one)?
+        false
+    } catch {
+        bdtcg.ValueValidationError.UnsupportedType { .. } => true,
+        _ => ?,
+    }
+    assert unknown
+}

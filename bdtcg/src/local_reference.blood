@@ -1,0 +1,151 @@
+namespace bdtcg
+
+// An opt-in document-reference policy for hosts that load documents from a
+// local tree: a resolver may only reference relative local documents. Absolute
+// paths, backslashes and URI schemes are rejected before any document request.
+@derive(Copy)
+pub struct LocalReferencePolicy {}
+
+/// Validates one authored reference (`path#/fragment`); a fragment-only
+/// reference (`#/sets/x`) is local by construction.
+pub fn LocalReferencePolicy.check(resource: ResourceId, reference: str) fails { DtcgError } {
+    let path = match try { Option.Some(std.text.split_once(reference, "#")?) } catch { std.NotFound { .. } => .None } {
+        .Some(pair) => pair.before,
+        .None => reference.clone(),
+    }
+    if reference.is_empty() {
+        fail .InvalidReference {
+            resource: resource.clone(),
+            reference: reference.clone(),
+            message: "reference is empty",
+        }
+    }
+    if path.starts_with("/") {
+        fail .InvalidReference {
+            resource: resource.clone(),
+            reference: reference.clone(),
+            message: "absolute paths are not supported",
+        }
+    }
+    if path.contains("\\") {
+        fail .InvalidReference {
+            resource: resource.clone(),
+            reference: reference.clone(),
+            message: "backslashes are not supported",
+        }
+    }
+    if has_uri_scheme(path) {
+        fail .InvalidReference {
+            resource: resource.clone(),
+            reference: reference.clone(),
+            message: "URI schemes are not supported",
+        }
+    }
+}
+
+/// Validates every `$ref` of a resolver's sets and modifier contexts.
+pub fn LocalReferencePolicy.check_resolver(resource: ResourceId, resolver: std.json.Value) fails { DtcgError } {
+    match resolver {
+        .Object { .. } => {}
+        _ => return,
+    }
+    match resolver.get_view("sets") {
+        .Some(sets) => match sets {
+            .Object { keys, values } => {
+                let uniq = unique_last_key_positions(keys)
+                for idx in uniq {
+                    let set_val = std.buf.get<std.json.Value>(values, idx)
+                    check_sources_array(resource, set_val)?
+                }
+            }
+            _ => {}
+        },
+        .None => {}
+    }
+    match resolver.get_view("modifiers") {
+        .Some(modifiers) => match modifiers {
+            .Object { keys: mkeys, values: mvals } => {
+                let muniqs = unique_last_key_positions(mkeys)
+                for midx in muniqs {
+                    let mod_val = std.buf.get<std.json.Value>(mvals, midx)
+                    match mod_val.get_view("contexts") {
+                        .Some(contexts) => match contexts {
+                            .Object { keys: ckeys, values: cvals } => {
+                                let cuniqs = unique_last_key_positions(ckeys)
+                                for cidx in cuniqs {
+                                    let ctx_arr = std.buf.get<std.json.Value>(cvals, cidx)
+                                    check_source_items(resource, ctx_arr)?
+                                }
+                            }
+                            _ => {}
+                        },
+                        .None => {}
+                    }
+                }
+            }
+            _ => {}
+        },
+        .None => {}
+    }
+}
+
+priv fn check_sources_array(resource: ResourceId, set_val: std.json.Value) fails { DtcgError } {
+    match set_val.get_view("sources") {
+        .Some(sources) => check_source_items(resource, sources)?,
+        .None => {}
+    }
+}
+
+priv fn check_source_items(resource: ResourceId, sources: std.json.Value) fails { DtcgError } {
+    match sources {
+        .List { items } => {
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                let item = std.buf.get<std.json.Value>(items, i)
+                match item.get_view(r"$ref") {
+                    .Some(ref_val) => match ref_val.as_str() {
+                        .Some(ref_str) => LocalReferencePolicy.check(resource, ref_str)?,
+                        .None => {}
+                    },
+                    .None => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn unique_last_key_positions(keys: buf<str>) -> Vec<u64> {
+    let n = std.buf.len<str>(keys)
+    let out: Vec<u64> = []
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        let is_last = for j in (i + 1)..n {
+            if std.buf.get<str>(keys, j) == k {
+                break false
+            }
+        } else {
+            true
+        }
+        if is_last {
+            out.push(i)
+        }
+    }
+    out
+}
+
+priv fn has_uri_scheme(value: str) -> bool {
+    let pair = std.text.split_once(value, ":") catch {
+        std.NotFound { .. } => return false,
+    }
+    let scheme = pair.before
+    if scheme.is_empty() || !std.text.is_ascii_alpha(scheme.byte(0)) {
+        return false
+    }
+    for i in 1u64..scheme.len() {
+        let b = scheme.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '-' && b != '.' {
+            return false
+        }
+    }
+    true
+}

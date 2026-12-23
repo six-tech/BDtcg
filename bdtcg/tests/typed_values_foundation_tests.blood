@@ -1,0 +1,226 @@
+namespace bdtcg.tests
+
+// Foundation tests from `typed_values.rs` (all 7 non-corpus tests).
+// Corpus test handed off to `core-resolver`:
+// - `every_type_of_every_positive_corpus_fixture_converts` (93/93 positive format fixtures)
+
+test "colors default their alpha and keep none components and hex" {
+    let a = make_test_token("a", .Some("color"), jparse(r#"{"colorSpace":"srgb","components":[1,0.5,0]}"#)?)?
+    let b = make_test_token("b", .Some("color"), jparse(r##"{"colorSpace":"oklch","components":[0.5,0.1,"none"],"alpha":0.25,"hex":"#AbCdEf"}"##)?)?
+
+    assert a.typed(bdtcg.ValueExtensions.default())? == .Color {
+        value: bdtcg.Color {
+            color_space: .Srgb,
+            components: [.Number { value: 1.0 }, .Number { value: 0.5 }, .Number { value: 0.0 }],
+            alpha: 1.0,
+            hex: .None,
+        },
+    }
+    match b.typed(bdtcg.ValueExtensions.default())? {
+        .Color { value: c } => {
+            assert c.color_space == .Oklch
+            assert c.color_space.name() == "oklch"
+            assert c.components[2] == .None
+            assert c.alpha == 0.25
+            assert c.hex == .Some("#AbCdEf")
+        }
+        _ => assert false,
+    }
+}
+
+test "gradient positions are clamped and values keep authored numbers" {
+    let raw = jparse(r#"[{"color":{"colorSpace":"srgb","components":[0,0,0]},"position":-99},{"color":{"colorSpace":"srgb","components":[1,1,1]},"position":0.5},{"color":{"colorSpace":"srgb","components":[1,1,1]},"position":42}]"#)?
+    let tok = make_test_token("g", .Some("gradient"), raw)?
+    match tok.typed(bdtcg.ValueExtensions.default())? {
+        .Gradient { value: grad } => {
+            assert grad.stops.len() == 3
+            assert grad.stops[0].position == 0.0
+            assert grad.stops[1].position == 0.5
+            assert grad.stops[2].position == 1.0
+        }
+        _ => assert false,
+    }
+    let .Some(s2) = tok.value.at_view(2) else { assert false; return }
+    assert bdtcg.json_get_f64(s2, "position") == .Some(42.0)
+}
+
+test "font weight keywords map to numbers" {
+    let cases: [(str, f64); 18] = [
+        ("thin", 100.0),
+        ("hairline", 100.0),
+        ("extra-light", 200.0),
+        ("ultra-light", 200.0),
+        ("light", 300.0),
+        ("normal", 400.0),
+        ("regular", 400.0),
+        ("book", 400.0),
+        ("medium", 500.0),
+        ("semi-bold", 600.0),
+        ("demi-bold", 600.0),
+        ("bold", 700.0),
+        ("extra-bold", 800.0),
+        ("ultra-bold", 800.0),
+        ("black", 900.0),
+        ("heavy", 900.0),
+        ("extra-black", 950.0),
+        ("ultra-black", 950.0),
+    ]
+    for c in cases {
+        let tok = make_test_token("w", .Some("fontWeight"), jparse("\"${c.0}\"")?)?
+        assert tok.typed(bdtcg.ValueExtensions.default())? == .FontWeight { value: bdtcg.FontWeight { value: c.1 } }
+    }
+    let num_tok = make_test_token("w", .Some("fontWeight"), jparse("450")?)?
+    assert num_tok.typed(bdtcg.ValueExtensions.default())? == .FontWeight { value: bdtcg.FontWeight { value: 450.0 } }
+}
+
+test "shadows become layers with inset defaulting to false" {
+    let single_tok = make_test_token("single", .Some("shadow"), jparse(r#"{"color":{"colorSpace":"srgb","components":[0,0,0]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}}"#)?)?
+    let layers_tok = make_test_token("layers", .Some("shadow"), jparse(r#"[{"color":{"colorSpace":"srgb","components":[0,0,0]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"}},{"color":{"colorSpace":"srgb","components":[0,0,0]},"offsetX":{"value":0,"unit":"px"},"offsetY":{"value":1,"unit":"px"},"blur":{"value":2,"unit":"px"},"spread":{"value":0,"unit":"px"},"inset":true}]"#)?)?
+
+    match single_tok.typed(bdtcg.ValueExtensions.default())? {
+        .Shadow { value: sh } => {
+            assert sh.layers.len() == 1
+            assert !sh.layers[0].inset
+            assert sh.layers[0].offset_y == bdtcg.Dimension { value: 1.0, unit: .Px }
+        }
+        _ => assert false,
+    }
+    match layers_tok.typed(bdtcg.ValueExtensions.default())? {
+        .Shadow { value: sh } => {
+            assert sh.layers.len() == 2
+            assert !sh.layers[0].inset
+            assert sh.layers[1].inset
+        }
+        _ => assert false,
+    }
+}
+
+test "composite and unit types convert" {
+    let d = make_test_token("d", .Some("dimension"), jparse(r#"{"value":1.5,"unit":"rem"}"#)?)?
+    match d.typed(bdtcg.ValueExtensions.default())? {
+        .Dimension { value: dim } => assert dim.to_px(16.0) == 24.0,
+        _ => assert false,
+    }
+    assert (bdtcg.Dimension { value: 3.0, unit: .Px }).to_px(16.0) == 3.0
+
+    let t = make_test_token("t", .Some("duration"), jparse(r#"{"value":0.2,"unit":"s"}"#)?)?
+    assert t.typed(bdtcg.ValueExtensions.default())? == .Duration { value: bdtcg.Duration { value: 0.2, unit: .S } }
+
+    let e = make_test_token("e", .Some("cubicBezier"), jparse("[0.4,0,0.2,1]")?)?
+    assert e.typed(bdtcg.ValueExtensions.default())? == .CubicBezier { value: bdtcg.CubicBezier { points: [0.4, 0.0, 0.2, 1.0] } }
+
+    let f = make_test_token("f", .Some("fontFamily"), jparse(r#"["Inter","sans-serif"]"#)?)?
+    assert f.typed(bdtcg.ValueExtensions.default())? == .FontFamily { value: bdtcg.FontFamily { names: ["Inter", "sans-serif"] } }
+
+    let n = make_test_token("n", .Some("number"), jparse("3")?)?
+    assert n.typed(bdtcg.ValueExtensions.default())? == .Number { value: 3.0 }
+
+    let s = make_test_token("s", .Some("strokeStyle"), jparse(r#""dotted""#)?)?
+    assert s.typed(bdtcg.ValueExtensions.default())? == .StrokeStyle { value: .Style { style: .Dotted } }
+
+    let dash = make_test_token("dash", .Some("strokeStyle"), jparse(r#"{"dashArray":[{"value":2,"unit":"px"},{"value":4,"unit":"px"}],"lineCap":"round"}"#)?)?
+    match dash.typed(bdtcg.ValueExtensions.default())? {
+        .StrokeStyle { value: .Dashes { dash_array, line_cap } } => {
+            assert dash_array.len() == 2 && line_cap == .Round
+        }
+        _ => assert false,
+    }
+
+    let b = make_test_token("b", .Some("border"), jparse(r#"{"color":{"colorSpace":"srgb","components":[0,0,0]},"width":{"value":1,"unit":"px"},"style":"solid"}"#)?)?
+    match b.typed(bdtcg.ValueExtensions.default())? {
+        .Border { value: bd } => assert bd.width.value == 1.0 && bd.style == .Style { style: .Solid },
+        _ => assert false,
+    }
+
+    let tr = make_test_token("tr", .Some("transition"), jparse(r#"{"duration":{"value":100,"unit":"ms"},"delay":{"value":0,"unit":"ms"},"timingFunction":[0,0,1,1]}"#)?)?
+    match tr.typed(bdtcg.ValueExtensions.default())? {
+        .Transition { value: tv } => assert tv.duration.to_millis() == 100.0,
+        _ => assert false,
+    }
+
+    let ty = make_test_token("ty", .Some("typography"), jparse(r#"{"fontFamily":"Inter","fontSize":{"value":16,"unit":"px"},"fontWeight":"bold","letterSpacing":{"value":0,"unit":"px"},"lineHeight":1.5}"#)?)?
+    match ty.typed(bdtcg.ValueExtensions.default())? {
+        .Typography { value: tv } => {
+            assert tv.font_weight == bdtcg.FontWeight { value: 700.0 }
+            assert tv.line_height == .Multiplier { value: 1.5 }
+        }
+        _ => assert false,
+    }
+}
+
+test "the extension types need their flags" {
+    let blur = make_test_token("blur", .Some(bdtcg.BLUR_TYPE), jparse(r#"{"kind":"background","radius":{"value":8,"unit":"px"}}"#)?)?
+    assert blur.typed(bdtcg.ValueExtensions.all())? == .Blur {
+        value: bdtcg.Blur { kind: .Background, radius: bdtcg.Dimension { value: 8.0, unit: .Px } },
+    }
+    let blur_err = try {
+        let _ = blur.typed(bdtcg.ValueExtensions.default())?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert blur_err is .Projection { path: "blur", .. }
+
+    let heading = make_test_token("heading", .Some("typography"), jparse(r#"{"fontFamily":"Inter","fontSize":{"value":16,"unit":"px"},"fontWeight":400,"letterSpacing":{"value":0,"unit":"px"},"lineHeight":{"value":24,"unit":"px"}}"#)?)?
+    match heading.typed(bdtcg.ValueExtensions.all())? {
+        .Typography { value: tv } => {
+            assert tv.line_height == .Dimension { value: bdtcg.Dimension { value: 24.0, unit: .Px } }
+        }
+        _ => assert false,
+    }
+    let heading_err = try {
+        let _ = heading.typed(bdtcg.ValueExtensions.default())?
+        false
+    } catch {
+        bdtcg.DtcgError.Projection { .. } => true,
+        _ => ?,
+    }
+    assert heading_err
+}
+
+test "model types project through from_dtcg_value" {
+    let red_tok = make_test_token("red", .Some("color"), jparse(r#"{"colorSpace":"srgb","components":[1,0,0]}"#)?)?
+    let gap_tok = make_test_token("gap", .Some("dimension"), jparse(r#"{"value":8,"unit":"px"}"#)?)?
+    let ratio_tok = make_test_token("ratio", .Some("number"), jparse("1.5")?)?
+    let huge_tok = make_test_token("huge", .Some("number"), jparse("1e300")?)?
+    let name_tok = make_test_token("name", .Some("fontFamily"), jparse(r#""Inter""#)?)?
+
+    let reg = bdtcg.TypeRegistry.new()
+    let red: bdtcg.Color = reg.convert<bdtcg.Color>(red_tok)?
+    assert red.alpha == 1.0
+    let gap = bdtcg.FromDtcgValue.from_dtcg<bdtcg.Dimension>(gap_tok)?
+    assert gap.to_px(16.0) == 8.0
+    assert bdtcg.FromDtcgValue.from_dtcg<bdtcg.LineHeight>(ratio_tok)? == .Multiplier { value: 1.5 }
+    assert bdtcg.FromDtcgValue.from_dtcg<bdtcg.LineHeight>(gap_tok)? == .Dimension { value: gap }
+    assert bdtcg.FromDtcgValue.from_dtcg<bdtcg.TypedValue>(gap_tok)? is .Dimension { .. }
+
+    let mismatch = try {
+        let _ = bdtcg.FromDtcgValue.from_dtcg<bdtcg.Color>(gap_tok)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert mismatch == .Projection { path: "gap", message: "expected a color value" }
+
+    let name_err = try {
+        let _ = bdtcg.FromDtcgValue.from_dtcg<bdtcg.Dimension>(name_tok)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert name_err is .Projection { path: "name", .. }
+
+    assert bdtcg.FromDtcgValue.from_dtcg<f32>(ratio_tok)? == 1.5
+    let overflow = try {
+        let _ = bdtcg.FromDtcgValue.from_dtcg<f32>(huge_tok)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    assert overflow == .Projection { path: "huge", message: "expected numeric value within f32 range" }
+    assert bdtcg.FromDtcgValue.from_dtcg<f64>(huge_tok)? == 1e300
+}

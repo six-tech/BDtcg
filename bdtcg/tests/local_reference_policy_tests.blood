@@ -1,0 +1,86 @@
+namespace bdtcg.tests
+
+priv fn lrp_resource() -> bdtcg.ResourceId fails { bdtcg.DtcgError } {
+    bdtcg.ResourceId.parse("themes/root.resolver.json")?
+}
+
+priv fn assert_lrp_rejection(reference: str, expected_msg: str) fails { bdtcg.DtcgError } {
+    let res = lrp_resource()?
+    let err: bdtcg.DtcgError = try {
+        bdtcg.LocalReferencePolicy.check(res, reference)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    match err {
+        .InvalidReference { resource, reference: reported, message } => {
+            assert resource == lrp_resource()?
+            assert reported == reference
+            assert message == expected_msg
+        }
+        _ => assert false,
+    }
+}
+
+test "relative and fragment references are local" {
+    let res = lrp_resource()?
+    let refs: [str; 4] = [
+        "base.json",
+        "../shared/colors.json",
+        "sets/dark.json#/colors",
+        "#/sets/base",
+    ]
+    for r in refs {
+        bdtcg.LocalReferencePolicy.check(res, r)?
+    }
+}
+
+test "empty absolute backslash and scheme references are rejected" {
+    assert_lrp_rejection("", "reference is empty")?
+    assert_lrp_rejection("/tokens/base.json", "absolute paths are not supported")?
+    assert_lrp_rejection("sets\\dark.json", "backslashes are not supported")?
+    let schemed: [str; 4] = [
+        "https://example.com/base.json",
+        "file:base.json",
+        "c:base.json",
+        "x-custom+v1.2:base.json#/a",
+    ]
+    for r in schemed {
+        assert_lrp_rejection(r, "URI schemes are not supported")?
+    }
+}
+
+test "resolver checks cover set sources and modifier contexts" {
+    let res = lrp_resource()?
+    let local = jparse(r#"{"sets":{"base":{"sources":[{"$ref":"base.json"},{"inline":{}}]}},"modifiers":{"theme":{"contexts":{"light":[{"$ref":"light.json"}],"dark":[]}}}}"#)?
+    bdtcg.LocalReferencePolicy.check_resolver(res, local)?
+
+    let remote_set = jparse(r#"{"sets":{"base":{"sources":[{"$ref":"https://example.com/a.json"}]}}}"#)?
+    let remote_err = try {
+        bdtcg.LocalReferencePolicy.check_resolver(res, remote_set)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    match remote_err {
+        .InvalidReference { reference, .. } => assert reference == "https://example.com/a.json",
+        _ => assert false,
+    }
+
+    let abs_ctx = jparse(r#"{"modifiers":{"theme":{"contexts":{"dark":[{"$ref":"/dark.json"}]}}}}"#)?
+    let abs_err = try {
+        bdtcg.LocalReferencePolicy.check_resolver(res, abs_ctx)?
+        assert false
+        return
+    } catch {
+        e => e,
+    }
+    match abs_err {
+        .InvalidReference { reference, .. } => assert reference == "/dark.json",
+        _ => assert false,
+    }
+
+    bdtcg.LocalReferencePolicy.check_resolver(res, jparse("[]")?)?
+}

@@ -1,0 +1,79 @@
+namespace bdtcg
+
+// Every failure the runtime reports. All 17 variants match upstream `dxn_dtcg::DtcgError`.
+@derive(std.Eq, std.Show)
+pub enum DtcgError {
+    InvalidResourceId { id: str }
+    InvalidPointer { pointer: str }
+    InvalidJson { resource: ResourceId, message: str }
+    InvalidDocument { resource: ResourceId, message: str }
+    UnknownDocument { resource: ResourceId }
+    DuplicateDocument { resource: ResourceId }
+    LimitExceeded { kind: str, limit: u64 }
+    DocumentCycle { path: str }
+    Token { resource: ResourceId, path: str, message: str }
+    /// A token reference naming no resolvable target (missing alias or `$extends`).
+    UnresolvedReference { resource: ResourceId, path: str, target: str, message: str }
+    /// A resolved token that cannot be projected into the requested type.
+    Projection { path: str, message: str }
+    /// A token without a usable DTCG type, or a value that does not match it.
+    TokenType { resource: ResourceId, path: str, message: str }
+    /// A document reference outside the relative local policy.
+    InvalidReference { resource: ResourceId, reference: str, message: str }
+    /// An invalid or failing expression (`$extensions["dxn.dtcg.expressions"]`).
+    Expression { resource: ResourceId, path: str, message: str }
+    /// Resolver inputs that are not a JSON object of strings.
+    InvalidInput { message: str }
+    /// A selection naming an unknown or ambiguous modifier.
+    UnknownModifier { modifier: str, known: Vec<str> }
+    /// A selection naming an unknown, duplicate, or missing modifier context.
+    UnknownContext { modifier: str, context: str, allowed: Vec<str>, message: str }
+}
+
+/// Formats this error matching upstream `thiserror` display strings.
+pub fn DtcgError.to_str(me: DtcgError) -> str {
+    match me {
+        .InvalidResourceId { id } => "invalid logical resource id `$id`",
+        .InvalidPointer { pointer } => "invalid JSON pointer `$pointer`",
+        .InvalidJson { resource, message } => "invalid JSON in `${resource.as_str()}`: $message",
+        .InvalidDocument { resource, message } => "invalid DTCG document `${resource.as_str()}`: $message",
+        .UnknownDocument { resource } => "document `${resource.as_str()}` was not previously provided",
+        .DuplicateDocument { resource } => "duplicate document `${resource.as_str()}` in batch",
+        .LimitExceeded { kind, limit } => "document graph exceeds $limit $kind",
+        .DocumentCycle { path } => "document reference cycle: $path",
+        .Token { resource, path, message } => "token `$path` in `${resource.as_str()}`: $message",
+        .UnresolvedReference { resource, path, target, message } => {
+            "token `$path` in `${resource.as_str()}`: unresolved reference `$target`: $message"
+        }
+        .Projection { path, message } => "projection `$path`: $message",
+        .TokenType { resource, path, message } => "token `$path` in `${resource.as_str()}`: $message",
+        .InvalidReference { resource, reference, message } => {
+            "reference `$reference` in `${resource.as_str()}`: $message"
+        }
+        .Expression { resource, path, message } => "expression `$path` in `${resource.as_str()}`: $message",
+        .InvalidInput { message } => "invalid resolver inputs: $message",
+        .UnknownModifier { modifier, known } => {
+            let joined = std.text.join(known, ", ")
+            "unknown modifier `$modifier`; known modifiers: $joined"
+        }
+        .UnknownContext { modifier, context, allowed, message } => {
+            let joined = std.text.join(allowed, ", ")
+            "modifier `$modifier` context `$context`: $message; allowed contexts: $joined"
+        }
+    }
+}
+
+/// Converts this error into a structured, redacted `DtcgDiagnostic`.
+pub fn DtcgError.diagnostic(me: DtcgError) -> DtcgDiagnostic {
+    DtcgDiagnostic.from_error(me)
+}
+
+/// Returns the structured `DtcgDiagnosticCode` for this error.
+pub fn DtcgError.diagnostic_code(me: DtcgError) -> DtcgDiagnosticCode {
+    me.diagnostic().code()
+}
+
+/// Helper matching upstream `crate::error::invalid`.
+pub fn invalid_document(resource: ResourceId, message: str) -> DtcgError {
+    .InvalidDocument { resource: resource.clone(), message: message.clone() }
+}

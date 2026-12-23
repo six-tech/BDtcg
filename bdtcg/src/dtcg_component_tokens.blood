@@ -1,0 +1,8 @@
+namespace bdtcg
+
+// Component token projection contract implemented manually or emitted by `bdtcg_gen`.
+// Generic callers requiring both projection and component id write
+// `<T: DtcgTokens + DtcgComponentTokens>`.
+pub trait DtcgComponentTokens {
+    fn component_id() -> str
+}

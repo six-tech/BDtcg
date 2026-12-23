@@ -1,0 +1,369 @@
+namespace bdtcg
+
+// Structured, redacted diagnostics for Test Suite, DevKit harnesses, and
+// runtime consumers. Exposes stable machine-readable error codes, logical
+// identifiers, paths, and structured detail payloads without copying raw
+// document bodies or secret JSON values.
+
+/// A stable category for a DTCG failure.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum DtcgDiagnosticCode {
+    InvalidResourceId
+    InvalidPointer
+    InvalidJson
+    InvalidDocument
+    UnknownDocument
+    DuplicateDocument
+    LimitExceeded
+    DocumentCycle
+    Token
+    UnresolvedReference
+    Projection
+    Reference
+    Selection
+    InvalidInput
+    Expression
+}
+
+/// Returns a stable machine-readable `snake_case` identifier for this code.
+pub fn DtcgDiagnosticCode.as_str(me: DtcgDiagnosticCode) -> str {
+    match me {
+        .InvalidResourceId => "invalid_resource_id",
+        .InvalidPointer => "invalid_pointer",
+        .InvalidJson => "invalid_json",
+        .InvalidDocument => "invalid_document",
+        .UnknownDocument => "unknown_document",
+        .DuplicateDocument => "duplicate_document",
+        .LimitExceeded => "limit_exceeded",
+        .DocumentCycle => "document_cycle",
+        .Token => "token",
+        .UnresolvedReference => "unresolved_reference",
+        .Projection => "projection",
+        .Reference => "reference",
+        .Selection => "selection",
+        .InvalidInput => "invalid_input",
+        .Expression => "expression",
+    }
+}
+
+/// Structured classification of an expression failure (`DtcgError.Expression`).
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum ExpressionDiagnosticKind {
+    Error
+    AggregateError
+    EvalError
+    InternalError
+    RangeError
+    ReferenceError
+    SyntaxError
+    TypeError
+    UriError
+    UncaughtException
+    StackOverflow
+    NonJsonResult
+    NestingDepth
+    DynamicImport
+    InvalidExpression
+}
+
+/// Returns the redacted display label used in `DtcgDiagnostic.message`.
+pub fn ExpressionDiagnosticKind.as_str(me: ExpressionDiagnosticKind) -> str {
+    match me {
+        .Error => "Error",
+        .AggregateError => "AggregateError",
+        .EvalError => "EvalError",
+        .InternalError => "InternalError",
+        .RangeError => "RangeError",
+        .ReferenceError => "ReferenceError",
+        .SyntaxError => "SyntaxError",
+        .TypeError => "TypeError",
+        .UriError => "URIError",
+        .UncaughtException => "uncaught exception",
+        .StackOverflow => "stack overflow",
+        .NonJsonResult => "result is not a JSON value",
+        .NestingDepth => "source nests too deeply",
+        .DynamicImport => "dynamic import",
+        .InvalidExpression => "invalid expression",
+    }
+}
+
+/// Structured, variant-specific payload attached to a `DtcgDiagnostic`.
+@derive(std.Eq, std.Show)
+pub enum DtcgDiagnosticDetail {
+    TokenType
+    UnresolvedReference { target: str }
+    LimitExceeded { kind: str, limit: u64 }
+    UnknownModifier { modifier: str, known: Vec<str> }
+    UnknownContext { modifier: str, context: str, allowed: Vec<str> }
+    Expression { kind: ExpressionDiagnosticKind }
+}
+
+/// Redacted diagnostic information derived from a `DtcgError`.
+@derive(std.Eq, std.Show)
+pub struct DtcgDiagnostic {
+    priv code: DtcgDiagnosticCode
+    priv resource: Option<ResourceId>
+    priv path: Option<str>
+    priv message: str
+    priv detail: Option<DtcgDiagnosticDetail>
+}
+
+/// Creates a diagnostic without retaining document text or JSON values.
+pub fn DtcgDiagnostic.from_error(error: DtcgError) -> DtcgDiagnostic {
+    match error {
+        .InvalidResourceId { id } => DtcgDiagnostic {
+            code: .InvalidResourceId,
+            resource: .None,
+            path: .None,
+            message: id.clone(),
+            detail: .None,
+        },
+        .InvalidPointer { pointer } => DtcgDiagnostic {
+            code: .InvalidPointer,
+            resource: .None,
+            path: .None,
+            message: pointer.clone(),
+            detail: .None,
+        },
+        .InvalidJson { resource, message } => DtcgDiagnostic {
+            code: .InvalidJson,
+            resource: .Some(resource.clone()),
+            path: .None,
+            message: message.clone(),
+            detail: .None,
+        },
+        .InvalidDocument { resource, message } => DtcgDiagnostic {
+            code: .InvalidDocument,
+            resource: .Some(resource.clone()),
+            path: .None,
+            message: message.clone(),
+            detail: .None,
+        },
+        .UnknownDocument { resource } => DtcgDiagnostic {
+            code: .UnknownDocument,
+            resource: .Some(resource.clone()),
+            path: .None,
+            message: "",
+            detail: .None,
+        },
+        .DuplicateDocument { resource } => DtcgDiagnostic {
+            code: .DuplicateDocument,
+            resource: .Some(resource.clone()),
+            path: .None,
+            message: "",
+            detail: .None,
+        },
+        .LimitExceeded { kind, limit } => DtcgDiagnostic {
+            code: .LimitExceeded,
+            resource: .None,
+            path: .Some(kind.clone()),
+            message: "$limit",
+            detail: .Some(.LimitExceeded { kind: kind.clone(), limit }),
+        },
+        .DocumentCycle { path } => DtcgDiagnostic {
+            code: .DocumentCycle,
+            resource: .None,
+            path: .Some(path.clone()),
+            message: "",
+            detail: .None,
+        },
+        .Token { resource, path, message } => DtcgDiagnostic {
+            code: .Token,
+            resource: .Some(resource.clone()),
+            path: .Some(path.clone()),
+            message: message.clone(),
+            detail: .None,
+        },
+        .TokenType { resource, path, message } => DtcgDiagnostic {
+            code: .Token,
+            resource: .Some(resource.clone()),
+            path: .Some(path.clone()),
+            message: message.clone(),
+            detail: .Some(.TokenType),
+        },
+        .UnresolvedReference { resource, path, target, message } => DtcgDiagnostic {
+            code: .UnresolvedReference,
+            resource: .Some(resource.clone()),
+            path: .Some(path.clone()),
+            message: "unresolved reference `$target`: $message",
+            detail: .Some(.UnresolvedReference { target: target.clone() }),
+        },
+        .Projection { path, message } => DtcgDiagnostic {
+            code: .Projection,
+            resource: .None,
+            path: .Some(path.clone()),
+            message: message.clone(),
+            detail: .None,
+        },
+        .InvalidReference { resource, reference, message } => DtcgDiagnostic {
+            code: .Reference,
+            resource: .Some(resource.clone()),
+            path: .Some(reference.clone()),
+            message: message.clone(),
+            detail: .None,
+        },
+        .Expression { resource, path, message } => {
+            let (kind, redacted) = classify_and_redact_expression_message(message)
+            DtcgDiagnostic {
+                code: .Expression,
+                resource: .Some(resource.clone()),
+                path: .Some(path.clone()),
+                message: redacted,
+                detail: .Some(.Expression { kind }),
+            }
+        }
+        .InvalidInput { message } => DtcgDiagnostic {
+            code: .InvalidInput,
+            resource: .None,
+            path: .None,
+            message: message.clone(),
+            detail: .None,
+        },
+        .UnknownModifier { modifier, known } => DtcgDiagnostic {
+            code: .Selection,
+            resource: .None,
+            path: .Some(modifier.clone()),
+            message: error.to_str(),
+            detail: .Some(.UnknownModifier { modifier: modifier.clone(), known: known.clone() }),
+        },
+        .UnknownContext { modifier, context, allowed, .. } => DtcgDiagnostic {
+            code: .Selection,
+            resource: .None,
+            path: .Some(modifier.clone()),
+            message: error.to_str(),
+            detail: .Some(.UnknownContext {
+                modifier: modifier.clone(),
+                context: context.clone(),
+                allowed: allowed.clone(),
+            }),
+        },
+    }
+}
+
+pub fn DtcgDiagnostic.code(me: DtcgDiagnostic) -> DtcgDiagnosticCode {
+    me.code
+}
+
+pub fn DtcgDiagnostic.resource(me: DtcgDiagnostic) -> Option<ResourceId> {
+    me.resource.clone()
+}
+
+pub fn DtcgDiagnostic.path(me: DtcgDiagnostic) -> Option<str> {
+    me.path.clone()
+}
+
+pub fn DtcgDiagnostic.message(me: DtcgDiagnostic) -> str {
+    me.message.clone()
+}
+
+pub fn DtcgDiagnostic.detail(me: DtcgDiagnostic) -> Option<DtcgDiagnosticDetail> {
+    me.detail.clone()
+}
+
+pub fn DtcgDiagnostic.target(me: DtcgDiagnostic) -> Option<str> {
+    match me.detail {
+        .Some(.UnresolvedReference { target }) => .Some(target.clone()),
+        _ => .None,
+    }
+}
+
+pub fn DtcgDiagnostic.expression_kind(me: DtcgDiagnostic) -> Option<ExpressionDiagnosticKind> {
+    match me.detail {
+        .Some(.Expression { kind }) => .Some(kind),
+        _ => .None,
+    }
+}
+
+priv fn all_ascii_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn all_ascii_alnum(s: str) -> bool {
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alnum(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn extract_position_tail(message: str) -> str {
+    let idx = std.text.rfind(message, " at line ") catch {
+        std.NotFound { .. } => return "",
+    }
+    let tail: view str = message[idx..message.len()]
+    let rest = std.text.strip_prefix(tail, " at line ") catch {
+        std.NotFound { .. } => return "",
+    }
+    let pair = std.text.split_once(rest, ", column ") catch {
+        std.NotFound { .. } => return "",
+    }
+    if all_ascii_digits(pair.before) && all_ascii_digits(pair.after) {
+        tail.to_owned()
+    } else {
+        ""
+    }
+}
+
+/// Classifies an expression failure and keeps only the standard kind label
+/// and authored `" at line L, column C"` position, redacting JS message text.
+pub fn classify_and_redact_expression_message(message: str) -> (ExpressionDiagnosticKind, str) {
+    let position = extract_position_tail(message)
+    let class: Option<ExpressionDiagnosticKind> = .None
+    match try { Option.Some(std.text.split_once(message, ":")?) } catch { std.NotFound { .. } => .None } {
+        .Some(pair) => {
+            let head = pair.before
+            if head.ends_with("Error") && all_ascii_alnum(head) {
+                let k: ExpressionDiagnosticKind = if head == "AggregateError" {
+                    .AggregateError
+                } else if head == "EvalError" {
+                    .EvalError
+                } else if head == "InternalError" {
+                    .InternalError
+                } else if head == "RangeError" {
+                    .RangeError
+                } else if head == "ReferenceError" {
+                    .ReferenceError
+                } else if head == "SyntaxError" {
+                    .SyntaxError
+                } else if head == "TypeError" {
+                    .TypeError
+                } else if head == "URIError" {
+                    .UriError
+                } else {
+                    .Error
+                }
+                class = .Some(k)
+            }
+        }
+        .None => {}
+    }
+    let kind: ExpressionDiagnosticKind = match class {
+        .Some(k) => k,
+        .None => {
+            if message.starts_with("uncaught exception") {
+                .UncaughtException
+            } else if message.starts_with("stack overflow") {
+                .StackOverflow
+            } else if message.contains("not a JSON value") {
+                .NonJsonResult
+            } else if message.starts_with("the source nests too deeply") {
+                .NestingDepth
+            } else if message.starts_with("dynamic `import()`") {
+                .DynamicImport
+            } else {
+                .InvalidExpression
+            }
+        }
+    }
+    let label = kind.as_str()
+    (kind, "$label$position")
+}

@@ -1,0 +1,107 @@
+namespace bdtcg.tests
+
+test "fixture corpus parses all 250 json fixtures and manifests with zero crlf bytes" {
+    provide { std.sys.SystemFs } {
+        let root = find_dtcg_suite_root()?
+        let all_files = collect_files_recursive(root)?
+        assert all_files.len() == 253
+
+        let parsed_count: u64 = 0
+        let manifest_count: u64 = 0
+        let fixture_count: u64 = 0
+
+        for path in all_files {
+            let bytes = read_bytes(path)?
+            assert_lf_only(path, bytes)
+            if path.ends_with(".json") {
+                let text = read_to_string(path)?
+                let _val = bdtcg.parse_json_last_wins(text)?
+                parsed_count += 1
+                if path.ends_with("manifest.json") {
+                    manifest_count += 1
+                } else {
+                    fixture_count += 1
+                }
+            }
+        }
+
+        assert parsed_count == 253
+        assert manifest_count == 3
+        assert fixture_count == 250
+    }
+}
+
+test "manifest files reference existing parseable fixture inputs" {
+    provide { std.sys.SystemFs } {
+        let root = find_dtcg_suite_root()?
+        let format_dir = "$root/format"
+        let resolver_dir = "$root/resolver"
+        let format_manifest = bdtcg.parse_json_last_wins(read_to_string("$format_dir/manifest.json")?)?
+        let resolver_manifest = bdtcg.parse_json_last_wins(read_to_string("$resolver_dir/manifest.json")?)?
+
+        let format_tests: u64 = 0
+        match format_manifest.get_view("tests") {
+            .Some(.List { items }) => {
+                format_tests = std.buf.len<std.json.Value>(items)
+                for i in 0u64..format_tests {
+                    let entry = std.buf.get<std.json.Value>(items, i)
+                    let .Some(rel) = bdtcg.json_get_str(entry, "input") else { fail std.NotFound {} }
+                    let _ = bdtcg.parse_json_last_wins(read_to_string("$format_dir/$rel")?)?
+                }
+            }
+            _ => assert false,
+        }
+        assert format_tests > 0
+
+        let resolver_tests: u64 = 0
+        match resolver_manifest.get_view("tests") {
+            .Some(.List { items }) => {
+                resolver_tests = std.buf.len<std.json.Value>(items)
+                assert resolver_tests == 30
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "json_ext collapses duplicate keys last-key-wins while preserving first key order" {
+    let small = bdtcg.parse_json_last_wins(r#"{"a":1,"b":2,"a":3,"c":{"x":10,"y":20,"x":30}}"#)?
+    assert bdtcg.json_encode_value(small) == r#"{"a":3,"b":2,"c":{"x":30,"y":20}}"#
+    assert bdtcg.json_get_f64(small, "a") == .Some(3.0)
+
+    // Exercise the >12 key Map-backed collapse path as well.
+    let big_src = r#"{"k0":0,"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k10":10,"k11":11,"k12":12,"k1":101,"k12":112}"#
+    let big = bdtcg.parse_json_last_wins(big_src)?
+    let encoded = bdtcg.json_encode_value(big)
+    assert encoded == r#"{"k0":0,"k1":101,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k10":10,"k11":11,"k12":112}"#
+}
+
+test "json_ext shift_remove preserves member order" {
+    let v = bdtcg.parse_json_last_wins(r#"{"first":1,"second":2,"third":3}"#)?
+    let removed = bdtcg.json_shift_remove(mut v, "second")
+    assert removed == .Some(bdtcg.json_i64(2))
+    assert bdtcg.json_encode_value(v) == r#"{"first":1,"third":3}"#
+    assert bdtcg.json_shift_remove(mut v, "missing") == .None
+}
+
+test "json_ext json_number emits integral f64 within 2^53 as integer and normalizes negative zero" {
+    assert bdtcg.json_encode_value(bdtcg.json_number(-0.0)) == "0"
+    assert bdtcg.json_encode_value(bdtcg.json_number(0.0)) == "0"
+    assert bdtcg.json_encode_value(bdtcg.json_number(42.0)) == "42"
+    assert bdtcg.json_encode_value(bdtcg.json_number(-7.0)) == "-7"
+    assert bdtcg.json_encode_value(bdtcg.json_number(9_007_199_254_740_992.0)) == "9007199254740992"
+    assert bdtcg.json_encode_value(bdtcg.json_number(-9_007_199_254_740_992.0)) == "-9007199254740992"
+    assert bdtcg.json_encode_value(bdtcg.json_number(1.5)) == "1.5"
+    assert bdtcg.json_number(std.f64.NAN) == .Null
+    assert bdtcg.json_number(std.f64.INFINITY) == .Null
+    assert bdtcg.json_number(std.f64.NEG_INFINITY) == .Null
+}
+
+test "json_ext canonical writer sorts object keys and json_eq ignores object order" {
+    let a = bdtcg.parse_json_last_wins(r#"{"z":1,"a":{"d":4,"b":2,"d":5},"m":[1,2]}"#)?
+    let b = bdtcg.parse_json_last_wins(r#"{"m":[1,2],"a":{"b":2,"d":5},"z":1}"#)?
+    assert bdtcg.json_eq(a, b)
+    assert bdtcg.encode_canonical_json(a) == r#"{"a":{"b":2,"d":5},"m":[1,2],"z":1}"#
+    assert bdtcg.encode_canonical_json(b) == r#"{"a":{"b":2,"d":5},"m":[1,2],"z":1}"#
+    assert !bdtcg.json_eq(bdtcg.parse_json_last_wins("1")?, bdtcg.parse_json_last_wins("1.0")?)
+}
