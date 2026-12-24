@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "8c9f4c56-f104-4d99-b175-f9b13ea7ba1f",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 34,
+  "type": "hypothesis",
+  "name": "Pre-Sized ResolvedTokens Construction in build_resolved_tokens",
+  "slug": "pre-sized-resolved-tokens-construction-in-build-resolved-tokens",
+  "path": "2026-12-24-34-pre-sized-resolved-tokens-construction-in-build-resolved-tokens.json",
+  "createdAt": "2026-12-24T01:38:04Z",
+  "startedAt": "2026-12-24T01:38:04Z",
+  "finishedAt": "2026-12-24T01:38:43Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "13191df2845288bc0307c2a0cf87722b72fd20b1",
+  "resultCommit": "234ebb355c0ea33f5919e232ae3524f7be775a7b",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "13191df2845288bc0307c2a0cf87722b72fd20b1",
+      "resultCommit": "234ebb355c0ea33f5919e232ae3524f7be775a7b",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "234ebb355c0ea33f5919e232ae3524f7be775a7b"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
