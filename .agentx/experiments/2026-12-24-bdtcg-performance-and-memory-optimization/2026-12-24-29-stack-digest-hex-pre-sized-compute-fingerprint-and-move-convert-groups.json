@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "a1b3236a-0010-41fd-a769-f90065f0ee6c",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 29,
+  "type": "hypothesis",
+  "name": "Stack digest_hex, Pre-Sized compute_fingerprint, and Move convert_groups",
+  "slug": "stack-digest-hex-pre-sized-compute-fingerprint-and-move-convert-groups",
+  "path": "2026-12-24-29-stack-digest-hex-pre-sized-compute-fingerprint-and-move-convert-groups.json",
+  "createdAt": "2026-12-24T01:30:34Z",
+  "startedAt": "2026-12-24T01:30:34Z",
+  "finishedAt": "2026-12-24T01:31:20Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "cf19642bb2263048cb51d242eb28b3f30c83f218",
+  "resultCommit": "650e9b111a7e0bb61fab1a3eb9652d12026dab12",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "cf19642bb2263048cb51d242eb28b3f30c83f218",
+      "resultCommit": "650e9b111a7e0bb61fab1a3eb9652d12026dab12",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "650e9b111a7e0bb61fab1a3eb9652d12026dab12"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "resolve_repeat_200",
+      "before": "1399760 ns, 7975 allocs",
+      "after": "1145150 ns, 7973 allocs",
+      "delta": "-18.2% ns, -2 allocs",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
