@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "2b989b6283dd703ff3d3d41111fe48446d5ef6b8",
+  "lastStableCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "2b989b6283dd703ff3d3d41111fe48446d5ef6b8"
+      "lastStableCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 12,
+  "nextExperimentIndex": 13,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -168,6 +168,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "2b989b6283dd703ff3d3d41111fe48446d5ef6b8"
+    },
+    {
+      "id": "ef370057-1e8e-4614-984f-65e78c71d3e8",
+      "index": 12,
+      "type": "hypothesis",
+      "name": "Zero-Alloc Single-Pass Bitmask is_exact_object",
+      "path": "2026-12-24-12-zero-alloc-single-pass-bitmask-is-exact-object.json",
+      "startedAt": "2026-12-24T01:15:55Z",
+      "finishedAt": "2026-12-24T01:16:43Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305"
     }
   ]
 }

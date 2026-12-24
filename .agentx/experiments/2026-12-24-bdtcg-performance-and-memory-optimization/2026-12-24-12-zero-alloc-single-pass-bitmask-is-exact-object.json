@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "ef370057-1e8e-4614-984f-65e78c71d3e8",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 12,
+  "type": "hypothesis",
+  "name": "Zero-Alloc Single-Pass Bitmask is_exact_object",
+  "slug": "zero-alloc-single-pass-bitmask-is-exact-object",
+  "path": "2026-12-24-12-zero-alloc-single-pass-bitmask-is-exact-object.json",
+  "createdAt": "2026-12-24T01:15:55Z",
+  "startedAt": "2026-12-24T01:15:55Z",
+  "finishedAt": "2026-12-24T01:16:43Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "2831a2a6ec731d8e657455e0480ab9d2d084ad6f",
+  "resultCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "2831a2a6ec731d8e657455e0480ab9d2d084ad6f",
+      "resultCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "validate_values_all_types",
+      "before": "2965 ns",
+      "after": "2254 ns",
+      "delta": "-24.0% ns",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
