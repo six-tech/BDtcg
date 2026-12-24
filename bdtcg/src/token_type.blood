@@ -74,12 +74,25 @@ pub fn TokenType.to_str(me: TokenType) -> str {
 /// resolve regardless of `ValueExtensions`; runtime acceptance is checked by
 /// `TokenType.is_enabled`.
 pub fn TokenType.from_name(name: str) -> Option<TokenType> {
-    for tt in ALL_TOKEN_TYPES {
-        if tt.name() == name {
-            return .Some(tt)
-        }
+    match name {
+        "color" => .Some(.Color),
+        "dimension" => .Some(.Dimension),
+        "fontFamily" => .Some(.FontFamily),
+        "fontWeight" => .Some(.FontWeight),
+        "duration" => .Some(.Duration),
+        "cubicBezier" => .Some(.CubicBezier),
+        "number" => .Some(.Number),
+        "strokeStyle" => .Some(.StrokeStyle),
+        "border" => .Some(.Border),
+        "transition" => .Some(.Transition),
+        "shadow" => .Some(.Shadow),
+        "gradient" => .Some(.Gradient),
+        "typography" => .Some(.Typography),
+        "dxn.dtcg.blur" => .Some(.Blur),
+        "dxn.dtcg.string" => .Some(.String),
+        "dxn.dtcg.boolean" => .Some(.Boolean),
+        _ => .None,
     }
-    .None
 }
 
 /// Whether this is a `dxn.dtcg.*` extension type rather than a DTCG 2025.10 type.
