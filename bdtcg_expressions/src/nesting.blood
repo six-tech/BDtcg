@@ -31,22 +31,27 @@ pub struct CompileError {
 pub fn position_at(source: str, offset: u64) -> CompilePosition {
     let clamped = std.num.min<u64>(offset, source.len())
     let safe = source.floor_char_boundary(clamped)
-    let before: view str = source[0..safe]
-    let line: u32 = 1
-    let last_nl: u64 = 0
-    let has_nl = false
-    for i in 0u64..before.len() {
-        if before.byte(i) == '\n' {
-            line += 1
-            last_nl = i + 1
-            has_nl = true
+    let raw: [u8] = source
+    let line: u32 = 1u32
+    let col_start: u64 = 0u64
+    let line_ascii = true
+    for i in 0u64..safe {
+        let b = raw[i]
+        if b == '\n' {
+            line += 1u32
+            col_start = i + 1u64
+            line_ascii = true
+        } else if b >= 128u8 {
+            line_ascii = false
         }
     }
-    let col_start: u64 = if has_nl { last_nl } else { 0 }
-    let line_slice: view str = before[col_start..before.len()]
-    let col: u32 = 1
+    if line_ascii {
+        return CompilePosition { line, column: (safe - col_start + 1u64).to_u32() }
+    }
+    let line_slice: view str = source[col_start..safe]
+    let col: u32 = 1u32
     for _ch in line_slice.chars() {
-        col += 1
+        col += 1u32
     }
     CompilePosition { line, column: col }
 }
@@ -54,26 +59,27 @@ pub fn position_at(source: str, offset: u64) -> CompilePosition {
 /// Converts a 1-based UTF-8 byte column on `line` of `code` to a 1-based
 /// Unicode character column (matching QuickJS stack frame columns).
 pub fn char_column(code: str, line: u32, byte_column: u32) -> u32 {
-    if line == 0 {
+    if line == 0u32 {
         return byte_column
     }
-    let cur_line: u32 = 1
-    let line_start: u64 = 0
-    let line_end: u64 = 0
+    let raw: [u8] = code
+    let n = raw.len()
+    let cur_line: u32 = 1u32
+    let line_start: u64 = 0u64
+    let line_end: u64 = 0u64
     let found = false
-    let i: u64 = 0
-    let n = code.len()
+    let i: u64 = 0u64
     while i < n {
         let seg_start = i
-        while i < n && code.byte(i) != '\n' {
-            i += 1
+        while i < n && raw[i] != '\n' {
+            i += 1u64
         }
         let seg_end = i
-        if i < n && code.byte(i) == '\n' {
-            if seg_end > seg_start && code.byte(seg_end - 1) == '\r' {
-                seg_end -= 1
+        if i < n && raw[i] == '\n' {
+            if seg_end > seg_start && raw[seg_end - 1u64] == '\r' {
+                seg_end -= 1u64
             }
-            i += 1
+            i += 1u64
         }
         if cur_line == line {
             line_start = seg_start
@@ -81,21 +87,31 @@ pub fn char_column(code: str, line: u32, byte_column: u32) -> u32 {
             found = true
             break
         }
-        cur_line += 1
+        cur_line += 1u32
     }
     if !found {
         return byte_column
     }
     let text: view str = code[line_start..line_end]
-    let target: u64 = if byte_column > 0 { byte_column.to_u64() - 1 } else { 0 }
+    let target: u64 = if byte_column > 0u32 { byte_column.to_u64() - 1u64 } else { 0u64 }
     let capped = std.num.min<u64>(target, text.len())
     let safe_end = text.floor_char_boundary(capped)
-    let prefix: view str = text[0..safe_end]
-    let count: u32 = 0
-    for _ch in prefix.chars() {
-        count += 1
+    let all_ascii = for j in 0u64..safe_end {
+        if raw[line_start + j] >= 128u8 {
+            break false
+        }
+    } else {
+        true
     }
-    count + 1
+    if all_ascii {
+        return safe_end.to_u32() + 1u32
+    }
+    let prefix: view str = text[0..safe_end]
+    let count: u32 = 0u32
+    for _ch in prefix.chars() {
+        count += 1u32
+    }
+    count + 1u32
 }
 
 @derive(Copy, std.Eq)
@@ -221,25 +237,43 @@ priv fn too_deep(source: str, position: u64) -> CompileError {
 }
 
 priv fn coarse_units(text: str) -> u64 {
-    let tokens: u64 = 0
+    let raw: [u8] = text
+    let n = raw.len()
+    let tokens: u64 = 0u64
     let in_word = false
-    let idx: u64 = 0
-    while idx < text.len() {
-        let dec = std.text.decode_char(text, idx)
-        let ch = dec.c
-        let word = ch == 95 || ch == 36 || std.text.is_alphanumeric(ch)
-        if std.text.is_whitespace(ch) {
-            in_word = false
-        } else if word {
-            if !in_word {
-                tokens += 1
+    let idx: u64 = 0u64
+    while idx < n {
+        let b = raw[idx]
+        if b < 128u8 {
+            if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == 11u8 || b == 12u8 {
+                in_word = false
+            } else if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$' {
+                if !in_word {
+                    tokens += 1u64
+                }
+                in_word = true
+            } else {
+                tokens += 1u64
+                in_word = false
             }
-            in_word = true
+            idx += 1u64
         } else {
-            tokens += 1
-            in_word = false
+            let dec = std.text.decode_char(text, idx)
+            let ch = dec.c
+            let word = ch == 95 || ch == 36 || std.text.is_alphanumeric(ch)
+            if std.text.is_whitespace(ch) {
+                in_word = false
+            } else if word {
+                if !in_word {
+                    tokens += 1u64
+                }
+                in_word = true
+            } else {
+                tokens += 1u64
+                in_word = false
+            }
+            idx += std.num.max<u64>(dec.len, 1u64)
         }
-        idx += std.num.max<u64>(dec.len, 1)
     }
     let max_t = MAX_TOKEN_UNITS.to_u64()
     if tokens > std.u64.MAX / max_t {
