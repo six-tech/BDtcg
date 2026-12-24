@@ -22,26 +22,55 @@ pub fn fragment_parts(fragment: str) -> Vec<str> fails { DtcgError } {
     fragment_parts_view(fragment)?
 }
 
+priv fn split_decoded_fragment(decoded: view str, orig: view str) -> Vec<str> fails { DtcgError } {
+    let raw: [u8] = decoded
+    let n = raw.len()
+    if n == 0u64 {
+        return []
+    }
+    if raw[0] != '/' {
+        fail .InvalidPointer { pointer: orig.to_owned() }
+    }
+    let count: u64 = 1u64
+    for i in 1u64..n {
+        if raw[i] == '/' {
+            count += 1u64
+        }
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(count)
+    let start: u64 = 1u64
+    for i in 1u64..=n {
+        if i == n || raw[i] == '/' {
+            let seg: view str = decoded[start..i]
+            match unescape_pointer_part_view(seg) {
+                .Some(unescaped) => out.push(move unescaped),
+                .None => fail .InvalidPointer { pointer: orig.to_owned() },
+            }
+            start = i + 1u64
+        }
+    }
+    out
+}
+
 priv fn fragment_parts_view(fragment: view str) -> Vec<str> fails { DtcgError } {
+    if !has_byte(fragment, '%') {
+        return split_decoded_fragment(fragment, fragment)?
+    }
     let decoded = match percent_decode(fragment) {
         .Some(s) => s,
         .None => fail .InvalidPointer { pointer: fragment.to_owned() },
     }
-    if decoded.is_empty() {
-        return []
-    }
-    let rest = std.text.strip_prefix(decoded, "/") catch {
-        std.NotFound { .. } => fail .InvalidPointer { pointer: fragment.to_owned() },
-    }
-    let parts = rest.split("/")
-    let out: Vec<str> = Vec.with_capacity<str>(parts.len())
-    for part in parts {
-        match unescape_pointer_part(part) {
-            .Some(unescaped) => out.push(move unescaped),
-            .None => fail .InvalidPointer { pointer: fragment.to_owned() },
+    split_decoded_fragment(decoded, fragment)?
+}
+
+priv fn has_byte(s: view str, needle: u8) -> bool {
+    let raw: [u8] = s
+    for i in 0u64..raw.len() {
+        if raw[i] == needle {
+            return true
         }
     }
-    out
+    false
 }
 
 /// Validates a URI fragment without keeping its parts.
@@ -51,15 +80,53 @@ pub fn validate_fragment(fragment: str) fails { DtcgError } {
 
 /// Escapes a single RFC 6901 reference token (`~` -> `~0`, `/` -> `~1`).
 pub fn escape_pointer_part(part: str) -> str {
-    part.replace("~", "~0").replace("/", "~1")
+    let raw: [u8] = part
+    let n = raw.len()
+    let needs_escape = for i in 0u64..n {
+        let b = raw[i]
+        if b == '~' || b == '/' {
+            break true
+        }
+    } else {
+        false
+    }
+    if !needs_escape {
+        return part.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(n + 4u64)
+    for i in 0u64..n {
+        let b = raw[i]
+        if b == '~' {
+            out.push_str("~0")
+        } else if b == '/' {
+            out.push_str("~1")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// The plain (not percent-encoded) JSON Pointer string of `parts`.
 pub fn plain_pointer(parts: [str]) -> str {
-    let out = std.bytes.Bytes.new()
+    let cap: u64 = 0u64
+    for part in parts {
+        cap += part.len() + 1u64
+    }
+    let out = std.bytes.Bytes.with_capacity(cap)
     for part in parts {
         out.push_byte('/')
-        out.push_str(escape_pointer_part(part))
+        let raw: [u8] = part
+        for i in 0u64..raw.len() {
+            let b = raw[i]
+            if b == '~' {
+                out.push_str("~0")
+            } else if b == '/' {
+                out.push_str("~1")
+            } else {
+                out.push_byte(b)
+            }
+        }
     }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -90,36 +157,56 @@ pub fn walk_json_pointer(value: std.json.Value, parts: [str]) -> Option<view std
 }
 
 priv fn parse_array_index(part: str) -> Option<u64> {
-    if part == "0" {
-        return .Some(0)
-    }
-    if part.is_empty() || part.byte(0) == '0' {
+    let raw: [u8] = part
+    let n = raw.len()
+    if n == 0u64 {
         return .None
     }
-    for i in 0u64..part.len() {
-        if !std.text.is_ascii_digit(part.byte(i)) {
+    if n == 1u64 && raw[0] == '0' {
+        return .Some(0u64)
+    }
+    if raw[0] == '0' {
+        return .None
+    }
+    let acc: u64 = 0u64
+    for i in 0u64..n {
+        let b = raw[i]
+        if b < '0' || b > '9' {
             return .None
         }
+        let d = (b - '0').to_u64()
+        if acc > (std.u64.MAX - d) / 10u64 {
+            return .None
+        }
+        acc = acc * 10u64 + d
     }
-    try { Option.Some(std.num.parse_u64(part)?) } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow { .. } => .None,
-    }
+    .Some(acc)
 }
 
-priv fn unescape_pointer_part(value: str) -> Option<str> {
-    let out = std.bytes.Bytes.with_capacity(value.len())
-    let n = value.len()
-    loop (i: u64 = 0) {
+priv fn unescape_pointer_part_view(value: view str) -> Option<str> {
+    let raw: [u8] = value
+    let n = raw.len()
+    let has_tilde = for i in 0u64..n {
+        if raw[i] == '~' {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_tilde {
+        return .Some(value.to_owned())
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    loop (i: u64 = 0u64) {
         if i >= n {
             break
         }
-        let b = value.byte(i)
+        let b = raw[i]
         if b == '~' {
-            if i + 1 >= n {
+            if i + 1u64 >= n {
                 return .None
             }
-            let next = value.byte(i + 1)
+            let next = raw[i + 1u64]
             if next == '0' {
                 out.push_byte('~')
             } else if next == '1' {
@@ -127,10 +214,10 @@ priv fn unescape_pointer_part(value: str) -> Option<str> {
             } else {
                 return .None
             }
-            continue(i + 2)
+            continue(i + 2u64)
         }
         out.push_byte(b)
-        continue(i + 1)
+        continue(i + 1u64)
     }
     try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
 }
@@ -148,27 +235,25 @@ priv fn hex_val(b: u8) -> Option<u8> {
 }
 
 priv fn percent_decode(value: view str) -> Option<str> {
-    if !value.contains("%") {
-        return .Some(value.to_owned())
-    }
-    let n = value.len()
+    let raw: [u8] = value
+    let n = raw.len()
     let out = std.bytes.Bytes.with_capacity(n)
-    loop (i: u64 = 0) {
+    loop (i: u64 = 0u64) {
         if i >= n {
             break
         }
-        let b = value.byte(i)
+        let b = raw[i]
         if b == '%' {
-            if i + 2 >= n {
+            if i + 2u64 >= n {
                 return .None
             }
-            let .Some(hi) = hex_val(value.byte(i + 1)) else { return .None }
-            let .Some(lo) = hex_val(value.byte(i + 2)) else { return .None }
+            let .Some(hi) = hex_val(raw[i + 1u64]) else { return .None }
+            let .Some(lo) = hex_val(raw[i + 2u64]) else { return .None }
             out.push_byte((hi << 4) | lo)
-            continue(i + 3)
+            continue(i + 3u64)
         }
         out.push_byte(b)
-        continue(i + 1)
+        continue(i + 1u64)
     }
     try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
 }
