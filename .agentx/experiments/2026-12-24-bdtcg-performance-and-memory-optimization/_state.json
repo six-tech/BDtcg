@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157",
+  "lastStableCommit": "29ae87d886262eb81c0ee921fed16b23ecd5fa65",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157"
+      "lastStableCommit": "29ae87d886262eb81c0ee921fed16b23ecd5fa65"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 14,
+  "nextExperimentIndex": 15,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -192,6 +192,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157"
+    },
+    {
+      "id": "8dc8f906-4a03-4ed8-9d25-c11171b6e368",
+      "index": 14,
+      "type": "hypothesis",
+      "name": "Direct Linear-sRGB Luminance in Color.contrast",
+      "path": "2026-12-24-14-direct-linear-s-rgb-luminance-in-color-contrast.json",
+      "startedAt": "2026-12-24T01:17:12Z",
+      "finishedAt": "2026-12-24T01:17:53Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "29ae87d886262eb81c0ee921fed16b23ecd5fa65"
     }
   ]
 }

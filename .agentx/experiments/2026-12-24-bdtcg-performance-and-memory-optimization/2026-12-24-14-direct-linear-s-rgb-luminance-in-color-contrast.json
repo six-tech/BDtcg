@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "8dc8f906-4a03-4ed8-9d25-c11171b6e368",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 14,
+  "type": "hypothesis",
+  "name": "Direct Linear-sRGB Luminance in Color.contrast",
+  "slug": "direct-linear-s-rgb-luminance-in-color-contrast",
+  "path": "2026-12-24-14-direct-linear-s-rgb-luminance-in-color-contrast.json",
+  "createdAt": "2026-12-24T01:17:12Z",
+  "startedAt": "2026-12-24T01:17:12Z",
+  "finishedAt": "2026-12-24T01:17:53Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "c91e17d846fef40d4accb2e7cdda5808eaba6328",
+  "resultCommit": "29ae87d886262eb81c0ee921fed16b23ecd5fa65",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "c91e17d846fef40d4accb2e7cdda5808eaba6328",
+      "resultCommit": "29ae87d886262eb81c0ee921fed16b23ecd5fa65",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "29ae87d886262eb81c0ee921fed16b23ecd5fa65"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "bdtcg.bench_color_math_pipeline",
+      "before": "16998 ns median (p95 25257)",
+      "after": "10521 ns median (p95 11464)",
+      "delta": "-38.1% median, -54.6% p95, 0 allocs",
+      "source": "blood bench --samples 5"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
