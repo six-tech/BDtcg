@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "5b5582fe67d9826fdfdc9ba529ef012ff1ea4b4f",
+  "lastStableCommit": "8ed81aff487202b0342ba59b4748dcbbe9c4c264",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "5b5582fe67d9826fdfdc9ba529ef012ff1ea4b4f"
+      "lastStableCommit": "8ed81aff487202b0342ba59b4748dcbbe9c4c264"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 41,
+  "nextExperimentIndex": 42,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -516,6 +516,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "5b5582fe67d9826fdfdc9ba529ef012ff1ea4b4f"
+    },
+    {
+      "id": "1b84da0e-2961-4901-a391-bb94f411c1a5",
+      "index": 41,
+      "type": "hypothesis",
+      "name": "Pre-Sized Zero-Interpolation Streaming in bdtcg_gen emit_dts.blood",
+      "path": "2026-12-24-41-pre-sized-zero-interpolation-streaming-in-bdtcg-gen-emit-dts-blood.json",
+      "startedAt": "2026-12-24T01:48:44Z",
+      "finishedAt": "2026-12-24T01:51:50Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "8ed81aff487202b0342ba59b4748dcbbe9c4c264"
     }
   ]
 }
