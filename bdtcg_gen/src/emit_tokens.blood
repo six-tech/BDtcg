@@ -3,13 +3,11 @@ namespace bdtcg_gen
 // Deterministic Blood code emitter for `bdtcg.DtcgTokens` and
 // `bdtcg.DtcgComponentTokens` implementations.
 
-/// Formats `s` as a valid Blood string literal, escaping `$` as `$$` so Blood
-/// never interpolates token paths or doc comments.
-pub fn blood_str_literal(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+priv fn write_blood_str_literal(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
-    for i in 0u64..s.len() {
-        let b = s.byte(i)
+    let raw: [u8] = s
+    for i in 0u64..raw.len() {
+        let b = raw[i]
         if b == '\\' {
             out.push_str("\\\\")
         } else if b == '"' {
@@ -27,6 +25,13 @@ pub fn blood_str_literal(s: str) -> str {
         }
     }
     out.push_byte('"')
+}
+
+/// Formats `s` as a valid Blood string literal, escaping `$` as `$$` so Blood
+/// never interpolates token paths or doc comments.
+pub fn blood_str_literal(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2u64)
+    write_blood_str_literal(mut out, s)
     std.text.from_utf8_lossy(out.view_of())
 }
 
@@ -36,33 +41,44 @@ priv fn push_line(mut out: std.bytes.Bytes, line: str) {
 }
 
 priv fn format_generic_header(type_params: [str], bounds: [str]) -> (str, str) {
-    if type_params.len() == 0 {
+    if type_params.len() == 0u64 {
         return ("", "")
     }
-    let param_defs: Vec<str> = []
-    let param_uses: Vec<str> = []
-    for tp in type_params {
-        param_uses.push(tp.clone())
+    let defs = std.bytes.Bytes.with_capacity(type_params.len() * 24u64)
+    let uses = std.bytes.Bytes.with_capacity(type_params.len() * 8u64)
+    defs.push_byte('<')
+    uses.push_byte('<')
+    for ti in 0u64..type_params.len() {
+        let tp = type_params[ti]
+        if ti > 0u64 {
+            defs.push_str(", ")
+            uses.push_str(", ")
+        }
+        uses.push_str(tp)
+        defs.push_str(tp)
         let tp_bounds: Vec<str> = []
-        let prefix = "$tp:"
+        let tp_len = tp.len()
         for b in bounds {
-            if b.starts_with(prefix) {
-                let trait_part = b[prefix.len()..].trim()
+            if b.len() > tp_len && b.starts_with(tp) && b.byte(tp_len) == ':' {
+                let trait_part = b[(tp_len + 1u64)..].trim()
                 if !trait_part.is_empty() && !tp_bounds.contains(trait_part) {
                     tp_bounds.push(trait_part)
                 }
             }
         }
-        if tp_bounds.is_empty() {
-            param_defs.push(tp.clone())
-        } else {
-            let joined_b = std.text.join(tp_bounds, " + ")
-            param_defs.push("$tp: $joined_b")
+        if !tp_bounds.is_empty() {
+            defs.push_str(": ")
+            for bi in 0u64..tp_bounds.len() {
+                if bi > 0u64 {
+                    defs.push_str(" + ")
+                }
+                defs.push_str(tp_bounds[bi])
+            }
         }
     }
-    let defs_joined = std.text.join(param_defs, ", ")
-    let uses_joined = std.text.join(param_uses, ", ")
-    ("<$defs_joined>", "<$uses_joined>")
+    defs.push_byte('>')
+    uses.push_byte('>')
+    (std.text.from_utf8_lossy(defs.view_of()), std.text.from_utf8_lossy(uses.view_of()))
 }
 
 priv fn target_type_name(spec: ValidatedTokenStruct, target_ns: str) -> str {
@@ -73,13 +89,31 @@ priv fn target_type_name(spec: ValidatedTokenStruct, target_ns: str) -> str {
     }
 }
 
-/// Emits Blood `impl bdtcg.DtcgTokens` (and `impl bdtcg.DtcgComponentTokens` when applicable)
-/// for one validated token struct. Blood `0.0.19` places all trait bounds inline on `impl<...>`.
-pub fn emit_token_struct_impl(spec: ValidatedTokenStruct, target_ns: str) -> str {
-    let out = std.bytes.Bytes.new()
+priv fn write_conv_expr(mut out: std.bytes.Bytes, f: ValidatedField, idx: u64) {
+    match f.with_fn {
+        .Some(w) => {
+            if w.contains("::") {
+                out.push_str(w.replace("::", "."))
+            } else {
+                out.push_str(w)
+            }
+            out.push_str("(__bdtcg_tok_")
+            out.push_u64(idx)
+            out.push_str(")?")
+        }
+        .None => {
+            out.push_str("__bdtcg_registry.convert<")
+            out.push_str(f.value_ty)
+            out.push_str(">(__bdtcg_tok_")
+            out.push_u64(idx)
+            out.push_str(")?")
+        }
+    }
+}
+
+priv fn emit_token_struct_impl_into(mut out: std.bytes.Bytes, spec: ValidatedTokenStruct, target_ns: str) {
     let (gen_defs, gen_uses) = format_generic_header(spec.type_params.view_of(), spec.where_bounds.view_of())
     let tname = target_type_name(spec, target_ns)
-    let full_ty = "$tname$gen_uses"
 
     let uses_tokens = false
     let uses_registry = false
@@ -97,78 +131,120 @@ pub fn emit_token_struct_impl(spec: ValidatedTokenStruct, target_ns: str) -> str
     let registry_param = if uses_registry { "__bdtcg_registry" } else { "_registry" }
     let root_param = if uses_base { "__bdtcg_root" } else { "_root" }
 
-    push_line(
-        mut out,
-        "impl$gen_defs bdtcg.DtcgTokens for $full_ty {",
-    )
-    push_line(
-        mut out,
-        "    fn project_at($tokens_param: bdtcg.ResolvedTokens, $registry_param: bdtcg.TypeRegistry, $root_param: str) -> $full_ty fails { bdtcg.DtcgError } {",
-    )
+    out.push_str("impl")
+    out.push_str(gen_defs)
+    out.push_str(" bdtcg.DtcgTokens for ")
+    out.push_str(tname)
+    out.push_str(gen_uses)
+    out.push_str(" {\n    fn project_at(")
+    out.push_str(tokens_param)
+    out.push_str(": bdtcg.ResolvedTokens, ")
+    out.push_str(registry_param)
+    out.push_str(": bdtcg.TypeRegistry, ")
+    out.push_str(root_param)
+    out.push_str(": str) -> ")
+    out.push_str(tname)
+    out.push_str(gen_uses)
+    out.push_str(" fails { bdtcg.DtcgError } {\n")
     if uses_base {
-        let root_lit = blood_str_literal(spec.root)
-        push_line(mut out, "        let __bdtcg_base = bdtcg.join_token_path(__bdtcg_root, $root_lit)")
+        out.push_str("        let __bdtcg_base = bdtcg.join_token_path(__bdtcg_root, ")
+        write_blood_str_literal(mut out, spec.root)
+        out.push_str(")\n")
     }
     for i in 0u64..spec.fields.len() {
         let f = spec.fields[i]
         if f.is_rest {
-            push_line(mut out, "        let __bdtcg_f_$i: ${f.ty} = std.Default.default<${f.ty}>()")
+            out.push_str("        let __bdtcg_f_")
+            out.push_u64(i)
+            out.push_str(": ")
+            out.push_str(f.ty)
+            out.push_str(" = std.Default.default<")
+            out.push_str(f.ty)
+            out.push_str(">()\n")
             continue
         }
-        let path_lit = blood_str_literal(f.path)
+        out.push_str("        let __bdtcg_k_")
+        out.push_u64(i)
+        out.push_str(" = bdtcg.join_token_path(__bdtcg_base, ")
+        write_blood_str_literal(mut out, f.path)
+        out.push_str(")\n")
         if f.is_nested {
-            push_line(mut out, "        let __bdtcg_k_$i = bdtcg.join_token_path(__bdtcg_base, $path_lit)")
-            push_line(
-                mut out,
-                "        let __bdtcg_f_$i: ${f.ty} = bdtcg.DtcgTokens.project_at<${f.ty}>(__bdtcg_tokens, __bdtcg_registry, __bdtcg_k_$i)?",
-            )
+            out.push_str("        let __bdtcg_f_")
+            out.push_u64(i)
+            out.push_str(": ")
+            out.push_str(f.ty)
+            out.push_str(" = bdtcg.DtcgTokens.project_at<")
+            out.push_str(f.ty)
+            out.push_str(">(__bdtcg_tokens, __bdtcg_registry, __bdtcg_k_")
+            out.push_u64(i)
+            out.push_str(")?\n")
             continue
-        }
-        push_line(mut out, "        let __bdtcg_k_$i = bdtcg.join_token_path(__bdtcg_base, $path_lit)")
-        let conv_expr = match f.with_fn {
-            .Some(w) => {
-                let blood_w = w.replace("::", ".")
-                "$blood_w(__bdtcg_tok_$i)?"
-            }
-            .None => "__bdtcg_registry.convert<${f.value_ty}>(__bdtcg_tok_$i)?",
         }
         if f.is_option {
-            push_line(mut out, "        let __bdtcg_f_$i: ${f.ty} = match __bdtcg_tokens.get_view(__bdtcg_k_$i) {")
-            push_line(mut out, "            .Some(__bdtcg_tok_$i) => .Some($conv_expr),")
-            push_line(mut out, "            .None => .None,")
-            push_line(mut out, "        }")
+            out.push_str("        let __bdtcg_f_")
+            out.push_u64(i)
+            out.push_str(": ")
+            out.push_str(f.ty)
+            out.push_str(" = match __bdtcg_tokens.get_view(__bdtcg_k_")
+            out.push_u64(i)
+            out.push_str(") {\n            .Some(__bdtcg_tok_")
+            out.push_u64(i)
+            out.push_str(") => .Some(")
+            write_conv_expr(mut out, f, i)
+            out.push_str("),\n            .None => .None,\n        }\n")
         } else {
-            push_line(mut out, "        let .Some(__bdtcg_tok_$i) = __bdtcg_tokens.get_view(__bdtcg_k_$i) else {")
-            push_line(mut out, "            fail .Projection { path: __bdtcg_k_$i, message: \"required token is missing\" }")
-            push_line(mut out, "        }")
-            push_line(mut out, "        let __bdtcg_f_$i: ${f.ty} = $conv_expr")
+            out.push_str("        let .Some(__bdtcg_tok_")
+            out.push_u64(i)
+            out.push_str(") = __bdtcg_tokens.get_view(__bdtcg_k_")
+            out.push_u64(i)
+            out.push_str(") else {\n            fail .Projection { path: __bdtcg_k_")
+            out.push_u64(i)
+            out.push_str(", message: \"required token is missing\" }\n        }\n        let __bdtcg_f_")
+            out.push_u64(i)
+            out.push_str(": ")
+            out.push_str(f.ty)
+            out.push_str(" = ")
+            write_conv_expr(mut out, f, i)
+            out.push_byte('\n')
         }
     }
     if spec.fields.is_empty() {
-        push_line(mut out, "        $tname {}")
+        out.push_str("        ")
+        out.push_str(tname)
+        out.push_str(" {}\n")
     } else {
-        push_line(mut out, "        $tname {")
+        out.push_str("        ")
+        out.push_str(tname)
+        out.push_str(" {\n")
         for i in 0u64..spec.fields.len() {
             let f = spec.fields[i]
-            push_line(mut out, "            ${f.name}: __bdtcg_f_$i,")
+            out.push_str("            ")
+            out.push_str(f.name)
+            out.push_str(": __bdtcg_f_")
+            out.push_u64(i)
+            out.push_str(",\n")
         }
-        push_line(mut out, "        }")
+        out.push_str("        }\n")
     }
-    push_line(mut out, "    }")
-    push_line(mut out, "}")
+    out.push_str("    }\n}\n")
 
     if spec.is_component {
-        let id_lit = blood_str_literal(spec.component_id)
-        push_line(mut out, "")
-        push_line(
-            mut out,
-            "impl$gen_defs bdtcg.DtcgComponentTokens for $full_ty {",
-        )
-        push_line(mut out, "    fn component_id() -> str {")
-        push_line(mut out, "        $id_lit")
-        push_line(mut out, "    }")
-        push_line(mut out, "}")
+        out.push_str("\nimpl")
+        out.push_str(gen_defs)
+        out.push_str(" bdtcg.DtcgComponentTokens for ")
+        out.push_str(tname)
+        out.push_str(gen_uses)
+        out.push_str(" {\n    fn component_id() -> str {\n        ")
+        write_blood_str_literal(mut out, spec.component_id)
+        out.push_str("\n    }\n}\n")
     }
+}
+
+/// Emits Blood `impl bdtcg.DtcgTokens` (and `impl bdtcg.DtcgComponentTokens` when applicable)
+/// for one validated token struct. Blood `0.0.19` places all trait bounds inline on `impl<...>`.
+pub fn emit_token_struct_impl(spec: ValidatedTokenStruct, target_ns: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64 + spec.fields.len() * 256u64)
+    emit_token_struct_impl_into(mut out, spec, target_ns)
     std.text.from_utf8_lossy(out.view_of())
 }
 
@@ -183,7 +259,7 @@ priv fn effective_ns_matches(item_ns: str, fallback: str, target: str) -> bool {
 /// Emits a complete Blood file containing `DtcgTokens` / `DtcgComponentTokens` impls,
 /// grouped by namespace so multi-namespace scans emit valid Blood `namespace` sections.
 pub fn emit_tokens_file(namespace_name: str, structs: [ValidatedTokenStruct]) -> str {
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(128u64 + structs.len() * 1024u64)
     push_line(mut out, "// Generated by bdtcg_gen -- do not edit manually.")
     let groups: Vec<str> = []
     let has_empty = false
@@ -201,25 +277,29 @@ pub fn emit_tokens_file(namespace_name: str, structs: [ValidatedTokenStruct]) ->
     if has_empty {
         for spec in structs {
             if effective_ns_matches(spec.namespace_name, namespace_name, "") {
-                push_line(mut out, "")
-                out.push_str(emit_token_struct_impl(spec, ""))
+                out.push_byte('\n')
+                emit_token_struct_impl_into(mut out, spec, "")
             }
         }
     }
     for ns in groups {
         if has_empty || groups[0] != ns {
-            push_line(mut out, "")
+            out.push_byte('\n')
         }
-        push_line(mut out, "namespace $ns")
+        out.push_str("namespace ")
+        out.push_str(ns)
+        out.push_byte('\n')
         for spec in structs {
             if effective_ns_matches(spec.namespace_name, namespace_name, ns) {
-                push_line(mut out, "")
-                out.push_str(emit_token_struct_impl(spec, ns))
+                out.push_byte('\n')
+                emit_token_struct_impl_into(mut out, spec, ns)
             }
         }
     }
     if !has_empty && groups.is_empty() && !namespace_name.is_empty() {
-        push_line(mut out, "namespace $namespace_name")
+        out.push_str("namespace ")
+        out.push_str(namespace_name)
+        out.push_byte('\n')
     }
     std.text.from_utf8_lossy(out.view_of())
 }
