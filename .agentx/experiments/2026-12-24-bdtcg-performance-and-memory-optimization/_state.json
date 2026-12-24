@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6",
+  "lastStableCommit": "2b989b6283dd703ff3d3d41111fe48446d5ef6b8",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6"
+      "lastStableCommit": "2b989b6283dd703ff3d3d41111fe48446d5ef6b8"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 11,
+  "nextExperimentIndex": 12,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -156,6 +156,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6"
+    },
+    {
+      "id": "2f7d6696-544b-4ef3-82de-efafb2b03676",
+      "index": 11,
+      "type": "hypothesis",
+      "name": "Move-Based Flattener.emit Extraction",
+      "path": "2026-12-24-11-move-based-flattener-emit-extraction.json",
+      "startedAt": "2026-12-24T01:15:12Z",
+      "finishedAt": "2026-12-24T01:15:55Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "2b989b6283dd703ff3d3d41111fe48446d5ef6b8"
     }
   ]
 }
