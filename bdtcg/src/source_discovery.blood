@@ -214,8 +214,8 @@ priv fn Discovery.load(
     from: ResourceId,
     reference: str,
 ) -> Option<SourceOccurrence> fails { DtcgError } {
-    let json = match catalog.json(resource)? {
-        .Some(text) => text,
+    let parsed_view = match catalog_parsed_json_view(catalog, resource)? {
+        .Some(v) => v,
         .None => {
             if !me.missing.contains(resource) {
                 me.missing.insert(resource.clone(), DocumentRequest {
@@ -229,18 +229,17 @@ priv fn Discovery.load(
             return .None
         }
     }
-    let value = parse_document(resource, json)?
     let pointer = ""
-    match fragment {
+    let value: std.json.Value = match fragment {
         .Some(frag) => {
             let parts = fragment_parts(frag)?
-            value = match walk_json_pointer(value, parts) {
+            pointer = plain_pointer(parts)
+            match walk_json_pointer(parsed_view, parts) {
                 .Some(v) => v.to_owned(),
                 .None => fail .InvalidPointer { pointer: frag.clone() },
             }
-            pointer = plain_pointer(parts)
         }
-        .None => {}
+        .None => parsed_view.to_owned(),
     }
     .Some(SourceOccurrence {
         resource: resource.clone(),

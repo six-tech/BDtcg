@@ -85,11 +85,17 @@ pub fn Resolution.missing_cloned<T>(me: Resolution<T>) -> Option<Vec<DocumentReq
     }
 }
 
-/// One catalog entry: a JSON document or a module's source text.
-@derive(std.Eq)
+/// One catalog entry: a JSON document (with cached parsed AST) or a module's source text.
 priv struct CatalogEntry {
     pub kind: DocumentKind
     pub text: str
+    pub parsed: std.json.Value
+}
+
+impl std.Eq for CatalogEntry {
+    fn eq(a: CatalogEntry, b: CatalogEntry) -> bool {
+        a.kind == b.kind && a.text == b.text
+    }
 }
 
 /// In-memory catalog of logical documents keyed by normalized `ResourceId`.
@@ -123,10 +129,12 @@ pub fn DocumentCatalog.len(me: DocumentCatalog) -> u64 {
 /// unchanged.
 pub fn DocumentCatalog.provide(mut me: DocumentCatalog, id: ResourceId, kind: DocumentKind, text: str) fails { DtcgError } {
     me.check_kind(id, kind)?
-    if kind == .Json {
-        validate_json_doc(id, text)?
+    let parsed: std.json.Value = if kind == .Json {
+        parse_document(id, text)?
+    } else {
+        .Null
     }
-    me.documents.insert(id.clone(), CatalogEntry { kind, text: text.clone() })
+    me.documents.insert(id.clone(), CatalogEntry { kind, text: text.clone(), parsed: move parsed })
     me.revision = sat_add_u64(me.revision, 1)
 }
 
@@ -134,15 +142,19 @@ pub fn DocumentCatalog.provide(mut me: DocumentCatalog, id: ResourceId, kind: Do
 /// kind mismatches, or invalid JSON reject the entire batch without mutation.
 pub fn DocumentCatalog.provide_batch(mut me: DocumentCatalog, documents: [(ResourceId, str)]) fails { DtcgError } {
     let seen: Set<ResourceId> = Set.new()
+    let parsed_docs: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(documents.len())
     for entry in documents {
         if !seen.insert(entry.0.clone()) {
             fail .DuplicateDocument { resource: entry.0.clone() }
         }
         me.check_kind(entry.0, .Json)?
-        validate_json_doc(entry.0, entry.1)?
+        parsed_docs.push(parse_document(entry.0, entry.1)?)
     }
-    for entry in documents {
-        me.documents.insert(entry.0.clone(), CatalogEntry { kind: .Json, text: entry.1.clone() })
+    let idx: u64 = 0u64
+    for parsed in move parsed_docs {
+        let entry = documents[idx]
+        me.documents.insert(entry.0.clone(), CatalogEntry { kind: .Json, text: entry.1.clone(), parsed: move parsed })
+        idx += 1u64
     }
     me.revision = sat_add_u64(me.revision, 1)
 }
@@ -235,6 +247,22 @@ priv fn DocumentCatalog.check_kind(me: DocumentCatalog, id: ResourceId, kind: Do
     }
 }
 
+/// Package-internal read-only view of the cached parsed JSON AST at `id`.
+priv fn catalog_parsed_json_view(me: DocumentCatalog, id: ResourceId) -> Option<view std.json.Value> fails { DtcgError } {
+    match me.documents.get_view(id) {
+        .Some(entry) => {
+            if entry.kind == .Module {
+                fail .InvalidDocument {
+                    resource: id.clone(),
+                    message: "the catalog holds it as a module, not a JSON document",
+                }
+            }
+            .Some(entry.parsed)
+        }
+        .None => .None,
+    }
+}
+
 /// Parses a JSON document with `serde_json` `preserve_order` last-key-wins semantics.
 pub fn parse_document(id: ResourceId, json: str) -> std.json.Value fails { DtcgError } {
     parse_json_last_wins(json) catch {
@@ -243,10 +271,6 @@ pub fn parse_document(id: ResourceId, json: str) -> std.json.Value fails { DtcgE
             message: "expected $expected at byte $at",
         },
     }
-}
-
-priv fn validate_json_doc(id: ResourceId, json: str) fails { DtcgError } {
-    let _ = parse_document(id, json)?
 }
 
 /// Saturating `u64` addition.
