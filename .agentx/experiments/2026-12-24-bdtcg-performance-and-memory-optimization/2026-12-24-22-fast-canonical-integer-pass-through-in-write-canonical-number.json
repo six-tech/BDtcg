@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "842a7e8c-4e42-45fb-9bd7-9ba07cc65d6d",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 22,
+  "type": "hypothesis",
+  "name": "Fast Canonical Integer Pass-Through in write_canonical_number",
+  "slug": "fast-canonical-integer-pass-through-in-write-canonical-number",
+  "path": "2026-12-24-22-fast-canonical-integer-pass-through-in-write-canonical-number.json",
+  "createdAt": "2026-12-24T01:24:22Z",
+  "startedAt": "2026-12-24T01:24:22Z",
+  "finishedAt": "2026-12-24T01:25:10Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "726dfae980bcac5e2e635558e6ebf5c0a0f4462e",
+  "resultCommit": "4b99f2caa59e170ec6420f27f4223aa135dd5c9c",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "726dfae980bcac5e2e635558e6ebf5c0a0f4462e",
+      "resultCommit": "4b99f2caa59e170ec6420f27f4223aa135dd5c9c",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "4b99f2caa59e170ec6420f27f4223aa135dd5c9c"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "bdtcg.bench_json_ext_roundtrip",
+      "before": "264013 ns median (4.4 MiB)",
+      "after": "240878 ns median (4.2 MiB)",
+      "delta": "-8.8% median, -0.2 MiB RSS",
+      "source": "blood bench --samples 5"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

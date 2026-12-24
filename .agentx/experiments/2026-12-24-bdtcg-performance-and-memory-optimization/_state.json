@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533",
+  "lastStableCommit": "4b99f2caa59e170ec6420f27f4223aa135dd5c9c",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533"
+      "lastStableCommit": "4b99f2caa59e170ec6420f27f4223aa135dd5c9c"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 22,
+  "nextExperimentIndex": 23,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -288,6 +288,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533"
+    },
+    {
+      "id": "842a7e8c-4e42-45fb-9bd7-9ba07cc65d6d",
+      "index": 22,
+      "type": "hypothesis",
+      "name": "Fast Canonical Integer Pass-Through in write_canonical_number",
+      "path": "2026-12-24-22-fast-canonical-integer-pass-through-in-write-canonical-number.json",
+      "startedAt": "2026-12-24T01:24:22Z",
+      "finishedAt": "2026-12-24T01:25:10Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "4b99f2caa59e170ec6420f27f4223aa135dd5c9c"
     }
   ]
 }
