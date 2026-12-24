@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "d29e216e-13c5-4160-b5e0-605496ee3961",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 51,
+  "type": "hypothesis",
+  "name": "Zero-Alloc @budget Proofs and Move-Based runtime.flatten_active",
+  "slug": "zero-alloc-budget-proofs-and-move-based-runtime-flatten-active",
+  "path": "2026-12-24-51-zero-alloc-budget-proofs-and-move-based-runtime-flatten-active.json",
+  "createdAt": "2026-12-24T02:14:30Z",
+  "startedAt": "2026-12-24T02:14:30Z",
+  "finishedAt": "2026-12-24T02:15:26Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "619d2e873481eb6be675251ff9c046f77884cb47",
+  "resultCommit": "2b5c6a32db9f693227828143bb5667ec851167ab",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "619d2e873481eb6be675251ff9c046f77884cb47",
+      "resultCommit": "2b5c6a32db9f693227828143bb5667ec851167ab",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "abaf95608fd77a71f928dda44f0d5077f6699e5e",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "2b5c6a32db9f693227828143bb5667ec851167ab"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

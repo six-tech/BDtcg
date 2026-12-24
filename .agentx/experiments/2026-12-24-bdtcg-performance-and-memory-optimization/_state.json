@@ -7,17 +7,17 @@
   "target": "",
   "maxIterations": 50,
   "maxExperiments": 50,
-  "state": "running",
-  "status": "",
+  "state": "done",
+  "status": "stopped",
   "createdAt": "2026-12-24T01:04:55Z",
-  "finishedAt": null,
-  "lastStableCommit": "644dba0497882db7d28be4ffa34e24e65802beab",
+  "finishedAt": "2026-12-24T02:15:26Z",
+  "lastStableCommit": "2b5c6a32db9f693227828143bb5667ec851167ab",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "644dba0497882db7d28be4ffa34e24e65802beab"
+      "lastStableCommit": "2b5c6a32db9f693227828143bb5667ec851167ab"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 51,
+  "nextExperimentIndex": 52,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -636,6 +636,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "644dba0497882db7d28be4ffa34e24e65802beab"
+    },
+    {
+      "id": "d29e216e-13c5-4160-b5e0-605496ee3961",
+      "index": 51,
+      "type": "hypothesis",
+      "name": "Zero-Alloc @budget Proofs and Move-Based runtime.flatten_active",
+      "path": "2026-12-24-51-zero-alloc-budget-proofs-and-move-based-runtime-flatten-active.json",
+      "startedAt": "2026-12-24T02:14:30Z",
+      "finishedAt": "2026-12-24T02:15:26Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "2b5c6a32db9f693227828143bb5667ec851167ab"
     }
   ]
 }
