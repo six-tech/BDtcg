@@ -106,12 +106,13 @@ priv fn is_forbidden_path_byte(b: u8) -> bool {
 }
 
 priv fn has_forbidden_path_char(path: str) -> bool {
-    let n = path.len()
+    let raw: [u8] = path
+    let n = raw.len()
     loop (i: u64 = 0) {
         if i >= n {
             break false
         }
-        let b = path.byte(i)
+        let b = raw[i]
         if b < 0x80 {
             if is_forbidden_path_byte(b) {
                 break true
@@ -128,6 +129,41 @@ priv fn has_forbidden_path_char(path: str) -> bool {
     }
 }
 
+priv fn ascii_upper_byte(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+}
+
+/// Whether the segment's stem (before the first `.`) is a Windows reserved device name.
+priv fn is_device_name_bytes(seg: [u8]) -> bool {
+    let stem_len = for i in 0u64..seg.len() {
+        if seg[i] == '.' {
+            break i
+        }
+    } else {
+        seg.len()
+    }
+    if stem_len == 3u64 {
+        let a = ascii_upper_byte(seg[0])
+        let b = ascii_upper_byte(seg[1])
+        let c = ascii_upper_byte(seg[2])
+        return (a == 'C' && b == 'O' && c == 'N')
+            || (a == 'P' && b == 'R' && c == 'N')
+            || (a == 'A' && b == 'U' && c == 'X')
+            || (a == 'N' && b == 'U' && c == 'L')
+    }
+    if stem_len == 4u64 {
+        let a = ascii_upper_byte(seg[0])
+        let b = ascii_upper_byte(seg[1])
+        let c = ascii_upper_byte(seg[2])
+        let d = seg[3]
+        if d >= '1' && d <= '9' {
+            return (a == 'C' && b == 'O' && c == 'M')
+                || (a == 'L' && b == 'P' && c == 'T')
+        }
+    }
+    false
+}
+
 /// Canonicalizes `path` relative to `parent`'s directory. Rejects:
 /// - leading `/`, any `\`, and `:` in any segment (drive letters, URI schemes, ADS);
 /// - `#`, control characters (NUL/C0/DEL/C1), and `< > " | ? *`;
@@ -135,8 +171,41 @@ priv fn has_forbidden_path_char(path: str) -> bool {
 /// - Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`)
 ///   in any case, with or without an extension.
 priv fn normalize_resource_path(parent: Option<str>, path: str) -> str fails { DtcgError } {
-    if path.starts_with("/") || has_forbidden_path_char(path) {
+    let raw: [u8] = path
+    let n = raw.len()
+    if n == 0u64 || raw[0] == '/' || has_forbidden_path_char(path) {
         fail .InvalidResourceId { id: path.clone() }
+    }
+    // Fast zero-alloc path when no parent directory is present and no `..` occurs.
+    let no_parent_dir: bool = match parent {
+        .None => true,
+        .Some(p) => !p.contains("/"),
+    }
+    if no_parent_dir {
+        let has_dotdot = false
+        let start: u64 = 0u64
+        let i: u64 = 0u64
+        while i <= n {
+            if i == n || raw[i] == '/' {
+                let seg_len = i - start
+                if seg_len == 0u64 || (seg_len == 1u64 && raw[start] == '.') {
+                    fail .InvalidResourceId { id: path.clone() }
+                }
+                if seg_len == 2u64 && raw[start] == '.' && raw[start + 1u64] == '.' {
+                    has_dotdot = true
+                    break
+                }
+                let last = raw[i - 1u64]
+                if last == '.' || last == ' ' || is_device_name_bytes(raw[start..i]) {
+                    fail .InvalidResourceId { id: path.clone() }
+                }
+                start = i + 1u64
+            }
+            i += 1u64
+        }
+        if !has_dotdot {
+            return path.clone()
+        }
     }
     let parts: Vec<str> = []
     match parent {
@@ -153,15 +222,16 @@ priv fn normalize_resource_path(parent: Option<str>, path: str) -> str fails { D
         .None => {}
     }
     for part in path.split("/") {
-        if part.is_empty() || part == "." {
+        let pb: [u8] = part
+        if pb.is_empty() || part == "." {
             fail .InvalidResourceId { id: path.clone() }
         } else if part == ".." {
             let _ = parts.pop() catch {
                 std.NotFound { .. } => fail .InvalidResourceId { id: path.clone() },
             }
         } else {
-            let last = part.byte(part.len() - 1)
-            if last == '.' || last == ' ' || is_device_name(part) {
+            let last = pb[pb.len() - 1u64]
+            if last == '.' || last == ' ' || is_device_name_bytes(pb) {
                 fail .InvalidResourceId { id: path.clone() }
             }
             parts.push(part.clone())
@@ -171,20 +241,4 @@ priv fn normalize_resource_path(parent: Option<str>, path: str) -> str fails { D
         fail .InvalidResourceId { id: path.clone() }
     }
     std.text.join(parts, "/")
-}
-
-/// Whether the segment's stem (before the first `.`) is a Windows reserved device name.
-priv fn is_device_name(segment: str) -> bool {
-    let stem = match try { Option.Some(std.text.split_once(segment, ".")?) } catch { std.NotFound { .. } => .None } {
-        .Some(pair) => std.text.ascii_upper_str(pair.before),
-        .None => std.text.ascii_upper_str(segment),
-    }
-    if stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" {
-        return true
-    }
-    if stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) {
-        let digit = stem.byte(3)
-        return digit >= '1' && digit <= '9'
-    }
-    false
 }
