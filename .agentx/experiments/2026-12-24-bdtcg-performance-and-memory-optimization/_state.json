@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "5f2e55cf14108d943d7bab9e8c36b9e3fdd59298",
+  "lastStableCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "5f2e55cf14108d943d7bab9e8c36b9e3fdd59298"
+      "lastStableCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 6,
+  "nextExperimentIndex": 7,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -96,6 +96,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "5f2e55cf14108d943d7bab9e8c36b9e3fdd59298"
+    },
+    {
+      "id": "0016b814-ac37-4f61-99de-f8ab093eb5f8",
+      "index": 6,
+      "type": "hypothesis",
+      "name": "Cache Parsed JSON AST in DocumentCatalog",
+      "path": "2026-12-24-06-cache-parsed-json-ast-in-document-catalog.json",
+      "startedAt": "2026-12-24T01:11:18Z",
+      "finishedAt": "2026-12-24T01:12:02Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119"
     }
   ]
 }

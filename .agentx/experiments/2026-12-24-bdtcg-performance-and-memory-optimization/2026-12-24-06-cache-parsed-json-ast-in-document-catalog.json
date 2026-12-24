@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "id": "0016b814-ac37-4f61-99de-f8ab093eb5f8",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 6,
+  "type": "hypothesis",
+  "name": "Cache Parsed JSON AST in DocumentCatalog",
+  "slug": "cache-parsed-json-ast-in-document-catalog",
+  "path": "2026-12-24-06-cache-parsed-json-ast-in-document-catalog.json",
+  "createdAt": "2026-12-24T01:11:18Z",
+  "startedAt": "2026-12-24T01:11:18Z",
+  "finishedAt": "2026-12-24T01:12:02Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "47e8af34a52611cb06a1edc0ff80bc4845c11130",
+  "resultCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "47e8af34a52611cb06a1edc0ff80bc4845c11130",
+      "resultCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "resolve_repeat_200",
+      "before": "2050440 ns, 4149008 B",
+      "after": "1916170 ns, 3970080 B",
+      "delta": "-6.5% ns, -179 KB",
+      "source": "perf_memory_core"
+    },
+    {
+      "metric": "resolve_affected_200",
+      "before": "3959883 ns, 7419288 B",
+      "after": "3056600 ns, 7061432 B",
+      "delta": "-22.8% ns, -358 KB",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
