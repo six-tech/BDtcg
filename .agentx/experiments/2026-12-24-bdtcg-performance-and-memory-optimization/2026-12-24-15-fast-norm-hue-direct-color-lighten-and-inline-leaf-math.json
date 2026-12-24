@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "ce8cbf77-af3a-48cb-bc59-0303325dbc66",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 15,
+  "type": "hypothesis",
+  "name": "Fast norm_hue, Direct Color.lighten, and Inline Leaf Math",
+  "slug": "fast-norm-hue-direct-color-lighten-and-inline-leaf-math",
+  "path": "2026-12-24-15-fast-norm-hue-direct-color-lighten-and-inline-leaf-math.json",
+  "createdAt": "2026-12-24T01:17:53Z",
+  "startedAt": "2026-12-24T01:17:53Z",
+  "finishedAt": "2026-12-24T01:18:33Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "b95141da21da0003151bfa85dfb122baef7f4aa6",
+  "resultCommit": "9f62966a777f0585a8ac774992d6e1808cf0f0a3",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "b95141da21da0003151bfa85dfb122baef7f4aa6",
+      "resultCommit": "9f62966a777f0585a8ac774992d6e1808cf0f0a3",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "9f62966a777f0585a8ac774992d6e1808cf0f0a3"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "bdtcg.bench_color_math_pipeline",
+      "before": "10521 ns median (p95 11464)",
+      "after": "9322 ns median (p95 10078)",
+      "delta": "-11.4% median (-45.2% vs baseline)",
+      "source": "blood bench --samples 5"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
