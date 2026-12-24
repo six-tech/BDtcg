@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "e99d6eda-0a99-43ad-9409-61f1aa6a6ca5",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 20,
+  "type": "hypothesis",
+  "name": "Single-Pass Field-Indexed Validators in value.blood",
+  "slug": "single-pass-field-indexed-validators-in-value-blood",
+  "path": "2026-12-24-20-single-pass-field-indexed-validators-in-value-blood.json",
+  "createdAt": "2026-12-24T01:23:06Z",
+  "startedAt": "2026-12-24T01:23:06Z",
+  "finishedAt": "2026-12-24T01:23:50Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "c549c82e9023b382d9ec1bd34f1d7da584e3ade7",
+  "resultCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "c549c82e9023b382d9ec1bd34f1d7da584e3ade7",
+      "resultCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "da3a852de3e4ded03c8c158263bc26322f2b9e52"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "bdtcg.bench_validate_values_all_types",
+      "before": "5511.8 ns median",
+      "after": "742.1 ns median",
+      "delta": "-86.5% (7.43x faster)",
+      "source": "blood bench --samples 5"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2",
+  "lastStableCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2"
+      "lastStableCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 20,
+  "nextExperimentIndex": 21,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -264,6 +264,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2"
+    },
+    {
+      "id": "e99d6eda-0a99-43ad-9409-61f1aa6a6ca5",
+      "index": 20,
+      "type": "hypothesis",
+      "name": "Single-Pass Field-Indexed Validators in value.blood",
+      "path": "2026-12-24-20-single-pass-field-indexed-validators-in-value-blood.json",
+      "startedAt": "2026-12-24T01:23:06Z",
+      "finishedAt": "2026-12-24T01:23:50Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52"
     }
   ]
 }
