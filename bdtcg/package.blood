@@ -1,7 +1,7 @@
 /// Pure Blood DTCG 2025.10 design-token runtime (caps: []).
 Package {
     name: "bdtcg"
-    version: "0.1.0"
+    version: "0.1.1"
     caps: []
     test_caps: [.Fs, .Env, .Stdio, .Clock]
 }

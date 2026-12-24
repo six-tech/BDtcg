@@ -1,7 +1,7 @@
 /// JavaScript and TypeScript token expressions built against BJs services.
 Package {
     name: "bdtcg_expressions"
-    version: "0.1.0"
+    version: "0.1.1"
     caps: []
     test_caps: [.Fs, .Env, .Stdio]
     deps: [
