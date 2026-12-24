@@ -9,6 +9,7 @@ priv const CHROMALESS_NOISE: f64 = 1e-10
 priv const KAPPA: f64 = 24_389.0 / 27.0
 priv const LAB_EPSILON: f64 = 216.0 / 24_389.0
 
+@inline
 priv fn mat_mul(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     [
         m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
@@ -173,11 +174,16 @@ priv fn rec2020_encoded(value: f64) -> f64 {
     std.f64.signum(value) * std.f64.pow(std.f64.abs(value), 1.0 / 2.4)
 }
 
+@inline
 priv fn norm_hue(value: f64) -> f64 {
+    if value >= 0.0 && value < 360.0 {
+        return value
+    }
     let h = std.f64.rem_euclid(value, 360.0)
     if h >= 360.0 { 0.0 } else { h }
 }
 
+@inline
 priv fn cube(x: f64) -> f64 {
     x * x * x
 }
@@ -318,6 +324,7 @@ priv fn to_xyz(space: ColorSpace, c: [f64; 3]) -> [f64; 3] {
     }
 }
 
+@inline
 priv fn clamp01_vec(v: [f64; 3]) -> [f64; 3] {
     [std.f64.clamp(v[0], 0.0, 1.0), std.f64.clamp(v[1], 0.0, 1.0), std.f64.clamp(v[2], 0.0, 1.0)]
 }
@@ -418,6 +425,7 @@ priv fn srgb_of(space: ColorSpace, c: [f64; 3]) -> Option<[f64; 3]> {
     }
 }
 
+@inline
 priv fn finite_or(value: f64, fallback: f64) -> f64 {
     if std.f64.is_finite(value) { value } else { fallback }
 }
@@ -560,8 +568,16 @@ pub fn Color.lighten(me: Color, amount: f64) -> Color {
     }
     let lch = coordinates_in(me, .Oklch)
     let l = std.f64.clamp(lch[0] + amt, 0.0, 1.0)
-    let c = if l == 0.0 || l == 1.0 { 0.0 } else { lch[1] }
-    Color.new(.Oklch, [l, c, lch[2]], me.alpha).convert(me.color_space)
+    let c = if l == 0.0 || l == 1.0 { 0.0 } else { std.f64.max(lch[1], 0.0) }
+    let h = norm_hue(lch[2])
+    if me.color_space == .Oklch {
+        return Color.new(.Oklch, [l, c, h], me.alpha)
+    }
+    if me.color_space == .Oklab {
+        return Color.new(.Oklab, from_polar([l, c, h]), me.alpha)
+    }
+    let xyz = oklab_to_xyz(from_polar([l, c, h]))
+    Color.new(me.color_space, settle_hue(me.color_space, from_xyz(me.color_space, xyz)), me.alpha)
 }
 
 /// Lowers OKLCH lightness by `amount`, returning a color in this color's space.
@@ -579,10 +595,12 @@ pub fn Color.with_alpha(me: Color, alpha: f64) -> Color {
     }
 }
 
+@inline
 priv fn hex_nibble(n: u8) -> u8 {
     if n < 10 { '0' + n } else { 'a' + (n - 10) }
 }
 
+@inline
 priv fn hex_digit_value(b: u8) -> Option<u8> {
     if b >= '0' && b <= '9' {
         .Some(b - '0')
