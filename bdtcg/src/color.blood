@@ -655,10 +655,31 @@ pub fn Color.luminance(me: Color) -> f64 {
     to_xyz(me.color_space, me.coordinates())[1]
 }
 
+priv fn clipped_srgb_luminance(me: Color) -> f64 {
+    let lin: [f64; 3] = match me.color_space {
+        .Srgb => {
+            let c = clamp01_vec(me.coordinates())
+            [srgb_linear(c[0]), srgb_linear(c[1]), srgb_linear(c[2])]
+        }
+        .SrgbLinear => clamp01_vec(me.coordinates()),
+        .Hsl => {
+            let c = clamp01_vec(hsl_to_srgb(me.coordinates()))
+            [srgb_linear(c[0]), srgb_linear(c[1]), srgb_linear(c[2])]
+        }
+        .Hwb => {
+            let c = clamp01_vec(hwb_to_srgb(me.coordinates()))
+            [srgb_linear(c[0]), srgb_linear(c[1]), srgb_linear(c[2])]
+        }
+        _ => clamp01_vec(mat_mul(XYZ_TO_SRGB, to_xyz(me.color_space, me.coordinates()))),
+    }
+    let y = SRGB_TO_XYZ[1][0] * lin[0] + SRGB_TO_XYZ[1][1] * lin[1] + SRGB_TO_XYZ[1][2] * lin[2]
+    std.f64.clamp(y, 0.0, 1.0)
+}
+
 /// The WCAG 2.x contrast ratio (`1..=21`), clipping both colors into sRGB first.
 pub fn Color.contrast(me: Color, other: Color) -> f64 {
-    let a = std.f64.clamp(me.convert(.Srgb).luminance(), 0.0, 1.0)
-    let b = std.f64.clamp(other.convert(.Srgb).luminance(), 0.0, 1.0)
+    let a = clipped_srgb_luminance(me)
+    let b = clipped_srgb_luminance(other)
     let lighter = if a >= b { a } else { b }
     let darker = if a >= b { b } else { a }
     (lighter + 0.05) / (darker + 0.05)
