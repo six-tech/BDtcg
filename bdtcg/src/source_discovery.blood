@@ -93,14 +93,14 @@ pub fn discover_with_inputs(
     selection: [(str, str)],
     include_inactive: bool,
 ) -> Resolution<Discovered> fails { DtcgError } {
-    let d = Discovery.new(catalog.clone(), limits, selection, include_inactive)
-    let root_occ = d.load(root, .None, root, root.as_str())?
+    let d = Discovery.new(limits, selection, include_inactive)
+    let root_occ = d.load(catalog, root, .None, root, root.as_str())?
     let initial: Vec<(SourceOccurrence, u64)> = []
     match root_occ {
         .Some(occ) => initial.push((move occ, 0)),
         .None => {}
     }
-    d.expand(move initial)?
+    d.expand(catalog, move initial)?
 }
 
 /// Discovers a supplied inline source in the root resolver's logical scope.
@@ -125,11 +125,11 @@ pub fn discover_source_with_inputs(
     selection: [(str, str)],
     include_inactive: bool,
 ) -> Resolution<Discovered> fails { DtcgError } {
-    let d = Discovery.new(catalog.clone(), limits, selection, include_inactive)
-    let scope_opt = d.load(root, .None, root, root.as_str())?
+    let d = Discovery.new(limits, selection, include_inactive)
+    let scope_opt = d.load(catalog, root, .None, root, root.as_str())?
     let scope = match scope_opt {
         .Some(s) => s,
-        .None => return d.expand([])?,
+        .None => return d.expand(catalog, [])?,
     }
     if is_resolver(scope.value) {
         validate_resolver(scope.resource, scope.value)?
@@ -148,8 +148,8 @@ pub fn discover_source_with_inputs(
         member_origins: Map.new(),
     }
     let sources: Vec<(SourceOccurrence, u64)> = []
-    d.append_source(scope, move supplied, mut sources, 0)?
-    d.expand(move sources)?
+    d.append_source(catalog, scope, move supplied, mut sources, 0)?
+    d.expand(catalog, move sources)?
 }
 
 priv fn checked_discovery(
@@ -181,7 +181,6 @@ priv enum AppendFrame {
 }
 
 priv struct Discovery {
-    pub catalog: DocumentCatalog
     pub limits: RuntimeLimits
     pub selection: Vec<(str, str)>
     pub inputs: InputUse
@@ -192,13 +191,11 @@ priv struct Discovery {
 }
 
 priv fn Discovery.new(
-    move catalog: DocumentCatalog,
     limits: RuntimeLimits,
     selection: [(str, str)],
     include_inactive: bool,
 ) -> Discovery {
     Discovery {
-        catalog,
         limits,
         selection: selection_refs(selection),
         inputs: InputUse.default(),
@@ -211,12 +208,13 @@ priv fn Discovery.new(
 
 priv fn Discovery.load(
     mut me: Discovery,
+    catalog: DocumentCatalog,
     resource: ResourceId,
     fragment: Option<str>,
     from: ResourceId,
     reference: str,
 ) -> Option<SourceOccurrence> fails { DtcgError } {
-    let json = match me.catalog.json(resource)? {
+    let json = match catalog.json(resource)? {
         .Some(text) => text,
         .None => {
             if !me.missing.contains(resource) {
@@ -257,6 +255,7 @@ priv fn Discovery.load(
 
 priv fn Discovery.expand(
     move me: Discovery,
+    catalog: DocumentCatalog,
     move sources: Vec<(SourceOccurrence, u64)>,
 ) -> Resolution<Discovered> fails { DtcgError } {
     me.check_count(sources.len())?
@@ -283,7 +282,7 @@ priv fn Discovery.expand(
             fail .DocumentCycle { path: item.source.resource.as_str() }
         }
         me.count_expansion()?
-        let children = me.resolver_sources(item.source, item.depth + 1)?
+        let children = me.resolver_sources(catalog, item.source, item.depth + 1)?
         let next_ancestors = item.ancestors
         next_ancestors.push(item.source.origin)
         let cn = children.len()
@@ -312,6 +311,7 @@ priv fn Discovery.expand(
 
 priv fn Discovery.resolver_sources(
     mut me: Discovery,
+    catalog: DocumentCatalog,
     source: SourceOccurrence,
     depth: u64,
 ) -> Vec<(SourceOccurrence, u64)> fails { DtcgError } {
@@ -339,7 +339,7 @@ priv fn Discovery.resolver_sources(
             }
         }
         for doc in docs {
-            me.append_source(source, doc.clone(), mut result, depth)?
+            me.append_source(catalog, source, doc.clone(), mut result, depth)?
         }
     }
     result
@@ -446,6 +446,7 @@ priv fn Discovery.choose_contexts(
 /// or external document reference) onto `result`, preserving authored order.
 priv fn Discovery.append_source(
     mut me: Discovery,
+    catalog: DocumentCatalog,
     scope: SourceOccurrence,
     move source: SourceOccurrence,
     mut result: Vec<(SourceOccurrence, u64)>,
@@ -512,12 +513,12 @@ priv fn Discovery.append_source(
                     let (target, loaded_opt) = match cur.member_origin(r"$ref").resource {
                         .Some(r) => {
                             let t = r.resolve(ref_str)?
-                            let lo = me.load(t.resource_id(), t.fragment(), r, ref_str)?
+                            let lo = me.load(catalog, t.resource_id(), t.fragment(), r, ref_str)?
                             (move t, move lo)
                         }
                         .None => {
                             let t = scope_resource.resolve(ref_str)?
-                            let lo = me.load(t.resource_id(), t.fragment(), scope_resource, ref_str)?
+                            let lo = me.load(catalog, t.resource_id(), t.fragment(), scope_resource, ref_str)?
                             (move t, move lo)
                         }
                     }
