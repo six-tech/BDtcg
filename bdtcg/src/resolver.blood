@@ -497,11 +497,11 @@ pub fn resolve_affected(
     removed.sort_by { a, b => std.text.cmp(a, b) }
 
     let reverse_deps: Map<str, Vec<str>> = Map.new()
-    let collector = DependencyCollector.new(flat.raw.clone(), flat.documents.clone(), options.limits)
+    let collector = borrowed_dep_collector_new(options.limits)
     let expr_on = ExprHook.is_enabled()
     flat.raw.for_each { path, tok =>
         let deps = Dependencies.default()
-        collector.collect(tok.value, tok.doc_id, mut deps)?
+        borrowed_dep_collect(mut collector, flat.raw, flat.documents.view_of(), tok.value, tok.doc_id, mut deps)?
         if expr_on {
             match tok.extensions.get_view(EXPRESSION_EXTENSION) {
                 .Some(ext_obj) => match ext_obj.get_view("inputs") {
@@ -509,7 +509,7 @@ pub fn resolve_affected(
                         .Object { keys, values } => {
                             let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
                             for i in 0u64..n {
-                                collector.collect(std.buf.get<std.json.Value>(values, i), tok.doc_id, mut deps)?
+                                borrowed_dep_collect(mut collector, flat.raw, flat.documents.view_of(), std.buf.get<std.json.Value>(values, i), tok.doc_id, mut deps)?
                             }
                         }
                         _ => {}
@@ -523,9 +523,8 @@ pub fn resolve_affected(
             let _ = affected.insert(path.clone())
         }
         for dep in deps.tokens.items_view() {
-            match reverse_deps.get_view(dep) {
-                .Some(list) => {
-                    let next = list.to_owned()
+            match reverse_deps.remove(dep) {
+                .Some(next) => {
                     if !next.contains(path) {
                         next.push(path.clone())
                     }
@@ -538,7 +537,7 @@ pub fn resolve_affected(
         }
     }
 
-    let pending: Vec<str> = []
+    let pending: Vec<str> = Vec.with_capacity<str>(affected.len() + removed.len())
     for p in affected.items_view() {
         pending.push(p.clone())
     }
@@ -549,8 +548,8 @@ pub fn resolve_affected(
         let path = pending.pop() catch { std.NotFound { .. } => break }
         match reverse_deps.get_view(path) {
             .Some(dependents) => {
-                let dep_list = dependents.to_owned()
-                for dep in dep_list {
+                for i in 0u64..dependents.len() {
+                    let dep = dependents[i]
                     if affected.insert(dep.clone()) {
                         pending.push(dep.clone())
                     }
@@ -568,11 +567,11 @@ pub fn resolve_affected(
     }
     let resolved = tr.into_resolved()
     let nodes_visited = resolved.len()
-    let out_tokens: Vec<ResolvedToken> = []
+    let out_tokens: Vec<ResolvedToken> = Vec.with_capacity<ResolvedToken>(nodes_visited)
     for path in flat.order {
         if affected.contains(path) {
-            match resolved.get_view(path) {
-                .Some(t) => out_tokens.push(t.to_owned()),
+            match resolved.remove(path) {
+                .Some(t) => out_tokens.push(move t),
                 .None => {}
             }
         }
@@ -581,7 +580,7 @@ pub fn resolve_affected(
         tokens: move out_tokens,
         removed: move removed,
         order: move flat.order,
-        groups: convert_groups(flat.groups),
+        groups: convert_groups(move flat.groups),
         nodes_visited,
     })
 }

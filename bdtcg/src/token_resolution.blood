@@ -1072,3 +1072,143 @@ priv fn DependencyCollector.collect_pointer(
     }
     me.pointers.insert(move key, move found)
 }
+
+/// Package-internal zero-clone dependency collector borrowing `raw` and
+/// `documents` directly from `FlattenedSources`.
+priv struct BorrowedDepCollector {
+    pub limits: RuntimeLimits
+    pub active: Set<str>
+    pub pointers: Map<str, Dependencies>
+}
+
+priv fn borrowed_dep_collector_new(limits: RuntimeLimits) -> BorrowedDepCollector {
+    BorrowedDepCollector {
+        limits,
+        active: Set.new(),
+        pointers: Map.new(),
+    }
+}
+
+priv fn borrowed_dep_collect(
+    mut me: BorrowedDepCollector,
+    raw: Map<str, RawToken>,
+    documents: [std.json.Value],
+    value: std.json.Value,
+    doc_id: u64,
+    mut deps: Dependencies,
+) fails { DtcgError } {
+    me.collect_at(raw, documents, value, doc_id, 1, mut deps)?
+}
+
+priv fn BorrowedDepCollector.collect_at(
+    mut me: BorrowedDepCollector,
+    raw: Map<str, RawToken>,
+    documents: [std.json.Value],
+    value: std.json.Value,
+    doc_id: u64,
+    depth: u64,
+    mut deps: Dependencies,
+) fails { DtcgError } {
+    check_depth(depth)?
+    match curly_reference(value) {
+        .Some(reference) => {
+            let _ = deps.tokens.insert(move reference)
+            return
+        }
+        .None => {}
+    }
+    match value {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            let ref_idx: Option<u64> = .None
+            for i in 0u64..n {
+                if std.buf.get<str>(keys, i) == r"$ref" {
+                    ref_idx = .Some(i)
+                }
+            }
+            match ref_idx {
+                .Some(ri) => {
+                    let ref_str: str = match std.buf.get<std.json.Value>(values, ri).as_str() {
+                        .Some(s) => s,
+                        .None => fail .InvalidPointer { pointer: r"$ref must be a string" },
+                    }
+                    let parts = pointer_parts(ref_str)?
+                    match token_target(parts, raw) {
+                        .Some((_, token_path)) => {
+                            let _ = deps.tokens.insert(move token_path)
+                        }
+                        .None => me.collect_pointer(raw, documents, ref_str, parts, doc_id, depth, mut deps)?,
+                    }
+                    for i in 0u64..n {
+                        if std.buf.get<str>(keys, i) != r"$ref" {
+                            me.collect_at(raw, documents, std.buf.get<std.json.Value>(values, i), doc_id, depth + 1, mut deps)?
+                        }
+                    }
+                }
+                .None => {
+                    for i in 0u64..n {
+                        me.collect_at(raw, documents, std.buf.get<std.json.Value>(values, i), doc_id, depth + 1, mut deps)?
+                    }
+                }
+            }
+        }
+        .List { items } => {
+            for i in 0u64..std.buf.len<std.json.Value>(items) {
+                me.collect_at(raw, documents, std.buf.get<std.json.Value>(items, i), doc_id, depth + 1, mut deps)?
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn BorrowedDepCollector.collect_pointer(
+    mut me: BorrowedDepCollector,
+    raw: Map<str, RawToken>,
+    documents: [std.json.Value],
+    reference: str,
+    parts: [str],
+    doc_id: u64,
+    depth: u64,
+    mut deps: Dependencies,
+) fails { DtcgError } {
+    deps.reads_document = true
+    let key = pointer_key_str(doc_id, parts)
+    match me.pointers.get_view(key) {
+        .Some(found) => {
+            for t in found.tokens.items_view() {
+                let _ = deps.tokens.insert(t.clone())
+            }
+            return
+        }
+        .None => {}
+    }
+    if me.active.contains(key) {
+        fail .InvalidPointer { pointer: "circular JSON Pointer reference `$reference`" }
+    }
+    if me.active.len() >= me.limits.max_alias_depth {
+        fail .LimitExceeded {
+            kind: "alias depth",
+            limit: me.limits.max_alias_depth,
+        }
+    }
+    let target: std.json.Value = match walk_json_pointer(documents[doc_id], parts) {
+        .Some(tv) => tv.to_owned(),
+        .None => fail .InvalidPointer { pointer: reference.clone() },
+    }
+    let _ = me.active.insert(key.clone())
+    let found = Dependencies.default()
+    let res = try {
+        me.collect_at(raw, documents, target, doc_id, depth, mut found)?
+    } catch {
+        err => {
+            let _ = me.active.remove(key)
+            fail err
+        }
+    }
+    let _ = res
+    let _ = me.active.remove(key)
+    for t in found.tokens.items_view() {
+        let _ = deps.tokens.insert(t.clone())
+    }
+    me.pointers.insert(move key, move found)
+}
