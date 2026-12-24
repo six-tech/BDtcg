@@ -74,6 +74,35 @@ pub fn build_resolved_tokens(
     out
 }
 
+/// Package-internal move-based builder moving every token and group without cloning.
+priv fn build_resolved_tokens_owned(
+    order: [str],
+    move tokens: Map<str, ResolvedToken>,
+    move groups: Map<str, ResolvedGroup>,
+) -> ResolvedTokens {
+    let fp = compute_fingerprint(order, tokens)
+    let out = ResolvedTokens.new()
+    let group_paths: Vec<str> = Vec.with_capacity<str>(groups.len())
+    for gp in groups.keys_view() {
+        group_paths.push(gp.clone())
+    }
+    group_paths.sort_by { a, b => std.text.cmp(a, b) }
+    for gp in group_paths {
+        match groups.remove(gp) {
+            .Some(g) => out.insert_group(move g),
+            .None => {}
+        }
+    }
+    for path in order {
+        match tokens.remove(path) {
+            .Some(t) => out.insert_token(move t),
+            .None => {}
+        }
+    }
+    out.set_fingerprint(move fp)
+    out
+}
+
 /// Applies an `AffectedResolution` onto this `ResolvedTokens`, matching a full
 /// resolution of the edited documents.
 pub fn ResolvedTokens.apply_affected(mut me: ResolvedTokens, affected: AffectedResolution) {
@@ -87,7 +116,7 @@ pub fn ResolvedTokens.apply_affected(mut me: ResolvedTokens, affected: AffectedR
     for updated in affected.items_view() {
         token_map.insert(updated.path.clone(), updated.clone())
     }
-    let next = build_resolved_tokens(affected.order_view(), token_map, affected.groups)
+    let next = build_resolved_tokens_owned(affected.order_view(), move token_map, affected.groups.clone())
     me = move next
 }
 
@@ -371,7 +400,7 @@ pub fn resolve_sources(
         tr.resolve_token(path)?
     }
     let resolved = tr.into_resolved()
-    .Ready(build_resolved_tokens(flat.order, resolved, convert_groups(flat.groups)))
+    .Ready(build_resolved_tokens_owned(flat.order, move resolved, convert_groups(flat.groups)))
 }
 
 /// Flattens the active sources for `selection` (for affected-resolution diffing).
