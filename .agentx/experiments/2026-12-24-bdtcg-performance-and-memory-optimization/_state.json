@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "f10486b3a9b468b15730ac8ce8be3c3c5e8d5958",
+  "lastStableCommit": "bc353fb366a5f051c511222a33b38a3c87c977cc",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "f10486b3a9b468b15730ac8ce8be3c3c5e8d5958"
+      "lastStableCommit": "bc353fb366a5f051c511222a33b38a3c87c977cc"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 43,
+  "nextExperimentIndex": 44,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -540,6 +540,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "f10486b3a9b468b15730ac8ce8be3c3c5e8d5958"
+    },
+    {
+      "id": "670a5c7f-9278-42e4-99f9-c531ed1c6711",
+      "index": 43,
+      "type": "hypothesis",
+      "name": "Static Builtin Dispatch and Lazy Builtin Init in ExprHook.Live",
+      "path": "2026-12-24-43-static-builtin-dispatch-and-lazy-builtin-init-in-expr-hook-live.json",
+      "startedAt": "2026-12-24T01:55:48Z",
+      "finishedAt": "2026-12-24T02:00:00Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "bc353fb366a5f051c511222a33b38a3c87c977cc"
     }
   ]
 }

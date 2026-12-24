@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "670a5c7f-9278-42e4-99f9-c531ed1c6711",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 43,
+  "type": "hypothesis",
+  "name": "Static Builtin Dispatch and Lazy Builtin Init in ExprHook.Live",
+  "slug": "static-builtin-dispatch-and-lazy-builtin-init-in-expr-hook-live",
+  "path": "2026-12-24-43-static-builtin-dispatch-and-lazy-builtin-init-in-expr-hook-live.json",
+  "createdAt": "2026-12-24T01:55:48Z",
+  "startedAt": "2026-12-24T01:55:48Z",
+  "finishedAt": "2026-12-24T02:00:00Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "548e0f535f5a36af617e213a18d12e55df97ed1b",
+  "resultCommit": "bc353fb366a5f051c511222a33b38a3c87c977cc",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "548e0f535f5a36af617e213a18d12e55df97ed1b",
+      "resultCommit": "bc353fb366a5f051c511222a33b38a3c87c977cc",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "bc353fb366a5f051c511222a33b38a3c87c977cc"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
