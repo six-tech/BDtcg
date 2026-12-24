@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "11ec29b3-dc12-4237-b8f4-ea6f7b698758",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 8,
+  "type": "hypothesis",
+  "name": "Move Child Groups via ContentRef.Owned in Flattener",
+  "slug": "move-child-groups-via-content-ref-owned-in-flattener",
+  "path": "2026-12-24-08-move-child-groups-via-content-ref-owned-in-flattener.json",
+  "createdAt": "2026-12-24T01:12:55Z",
+  "startedAt": "2026-12-24T01:12:55Z",
+  "finishedAt": "2026-12-24T01:13:45Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "0c0b82b9b9560a4c2eef7a76d0a1efc4097e01de",
+  "resultCommit": "84705f3c7a1bd7480e6cbe3504984820cd4ba1ac",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "0c0b82b9b9560a4c2eef7a76d0a1efc4097e01de",
+      "resultCommit": "84705f3c7a1bd7480e6cbe3504984820cd4ba1ac",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "84705f3c7a1bd7480e6cbe3504984820cd4ba1ac"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "flatten_200",
+      "before": "867080 ns, 14794 allocs, 12525 copies",
+      "after": "789180 ns, 12204 allocs, 9929 copies",
+      "delta": "-9.0% ns, -17.5% allocs, -20.7% copies",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

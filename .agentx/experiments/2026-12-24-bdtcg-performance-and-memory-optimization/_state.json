@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "767c994c0a2692804017632f36c13f12fcfc0a44",
+  "lastStableCommit": "84705f3c7a1bd7480e6cbe3504984820cd4ba1ac",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "767c994c0a2692804017632f36c13f12fcfc0a44"
+      "lastStableCommit": "84705f3c7a1bd7480e6cbe3504984820cd4ba1ac"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 8,
+  "nextExperimentIndex": 9,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -120,6 +120,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "767c994c0a2692804017632f36c13f12fcfc0a44"
+    },
+    {
+      "id": "11ec29b3-dc12-4237-b8f4-ea6f7b698758",
+      "index": 8,
+      "type": "hypothesis",
+      "name": "Move Child Groups via ContentRef.Owned in Flattener",
+      "path": "2026-12-24-08-move-child-groups-via-content-ref-owned-in-flattener.json",
+      "startedAt": "2026-12-24T01:12:55Z",
+      "finishedAt": "2026-12-24T01:13:45Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "84705f3c7a1bd7480e6cbe3504984820cd4ba1ac"
     }
   ]
 }
