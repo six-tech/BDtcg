@@ -856,7 +856,7 @@ pub fn json_encode_value(v: std.json.Value) -> str {
 /// (and duplicate keys collapsed last-key-wins) for deterministic SHA-256
 /// fingerprinting.
 pub fn encode_canonical_json(v: std.json.Value) -> str {
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(512u64)
     write_canonical_json(v, mut out)
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -882,6 +882,58 @@ pub fn write_canonical_json(v: std.json.Value, mut out: std.bytes.Bytes) {
         }
         .Object { keys, values } => {
             let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            if n == 0u64 {
+                out.push_str("{}")
+                return
+            }
+            if n == 1u64 {
+                out.push_byte('{')
+                std.json.push_str(mut out, std.buf.get<str>(keys, 0u64))
+                out.push_byte(':')
+                write_canonical_json(std.buf.get<std.json.Value>(values, 0u64), mut out)
+                out.push_byte('}')
+                return
+            }
+            if n <= 16u64 {
+                let stack: [u64; 16] = [0u64; 16]
+                let count: u64 = 0u64
+                for i in 0u64..n {
+                    let ki = std.buf.get<str>(keys, i)
+                    let is_last = for j in (i + 1u64)..n {
+                        if std.buf.get<str>(keys, j) == ki {
+                            break false
+                        }
+                    } else {
+                        true
+                    }
+                    if is_last {
+                        let pos = count
+                        while pos > 0u64 {
+                            let prev_idx = stack[pos - 1u64]
+                            if std.text.cmp(std.buf.get<str>(keys, prev_idx), ki) == .Greater {
+                                stack[pos] = prev_idx
+                                pos -= 1u64
+                            } else {
+                                break
+                            }
+                        }
+                        stack[pos] = i
+                        count += 1u64
+                    }
+                }
+                out.push_byte('{')
+                for pos in 0u64..count {
+                    if pos > 0u64 {
+                        out.push_byte(',')
+                    }
+                    let entry_idx = stack[pos]
+                    std.json.push_str(mut out, std.buf.get<str>(keys, entry_idx))
+                    out.push_byte(':')
+                    write_canonical_json(std.buf.get<std.json.Value>(values, entry_idx), mut out)
+                }
+                out.push_byte('}')
+                return
+            }
             let indices = unique_last_indices(keys, n)
             indices.sort_by { a, b =>
                 std.text.cmp(std.buf.get<str>(keys, a), std.buf.get<str>(keys, b))
