@@ -308,7 +308,7 @@ pub fn DtcgRuntime.discover_all(me: DtcgRuntime) -> Resolution<Vec<SourceOccurre
 /// Flattens the active sources for `selection` (for companion packages).
 pub fn DtcgRuntime.flatten_active(me: DtcgRuntime, selection: [(str, str)]) -> Resolution<FlattenedSources> fails { DtcgError } {
     match me.discover_active(selection)? {
-        .Ready(sources) => .Ready(flatten_sources(sources, me.options.limits)?),
+        .Ready(sources) => .Ready(flatten_sources_owned(move sources, me.options.limits)?),
         .Missing(reqs) => .Missing(move reqs),
     }
 }

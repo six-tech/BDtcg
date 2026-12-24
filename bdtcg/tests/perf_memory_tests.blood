@@ -227,3 +227,48 @@ test "perf_memory_core: measure bdtcg latency and allocations" {
         assert resolved.len() >= 180u64
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn budget_color_pipeline_step(hex1: str, hex2: str) -> u64 {
+    let c1 = Color.from_hex(hex1) ?? Color.new(.Srgb, [0.5, 0.5, 0.5], 1.0)
+    let c2 = Color.from_hex(hex2) ?? Color.new(.Srgb, [0.2, 0.2, 0.2], 1.0)
+    let out = c1
+        .convert(.Oklch)
+        .convert(.DisplayP3)
+        .convert(.Lab)
+        .convert(.Hsl)
+        .clamp_to_gamut(.Srgb)
+        .mix(c2, 0.35)
+        .lighten(0.1)
+        .darken(0.05)
+    let ratio = out.contrast(c2)
+    let hex = out.to_hex()
+    hex.len().wrapping_add(if ratio > 1.0 { 1u64 } else { 0u64 })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_validate_all_types_step(samples: [(str, std.json.Value)], exts: ValueExtensions) -> u64 {
+    let ok_count: u64 = 0u64
+    for i in 0u64..samples.len() {
+        let pair = samples[i]
+        let vr: Result<(), ValueValidationError> = try validate_value_with(pair.0, pair.1, exts)
+        if vr.is_ok() {
+            ok_count += 1u64
+        }
+    }
+    ok_count
+}
+
+test "zero-alloc @budget proofs: color math pipeline and value validation" {
+    let hexes: [str; 8] = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4", "#1e293b"]
+    let acc: u64 = 0u64
+    for i in 0u64..8u64 {
+        acc = acc.wrapping_add(budget_color_pipeline_step(hexes[i], hexes[(i + 1u64) % 8u64]))
+    }
+    assert acc >= 56u64
+
+    let samples = bdtcg_bench_validation_samples()
+    let exts = ValueExtensions.all()
+    let ok_count = budget_validate_all_types_step(samples, exts)
+    assert ok_count == 16u64
+}
