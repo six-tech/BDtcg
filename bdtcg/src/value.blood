@@ -65,60 +65,6 @@ pub fn validate_value_with(token_type: str, value: std.json.Value, extensions: V
     }
 }
 
-priv const OPT_NONE: [str; 0] = []
-priv const REQ_COLOR: [str; 2] = ["colorSpace", "components"]
-priv const OPT_COLOR: [str; 2] = ["alpha", "hex"]
-priv const REQ_MEASURED: [str; 2] = ["value", "unit"]
-priv const REQ_STROKE: [str; 2] = ["dashArray", "lineCap"]
-priv const REQ_BORDER: [str; 3] = ["color", "width", "style"]
-priv const REQ_TRANSITION: [str; 3] = ["duration", "delay", "timingFunction"]
-priv const REQ_SHADOW: [str; 5] = ["color", "offsetX", "offsetY", "blur", "spread"]
-priv const OPT_SHADOW: [str; 1] = ["inset"]
-priv const REQ_GRADIENT_STOP: [str; 2] = ["color", "position"]
-priv const REQ_TYPOGRAPHY: [str; 5] = ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight"]
-priv const REQ_BLUR: [str; 2] = ["kind", "radius"]
-
-/// Single-pass bitmask validation that `value` is an object containing every
-/// `required` key and no key outside `required` and `optional` (0 heap allocs).
-priv fn is_exact_object(value: std.json.Value, required: [str], optional: [str]) -> bool {
-    match value {
-        .Object { keys, .. } => {
-            let n = std.buf.len<str>(keys)
-            let req_n = required.len()
-            if n < req_n {
-                return false
-            }
-            let seen: u32 = 0u32
-            let target_mask: u32 = (1u32 << req_n.to_u32()) - 1u32
-            for i in 0u64..n {
-                let k = std.buf.get<str>(keys, i)
-                let matched = for r in 0u64..req_n {
-                    if k == required[r] {
-                        seen = seen | (1u32 << r.to_u32())
-                        break true
-                    }
-                } else {
-                    false
-                }
-                if !matched {
-                    let in_opt = for o in 0u64..optional.len() {
-                        if k == optional[o] {
-                            break true
-                        }
-                    } else {
-                        false
-                    }
-                    if !in_opt {
-                        return false
-                    }
-                }
-            }
-            seen == target_mask
-        }
-        _ => false,
-    }
-}
-
 priv fn is_ascii_hex_str(s: str, from: u64, to: u64) -> bool {
     let raw: [u8] = s
     for i in from..to {
@@ -156,13 +102,33 @@ priv fn component_in_range(comp: std.json.Value, has_min: bool, min_val: f64, ha
 }
 
 priv fn is_valid_color_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, REQ_COLOR, OPT_COLOR) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n < 2u64 || n > 4u64 {
         return false
     }
-    let .Some(space_v) = value.get_view("colorSpace") else { return false }
-    let .Some(space) = space_v.as_str_view() else { return false }
-    let .Some(comps_v) = value.get_view("components") else { return false }
-    let .List { items } = comps_v else { return false }
+    let space_idx: Option<u64> = .None
+    let comps_idx: Option<u64> = .None
+    let alpha_idx: Option<u64> = .None
+    let hex_idx: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "colorSpace" {
+            space_idx = .Some(i)
+        } else if k == "components" {
+            comps_idx = .Some(i)
+        } else if k == "alpha" {
+            alpha_idx = .Some(i)
+        } else if k == "hex" {
+            hex_idx = .Some(i)
+        } else {
+            return false
+        }
+    }
+    let .Some(si) = space_idx else { return false }
+    let .Some(ci) = comps_idx else { return false }
+    let .Some(space) = std.buf.get<std.json.Value>(values, si).as_str_view() else { return false }
+    let .List { items } = std.buf.get<std.json.Value>(values, ci) else { return false }
     if std.buf.len<std.json.Value>(items) != 3 {
         return false
     }
@@ -207,17 +173,18 @@ priv fn is_valid_color_json(value: std.json.Value) -> bool {
     if !ok_comps {
         return false
     }
-    match value.get_view("alpha") {
-        .Some(alpha) => match alpha.as_f64() {
+    match alpha_idx {
+        .Some(ai) => match std.buf.get<std.json.Value>(values, ai).as_f64() {
             .Some(a) => if !(a >= 0.0 && a <= 1.0) { return false },
             .None => return false,
         },
         .None => {}
     }
-    match value.get_view("hex") {
-        .Some(hex) => match hex.as_str_view() {
+    match hex_idx {
+        .Some(hi) => match std.buf.get<std.json.Value>(values, hi).as_str_view() {
             .Some(h) => {
-                if h.len() != 7 || h.byte(0) != '#' || !is_ascii_hex_str(h, 1, 7) {
+                let raw: [u8] = h
+                if raw.len() != 7 || raw[0] != '#' || !is_ascii_hex_str(h, 1, 7) {
                     return false
                 }
             }
@@ -229,15 +196,24 @@ priv fn is_valid_color_json(value: std.json.Value) -> bool {
 }
 
 priv fn is_valid_measured_json(value: std.json.Value, unit_a: str, unit_b: str) -> bool {
-    if !is_exact_object(value, REQ_MEASURED, OPT_NONE) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 2u64 {
         return false
     }
-    let .Some(v) = value.get_view("value") else { return false }
-    if !v.is_number() {
+    let k0 = std.buf.get<str>(keys, 0u64)
+    let k1 = std.buf.get<str>(keys, 1u64)
+    let (vi, ui): (u64, u64) = if k0 == "value" && k1 == "unit" {
+        (0u64, 1u64)
+    } else if k0 == "unit" && k1 == "value" {
+        (1u64, 0u64)
+    } else {
         return false
     }
-    let .Some(u) = value.get_view("unit") else { return false }
-    match u.as_str_view() {
+    if !std.buf.get<std.json.Value>(values, vi).is_number() {
+        return false
+    }
+    match std.buf.get<std.json.Value>(values, ui).as_str_view() {
         .Some(s) => s == unit_a || s == unit_b,
         .None => false,
     }
@@ -320,74 +296,144 @@ priv fn is_valid_stroke_style_json(value: std.json.Value) -> bool {
         .Some(s) => return is_valid_line_style_name(s),
         .None => {}
     }
-    if !is_exact_object(value, REQ_STROKE, OPT_NONE) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 2u64 {
         return false
     }
-    let .Some(da) = value.get_view("dashArray") else { return false }
-    let .List { items } = da else { return false }
-    let n = std.buf.len<std.json.Value>(items)
-    if n == 0 {
+    let k0 = std.buf.get<str>(keys, 0u64)
+    let k1 = std.buf.get<str>(keys, 1u64)
+    let (di, ci): (u64, u64) = if k0 == "dashArray" && k1 == "lineCap" {
+        (0u64, 1u64)
+    } else if k0 == "lineCap" && k1 == "dashArray" {
+        (1u64, 0u64)
+    } else {
         return false
     }
-    for i in 0u64..n {
+    let .List { items } = std.buf.get<std.json.Value>(values, di) else { return false }
+    let dn = std.buf.len<std.json.Value>(items)
+    if dn == 0 {
+        return false
+    }
+    for i in 0u64..dn {
         if !is_valid_dimension_json(std.buf.get<std.json.Value>(items, i)) {
             return false
         }
     }
-    let .Some(lc) = value.get_view("lineCap") else { return false }
-    match lc.as_str_view() {
+    match std.buf.get<std.json.Value>(values, ci).as_str_view() {
         .Some(s) => s == "round" || s == "butt" || s == "square",
         .None => false,
     }
 }
 
 priv fn is_valid_border_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, REQ_BORDER, OPT_NONE) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 3u64 {
         return false
     }
-    let .Some(c) = value.get_view("color") else { return false }
-    let .Some(w) = value.get_view("width") else { return false }
-    let .Some(s) = value.get_view("style") else { return false }
-    is_valid_color_json(c) && is_valid_dimension_json(w) && is_valid_stroke_style_json(s)
+    let ci: Option<u64> = .None
+    let wi: Option<u64> = .None
+    let si: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "color" {
+            ci = .Some(i)
+        } else if k == "width" {
+            wi = .Some(i)
+        } else if k == "style" {
+            si = .Some(i)
+        } else {
+            return false
+        }
+    }
+    let .Some(c_idx) = ci else { return false }
+    let .Some(w_idx) = wi else { return false }
+    let .Some(s_idx) = si else { return false }
+    is_valid_color_json(std.buf.get<std.json.Value>(values, c_idx))
+        && is_valid_dimension_json(std.buf.get<std.json.Value>(values, w_idx))
+        && is_valid_stroke_style_json(std.buf.get<std.json.Value>(values, s_idx))
 }
 
 priv fn is_valid_transition_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, REQ_TRANSITION, OPT_NONE) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 3u64 {
         return false
     }
-    let .Some(d) = value.get_view("duration") else { return false }
-    let .Some(dl) = value.get_view("delay") else { return false }
-    let .Some(tf) = value.get_view("timingFunction") else { return false }
-    is_valid_duration_json(d) && is_valid_duration_json(dl) && is_valid_cubic_bezier_json(tf)
+    let di: Option<u64> = .None
+    let li: Option<u64> = .None
+    let ti: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "duration" {
+            di = .Some(i)
+        } else if k == "delay" {
+            li = .Some(i)
+        } else if k == "timingFunction" {
+            ti = .Some(i)
+        } else {
+            return false
+        }
+    }
+    let .Some(d_idx) = di else { return false }
+    let .Some(l_idx) = li else { return false }
+    let .Some(t_idx) = ti else { return false }
+    is_valid_duration_json(std.buf.get<std.json.Value>(values, d_idx))
+        && is_valid_duration_json(std.buf.get<std.json.Value>(values, l_idx))
+        && is_valid_cubic_bezier_json(std.buf.get<std.json.Value>(values, t_idx))
 }
 
 priv fn is_valid_shadow_object_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, REQ_SHADOW, OPT_SHADOW) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n < 5u64 || n > 6u64 {
         return false
     }
-    let .Some(c) = value.get_view("color") else { return false }
-    let .Some(ox) = value.get_view("offsetX") else { return false }
-    let .Some(oy) = value.get_view("offsetY") else { return false }
-    let .Some(bl) = value.get_view("blur") else { return false }
-    let .Some(sp) = value.get_view("spread") else { return false }
-    if !is_valid_color_json(c)
-        || !is_valid_dimension_json(ox)
-        || !is_valid_dimension_json(oy)
-        || !is_valid_dimension_json(bl)
-        || !is_valid_dimension_json(sp)
+    let ci: Option<u64> = .None
+    let oxi: Option<u64> = .None
+    let oyi: Option<u64> = .None
+    let bi: Option<u64> = .None
+    let si: Option<u64> = .None
+    let ii: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "color" {
+            ci = .Some(i)
+        } else if k == "offsetX" {
+            oxi = .Some(i)
+        } else if k == "offsetY" {
+            oyi = .Some(i)
+        } else if k == "blur" {
+            bi = .Some(i)
+        } else if k == "spread" {
+            si = .Some(i)
+        } else if k == "inset" {
+            ii = .Some(i)
+        } else {
+            return false
+        }
+    }
+    let .Some(c_idx) = ci else { return false }
+    let .Some(ox_idx) = oxi else { return false }
+    let .Some(oy_idx) = oyi else { return false }
+    let .Some(b_idx) = bi else { return false }
+    let .Some(s_idx) = si else { return false }
+    if !is_valid_color_json(std.buf.get<std.json.Value>(values, c_idx))
+        || !is_valid_dimension_json(std.buf.get<std.json.Value>(values, ox_idx))
+        || !is_valid_dimension_json(std.buf.get<std.json.Value>(values, oy_idx))
+        || !is_valid_dimension_json(std.buf.get<std.json.Value>(values, b_idx))
+        || !is_valid_dimension_json(std.buf.get<std.json.Value>(values, s_idx))
     {
         return false
     }
-    match value.get_view("inset") {
-        .Some(ins) => ins.is_bool(),
+    match ii {
+        .Some(i_idx) => std.buf.get<std.json.Value>(values, i_idx).is_bool(),
         .None => true,
     }
 }
 
 priv fn is_valid_shadow_json(value: std.json.Value) -> bool {
-    if is_valid_shadow_object_json(value) {
-        return true
-    }
     match value {
         .List { items } => {
             let n = std.buf.len<std.json.Value>(items)
@@ -401,7 +447,7 @@ priv fn is_valid_shadow_json(value: std.json.Value) -> bool {
             }
             true
         }
-        _ => false,
+        _ => is_valid_shadow_object_json(value),
     }
 }
 
@@ -413,13 +459,23 @@ priv fn is_valid_gradient_json(value: std.json.Value) -> bool {
                 return false
             }
             for i in 0u64..n {
-                let stop = std.buf.get<std.json.Value>(items, i)
-                if !is_exact_object(stop, REQ_GRADIENT_STOP, OPT_NONE) {
+                let .Object { keys, values } = std.buf.get<std.json.Value>(items, i) else { return false }
+                let kn = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+                if kn != 2u64 {
                     return false
                 }
-                let .Some(c) = stop.get_view("color") else { return false }
-                let .Some(p) = stop.get_view("position") else { return false }
-                if !is_valid_color_json(c) || !p.is_number() {
+                let k0 = std.buf.get<str>(keys, 0u64)
+                let k1 = std.buf.get<str>(keys, 1u64)
+                let (ci, pi): (u64, u64) = if k0 == "color" && k1 == "position" {
+                    (0u64, 1u64)
+                } else if k0 == "position" && k1 == "color" {
+                    (1u64, 0u64)
+                } else {
+                    return false
+                }
+                if !is_valid_color_json(std.buf.get<std.json.Value>(values, ci))
+                    || !std.buf.get<std.json.Value>(values, pi).is_number()
+                {
                     return false
                 }
             }
@@ -430,31 +486,64 @@ priv fn is_valid_gradient_json(value: std.json.Value) -> bool {
 }
 
 priv fn is_valid_typography_json(value: std.json.Value, line_height_dimension: bool) -> bool {
-    if !is_exact_object(value, REQ_TYPOGRAPHY, OPT_NONE) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 5u64 {
         return false
     }
-    let .Some(ff) = value.get_view("fontFamily") else { return false }
-    let .Some(fs) = value.get_view("fontSize") else { return false }
-    let .Some(fw) = value.get_view("fontWeight") else { return false }
-    let .Some(ls) = value.get_view("letterSpacing") else { return false }
-    let .Some(lh) = value.get_view("lineHeight") else { return false }
+    let ffi: Option<u64> = .None
+    let fsi: Option<u64> = .None
+    let fwi: Option<u64> = .None
+    let lsi: Option<u64> = .None
+    let lhi: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "fontFamily" {
+            ffi = .Some(i)
+        } else if k == "fontSize" {
+            fsi = .Some(i)
+        } else if k == "fontWeight" {
+            fwi = .Some(i)
+        } else if k == "letterSpacing" {
+            lsi = .Some(i)
+        } else if k == "lineHeight" {
+            lhi = .Some(i)
+        } else {
+            return false
+        }
+    }
+    let .Some(ff_idx) = ffi else { return false }
+    let .Some(fs_idx) = fsi else { return false }
+    let .Some(fw_idx) = fwi else { return false }
+    let .Some(ls_idx) = lsi else { return false }
+    let .Some(lh_idx) = lhi else { return false }
+    let lh = std.buf.get<std.json.Value>(values, lh_idx)
     let lh_ok = lh.is_number() || (line_height_dimension && is_valid_dimension_json(lh))
-    is_valid_font_family_json(ff)
-        && is_valid_dimension_json(fs)
-        && is_valid_font_weight_json(fw)
-        && is_valid_dimension_json(ls)
+    is_valid_font_family_json(std.buf.get<std.json.Value>(values, ff_idx))
+        && is_valid_dimension_json(std.buf.get<std.json.Value>(values, fs_idx))
+        && is_valid_font_weight_json(std.buf.get<std.json.Value>(values, fw_idx))
+        && is_valid_dimension_json(std.buf.get<std.json.Value>(values, ls_idx))
         && lh_ok
 }
 
 priv fn is_valid_blur_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, REQ_BLUR, OPT_NONE) {
+    let .Object { keys, values } = value else { return false }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 2u64 {
         return false
     }
-    let .Some(k) = value.get_view("kind") else { return false }
-    let .Some(r) = value.get_view("radius") else { return false }
-    let kind_ok = match k.as_str_view() {
+    let k0 = std.buf.get<str>(keys, 0u64)
+    let k1 = std.buf.get<str>(keys, 1u64)
+    let (ki, ri): (u64, u64) = if k0 == "kind" && k1 == "radius" {
+        (0u64, 1u64)
+    } else if k0 == "radius" && k1 == "kind" {
+        (1u64, 0u64)
+    } else {
+        return false
+    }
+    let kind_ok = match std.buf.get<std.json.Value>(values, ki).as_str_view() {
         .Some(s) => s == "layer" || s == "background",
         .None => false,
     }
-    kind_ok && is_valid_dimension_json(r)
+    kind_ok && is_valid_dimension_json(std.buf.get<std.json.Value>(values, ri))
 }
