@@ -106,117 +106,140 @@ pub fn StandaloneExpression.from_extension_object(
     aliases: Map<str, std.json.Value>,
 ) -> StandaloneExpression fails { bdtcg.DtcgError } {
     let resource = standalone_resource()?
-    let obj = match bdtcg.JsonObject.from_value(object) {
-        .Some(o) => o,
-        .None => fail .Expression {
+    match object {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            let js_idx: Option<u64> = .None
+            let ts_idx: Option<u64> = .None
+            let inputs_idx: Option<u64> = .None
+            let imports_idx: Option<u64> = .None
+            for i in 0u64..n {
+                let key = std.buf.get<str>(keys, i)
+                if key == "js" {
+                    js_idx = .Some(i)
+                } else if key == "ts" {
+                    ts_idx = .Some(i)
+                } else if key == "inputs" {
+                    inputs_idx = .Some(i)
+                } else if key == "imports" {
+                    imports_idx = .Some(i)
+                } else {
+                    fail .Expression {
+                        resource,
+                        path: STANDALONE_PATH,
+                        message: "unknown expression member `$key`",
+                    }
+                }
+            }
+            let (language, member, src_i): (ExpressionLanguage, str, u64) = match js_idx {
+                .Some(si) => {
+                    if ts_idx.is_some() {
+                        fail .Expression {
+                            resource,
+                            path: STANDALONE_PATH,
+                            message: "an expression has either `js` or `ts`, not both",
+                        }
+                    }
+                    (ExpressionLanguage.JavaScript, "js", si)
+                }
+                .None => match ts_idx {
+                    .Some(si) => (ExpressionLanguage.TypeScript, "ts", si),
+                    .None => fail .Expression {
+                        resource,
+                        path: STANDALONE_PATH,
+                        message: "an expression needs `js` or `ts`",
+                    },
+                },
+            }
+            let source = match std.buf.get<std.json.Value>(values, src_i).as_str() {
+                .Some(s) => s,
+                .None => fail .Expression {
+                    resource,
+                    path: STANDALONE_PATH,
+                    message: "`$member` must be a string",
+                },
+            }
+            let inputs: Vec<(str, std.json.Value)> = []
+            match inputs_idx {
+                .None => {}
+                .Some(ii) => match std.buf.get<std.json.Value>(values, ii) {
+                    .Object { keys: ikeys, values: ivals } => {
+                        let m = std.num.min<u64>(std.buf.len<str>(ikeys), std.buf.len<std.json.Value>(ivals))
+                        inputs = Vec.with_capacity<(str, std.json.Value)>(m)
+                        for j in 0u64..m {
+                            let name = std.buf.get<str>(ikeys, j)
+                            let val = std.buf.get<std.json.Value>(ivals, j)
+                            let bound: std.json.Value = match val.as_str() {
+                                .Some(text) => lookup_alias(aliases, text) ?? val.clone(),
+                                .None => val.clone(),
+                            }
+                            inputs.push((name.clone(), move bound))
+                        }
+                    }
+                    _ => fail .Expression {
+                        resource,
+                        path: STANDALONE_PATH,
+                        message: "`inputs` must be an object",
+                    },
+                },
+            }
+            let imports: Vec<(str, ExpressionImport)> = []
+            match imports_idx {
+                .None => {}
+                .Some(mi) => match std.buf.get<std.json.Value>(values, mi) {
+                    .Object { keys: mkeys, values: mvals } => {
+                        let m = std.num.min<u64>(std.buf.len<str>(mkeys), std.buf.len<std.json.Value>(mvals))
+                        imports = Vec.with_capacity<(str, ExpressionImport)>(m)
+                        for j in 0u64..m {
+                            let spec = std.buf.get<str>(mkeys, j)
+                            let imported = std.buf.get<std.json.Value>(mvals, j)
+                            let binding: ExpressionImport = match imported {
+                                .Str { value: ns } => .Namespace { name: ns.clone() },
+                                .List { items } => {
+                                    let ln = std.buf.len<std.json.Value>(items)
+                                    let list: Vec<str> = Vec.with_capacity(ln)
+                                    for k in 0u64..ln {
+                                        let entry = std.buf.get<std.json.Value>(items, k)
+                                        let s = match entry.as_str() {
+                                            .Some(text) => text,
+                                            .None => fail .Expression {
+                                                resource,
+                                                path: STANDALONE_PATH,
+                                                message: "`imports` `$spec`: imported names must be strings",
+                                            },
+                                        }
+                                        list.push(s)
+                                    }
+                                    .Names { names: list }
+                                }
+                                _ => fail .Expression {
+                                    resource,
+                                    path: STANDALONE_PATH,
+                                    message: "`imports` `$spec` must be an array of export names or a namespace name",
+                                },
+                            }
+                            imports.push((spec.clone(), move binding))
+                        }
+                    }
+                    _ => fail .Expression {
+                        resource,
+                        path: STANDALONE_PATH,
+                        message: "`imports` must be an object",
+                    },
+                },
+            }
+            StandaloneExpression {
+                language,
+                source,
+                inputs,
+                imports,
+            }
+        }
+        _ => fail .Expression {
             resource,
             path: STANDALONE_PATH,
             message: "expression must be a JSON object",
         },
-    }
-    for key in obj.keys {
-        if key != "js" && key != "ts" && key != "inputs" && key != "imports" {
-            fail .Expression {
-                resource,
-                path: STANDALONE_PATH,
-                message: "unknown expression member `$key`",
-            }
-        }
-    }
-    let js_opt = obj.get_cloned("js")
-    let ts_opt = obj.get_cloned("ts")
-    let (language, member, source_val) = match (js_opt, ts_opt) {
-        (.Some(_), .Some(_)) => fail .Expression {
-            resource,
-            path: STANDALONE_PATH,
-            message: "an expression has either `js` or `ts`, not both",
-        },
-        (.Some(src), .None) => (ExpressionLanguage.JavaScript, "js", src),
-        (.None, .Some(src)) => (ExpressionLanguage.TypeScript, "ts", src),
-        (.None, .None) => fail .Expression {
-            resource,
-            path: STANDALONE_PATH,
-            message: "an expression needs `js` or `ts`",
-        },
-    }
-    let source = match source_val.as_str() {
-        .Some(s) => s,
-        .None => fail .Expression {
-            resource,
-            path: STANDALONE_PATH,
-            message: "`$member` must be a string",
-        },
-    }
-    let inputs: Vec<(str, std.json.Value)> = []
-    match obj.get_cloned("inputs") {
-        .None => {}
-        .Some(raw_inputs) => match bdtcg.JsonObject.from_value(raw_inputs) {
-            .Some(inp_obj) => {
-                for i in 0u64..inp_obj.keys.len() {
-                    let name = inp_obj.keys[i]
-                    let val = inp_obj.values[i]
-                    let bound: std.json.Value = match val.as_str() {
-                        .Some(text) => lookup_alias(aliases, text) ?? val.clone(),
-                        .None => val.clone(),
-                    }
-                    inputs.push((name.clone(), move bound))
-                }
-            }
-            .None => fail .Expression {
-                resource,
-                path: STANDALONE_PATH,
-                message: "`inputs` must be an object",
-            },
-        },
-    }
-    let imports: Vec<(str, ExpressionImport)> = []
-    match obj.get_cloned("imports") {
-        .None => {}
-        .Some(raw_imports) => match bdtcg.JsonObject.from_value(raw_imports) {
-            .Some(imp_obj) => {
-                for i in 0u64..imp_obj.keys.len() {
-                    let spec = imp_obj.keys[i]
-                    let imported = imp_obj.values[i]
-                    let binding: ExpressionImport = match imported {
-                        .Str { value: ns } => .Namespace { name: ns.clone() },
-                        .List { items } => {
-                            let n = std.buf.len<std.json.Value>(items)
-                            let list: Vec<str> = Vec.with_capacity(n)
-                            for j in 0u64..n {
-                                let entry = std.buf.get<std.json.Value>(items, j)
-                                let s = match entry.as_str() {
-                                    .Some(text) => text,
-                                    .None => fail .Expression {
-                                        resource,
-                                        path: STANDALONE_PATH,
-                                        message: "`imports` `$spec`: imported names must be strings",
-                                    },
-                                }
-                                list.push(s)
-                            }
-                            .Names { names: list }
-                        }
-                        _ => fail .Expression {
-                            resource,
-                            path: STANDALONE_PATH,
-                            message: "`imports` `$spec` must be an array of export names or a namespace name",
-                        },
-                    }
-                    imports.push((spec.clone(), move binding))
-                }
-            }
-            .None => fail .Expression {
-                resource,
-                path: STANDALONE_PATH,
-                message: "`imports` must be an object",
-            },
-        },
-    }
-    StandaloneExpression {
-        language,
-        source,
-        inputs,
-        imports,
     }
 }
 

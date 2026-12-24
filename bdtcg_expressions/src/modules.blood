@@ -46,8 +46,11 @@ pub fn ExpressionModule.debug_summary(me: ExpressionModule) -> str {
 /// Converts a relative ES module specifier (`./name.js`) into a document
 /// reference (`name.js`) by stripping `.` segments.
 pub fn import_reference(specifier: str) -> str {
+    if specifier != "." && !specifier.contains("./") && !specifier.ends_with("/.") {
+        return specifier.clone()
+    }
     let parts = specifier.split("/")
-    let out: Vec<str> = []
+    let out: Vec<str> = Vec.with_capacity(parts.len())
     for seg in parts {
         if seg != "." {
             out.push(seg.clone())
@@ -115,30 +118,36 @@ pub fn module_declarations(sources: [bdtcg.SourceOccurrence]) -> Vec<(str, Modul
             .Some(v) => v,
             .None => continue,
         }
-        let ext_val = match bdtcg.json_get_cloned(exts, bdtcg.EXPRESSION_EXTENSION) {
+        let ext_val = match bdtcg.json_get_view(exts, bdtcg.EXPRESSION_EXTENSION) {
             .Some(v) => v,
             .None => continue,
         }
-        let obj = match bdtcg.JsonObject.from_value(ext_val) {
-            .Some(o) => o,
-            .None => fail .Expression {
+        let mods_val: view std.json.Value = match ext_val {
+            .Object { keys, values } => {
+                let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+                let mods_idx: Option<u64> = .None
+                for i in 0u64..n {
+                    let key = std.buf.get<str>(keys, i)
+                    if key == "modules" {
+                        mods_idx = .Some(i)
+                    } else {
+                        fail .Expression {
+                            resource: document.clone(),
+                            path: "",
+                            message: "unknown member `$key`; expected `modules`",
+                        }
+                    }
+                }
+                match mods_idx {
+                    .Some(mi) => std.buf.get<std.json.Value>(values, mi),
+                    .None => continue,
+                }
+            }
+            _ => fail .Expression {
                 resource: document.clone(),
                 path: "",
                 message: "the root `${bdtcg.EXPRESSION_EXTENSION}` extension must be an object",
             },
-        }
-        for key in obj.keys {
-            if key != "modules" {
-                fail .Expression {
-                    resource: document.clone(),
-                    path: "",
-                    message: "unknown member `$key`; expected `modules`",
-                }
-            }
-        }
-        let mods_val = match obj.get_cloned("modules") {
-            .Some(v) => v,
-            .None => continue,
         }
         let mods_obj = match bdtcg.JsonObject.from_value(mods_val) {
             .Some(o) => o,
