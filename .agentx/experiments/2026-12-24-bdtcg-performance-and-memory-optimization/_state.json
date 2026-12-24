@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "6ea707368b09f66905c0a54ce18ffedd48910e83",
+  "lastStableCommit": "00ecd678c10ded932e31b2dfbf320a5b7c819f0b",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "6ea707368b09f66905c0a54ce18ffedd48910e83"
+      "lastStableCommit": "00ecd678c10ded932e31b2dfbf320a5b7c819f0b"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 39,
+  "nextExperimentIndex": 40,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -492,6 +492,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "6ea707368b09f66905c0a54ce18ffedd48910e83"
+    },
+    {
+      "id": "dd8d1ce1-7fa7-4e61-9d44-1693c7ce13c2",
+      "index": 39,
+      "type": "hypothesis",
+      "name": "Zero-Interpolation Streaming Emission in bdtcg_gen emit_tokens.blood",
+      "path": "2026-12-24-39-zero-interpolation-streaming-emission-in-bdtcg-gen-emit-tokens-blood.json",
+      "startedAt": "2026-12-24T01:45:02Z",
+      "finishedAt": "2026-12-24T01:46:20Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "00ecd678c10ded932e31b2dfbf320a5b7c819f0b"
     }
   ]
 }
