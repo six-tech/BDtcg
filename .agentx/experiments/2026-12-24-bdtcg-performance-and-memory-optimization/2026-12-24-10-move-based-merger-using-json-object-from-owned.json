@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "98f08e47-8ad0-4bb2-922c-66d842fdee65",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 10,
+  "type": "hypothesis",
+  "name": "Move-Based Merger Using json_object_from_owned",
+  "slug": "move-based-merger-using-json-object-from-owned",
+  "path": "2026-12-24-10-move-based-merger-using-json-object-from-owned.json",
+  "createdAt": "2026-12-24T01:14:35Z",
+  "startedAt": "2026-12-24T01:14:35Z",
+  "finishedAt": "2026-12-24T01:15:12Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "f10e4884ebacdf4966e4ed67b54304c83334ffcd",
+  "resultCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "f10e4884ebacdf4966e4ed67b54304c83334ffcd",
+      "resultCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "919f5619e2812369912f71c52e92da8fca0d2cd6"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "flatten_200",
+      "before": "961490 ns, 10190 allocs, 1711136 B, 7917 copies",
+      "after": "588050 ns, 7266 allocs, 1380976 B, 4953 copies",
+      "delta": "-38.8% ns, -28.7% allocs, -330 KB, -37.4% copies",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

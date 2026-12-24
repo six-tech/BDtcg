@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "75b7b70b26a0ccb4b867a3e15e52675aefa93432",
+  "lastStableCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "75b7b70b26a0ccb4b867a3e15e52675aefa93432"
+      "lastStableCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 10,
+  "nextExperimentIndex": 11,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -144,6 +144,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "75b7b70b26a0ccb4b867a3e15e52675aefa93432"
+    },
+    {
+      "id": "98f08e47-8ad0-4bb2-922c-66d842fdee65",
+      "index": 10,
+      "type": "hypothesis",
+      "name": "Move-Based Merger Using json_object_from_owned",
+      "path": "2026-12-24-10-move-based-merger-using-json-object-from-owned.json",
+      "startedAt": "2026-12-24T01:14:35Z",
+      "finishedAt": "2026-12-24T01:15:12Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "919f5619e2812369912f71c52e92da8fca0d2cd6"
     }
   ]
 }
