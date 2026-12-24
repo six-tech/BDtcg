@@ -364,13 +364,31 @@ priv fn TokenResolver.resolve_value(
         .None => {}
     }
     match value {
-        .Object { .. } => {
+        .Object { keys, values } => {
             if json_object_has_key(value, r"$ref") {
                 let obj = JsonObject.from_value(value) ?? JsonObject.new()
                 return me.resolve_json_reference(obj, doc_id, depth, position)?
             }
-            let obj = JsonObject.from_value(value) ?? JsonObject.new()
+            let kn = std.buf.len<str>(keys)
+            let vn = std.buf.len<std.json.Value>(values)
+            let n = std.num.min<u64>(kn, vn)
             let cost = ValueCost { hops: 0, nodes: 1, depth: 1 }
+            if !object_has_duplicate_keys(keys, n) {
+                let kbuf: buf<str> = std.buf.new<str>()
+                let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                std.buf.reserve<str>(mut kbuf, n)
+                std.buf.reserve<std.json.Value>(mut vbuf, n)
+                for i in 0u64..n {
+                    let key = std.buf.get<str>(keys, i)
+                    let member_pos = position.child_member(key, me.extensions.line_height_dimension)
+                    let (item_val, item_cost) = me.resolve_value(std.buf.get<std.json.Value>(values, i), doc_id, depth + 1, member_pos)?
+                    cost = combine_cost(cost, item_cost)
+                    std.buf.push<str>(mut kbuf, key.clone())
+                    std.buf.push<std.json.Value>(mut vbuf, move item_val)
+                }
+                return (.Object { keys: kbuf, values: vbuf }, cost)
+            }
+            let obj = JsonObject.from_value(value) ?? JsonObject.new()
             let out = JsonObject.with_capacity(obj.len())
             for i in 0u64..obj.keys.len() {
                 let key = obj.keys[i]
@@ -384,14 +402,15 @@ priv fn TokenResolver.resolve_value(
         .List { items } => {
             let n = std.buf.len<std.json.Value>(items)
             let cost = ValueCost { hops: 0, nodes: 1, depth: 1 }
-            let out: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            std.buf.reserve<std.json.Value>(mut out, n)
             let elem_pos = position.child_element()
             for i in 0u64..n {
                 let (item_val, item_cost) = me.resolve_value(std.buf.get<std.json.Value>(items, i), doc_id, depth + 1, elem_pos)?
                 cost = combine_cost(cost, item_cost)
-                out.push(move item_val)
+                std.buf.push<std.json.Value>(mut out, move item_val)
             }
-            (json_list_from_vec(move out), cost)
+            (.List { items: out }, cost)
         }
         scalar => (scalar.clone(), ValueCost { hops: 0, nodes: 1, depth: 1 }),
     }
