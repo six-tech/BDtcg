@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "7c788b2f-7d6d-4d06-854b-d3b56bd7def8",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 31,
+  "type": "hypothesis",
+  "name": "Zero-Alloc O(1) Vec.items Buffer Transfer in JsonObject",
+  "slug": "zero-alloc-o-1-vec-items-buffer-transfer-in-json-object",
+  "path": "2026-12-24-31-zero-alloc-o-1-vec-items-buffer-transfer-in-json-object.json",
+  "createdAt": "2026-12-24T01:33:43Z",
+  "startedAt": "2026-12-24T01:33:43Z",
+  "finishedAt": "2026-12-24T01:35:15Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "2a98b562142f9516aea64c673f6bd05c8a23b225",
+  "resultCommit": "98dc23e93cf1525b0c748f9a8ac397c85551f095",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "2a98b562142f9516aea64c673f6bd05c8a23b225",
+      "resultCommit": "98dc23e93cf1525b0c748f9a8ac397c85551f095",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "98dc23e93cf1525b0c748f9a8ac397c85551f095"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
