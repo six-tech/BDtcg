@@ -735,21 +735,36 @@ priv fn TokenResolver.token_target_in(me: TokenResolver, parts: [str]) -> Option
     .None
 }
 
+priv fn extract_single_ref_str(value: std.json.Value) -> Option<str> {
+    let .Object { keys, values } = value else {
+        return .None
+    }
+    let kn = std.buf.len<str>(keys)
+    let vn = std.buf.len<std.json.Value>(values)
+    let n = std.num.min<u64>(kn, vn)
+    if n == 0u64 {
+        return .None
+    }
+    if n == 1u64 {
+        if std.buf.get<str>(keys, 0u64) != r"$ref" {
+            return .None
+        }
+        return std.buf.get<std.json.Value>(values, 0u64).as_str()
+    }
+    for i in 0u64..n {
+        if std.buf.get<str>(keys, i) != r"$ref" {
+            return .None
+        }
+    }
+    std.buf.get<std.json.Value>(values, n - 1u64).as_str()
+}
+
 priv fn TokenResolver.whole_token_reference_in(me: TokenResolver, value: std.json.Value) -> Option<str> fails { DtcgError } {
     match curly_reference(value) {
         .Some(path) if !path.is_empty() => return .Some(move path),
         _ => {}
     }
-    let .Some(obj) = JsonObject.from_value(value) else {
-        return .None
-    }
-    if obj.len() != 1 {
-        return .None
-    }
-    let .Some(rv) = obj.get_view(r"$ref") else {
-        return .None
-    }
-    let .Some(ref_str) = rv.as_str() else {
+    let .Some(ref_str) = extract_single_ref_str(value) else {
         return .None
     }
     let parts = pointer_parts(ref_str)?
@@ -866,16 +881,7 @@ pub fn whole_token_reference(value: std.json.Value, raw: Map<str, RawToken>) -> 
         .Some(path) if !path.is_empty() => return .Some(move path),
         _ => {}
     }
-    let .Some(obj) = JsonObject.from_value(value) else {
-        return .None
-    }
-    if obj.len() != 1 {
-        return .None
-    }
-    let .Some(rv) = obj.get_view(r"$ref") else {
-        return .None
-    }
-    let .Some(ref_str) = rv.as_str() else {
+    let .Some(ref_str) = extract_single_ref_str(value) else {
         return .None
     }
     let parts = pointer_parts(ref_str)?
