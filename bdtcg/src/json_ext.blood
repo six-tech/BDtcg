@@ -139,6 +139,9 @@ pub fn JsonObject.shift_remove(mut me: JsonObject, key: str) -> Option<std.json.
 pub fn JsonObject.into_value(move me: JsonObject) -> std.json.Value {
     match move me {
         JsonObject { keys, values, .. } => {
+            if keys.len() == values.len() {
+                return .Object { keys: move keys.items, values: move values.items }
+            }
             let kbuf: buf<str> = std.buf.new<str>()
             let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
             let ktmp = keys
@@ -181,38 +184,21 @@ priv fn json_object_from_owned(move v: std.json.Value) -> Option<JsonObject> {
             let vn = std.buf.len<std.json.Value>(values)
             let n = std.num.min<u64>(kn, vn)
             if kn == vn && !object_has_duplicate_keys(keys, n) {
-                let kbuf = keys
-                let vbuf = values
-                reverse_buf_str(mut kbuf)
-                reverse_buf_val(mut vbuf)
-                let out_keys: Vec<str> = Vec.with_capacity<str>(n)
-                let out_vals: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
-                for _ in 0u64..n {
-                    out_keys.push(std.buf.pop<str>(mut kbuf))
-                    out_vals.push(std.buf.pop<std.json.Value>(mut vbuf))
-                }
+                let out_keys = Vec { items: move keys }
+                let out_vals = Vec { items: move values }
                 if n > 12u64 {
                     let positions: Map<str, u64> = Map.new()
                     for i in 0u64..n {
                         positions.insert(out_keys[i].clone(), i)
                     }
-                    return .Some(JsonObject { keys: out_keys, values: out_vals, index: move positions, indexed: true })
+                    return .Some(JsonObject { keys: move out_keys, values: move out_vals, index: move positions, indexed: true })
                 }
-                return .Some(JsonObject { keys: out_keys, values: out_vals, index: Map.new(), indexed: false })
+                return .Some(JsonObject { keys: move out_keys, values: move out_vals, index: Map.new(), indexed: false })
             }
             let (ckeys, cvals) = collapse_object_buffers_move(move keys, move values)
-            let cn = std.num.min<u64>(std.buf.len<str>(ckeys), std.buf.len<std.json.Value>(cvals))
-            let kbuf = ckeys
-            let vbuf = cvals
-            reverse_buf_str(mut kbuf)
-            reverse_buf_val(mut vbuf)
-            let out_keys: Vec<str> = Vec.with_capacity<str>(cn)
-            let out_vals: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(cn)
-            for _ in 0u64..cn {
-                out_keys.push(std.buf.pop<str>(mut kbuf))
-                out_vals.push(std.buf.pop<std.json.Value>(mut vbuf))
-            }
-            .Some(JsonObject { keys: out_keys, values: out_vals, index: Map.new(), indexed: false })
+            let out_keys = Vec { items: move ckeys }
+            let out_vals = Vec { items: move cvals }
+            .Some(JsonObject { keys: move out_keys, values: move out_vals, index: Map.new(), indexed: false })
         }
         _ => .None,
     }
