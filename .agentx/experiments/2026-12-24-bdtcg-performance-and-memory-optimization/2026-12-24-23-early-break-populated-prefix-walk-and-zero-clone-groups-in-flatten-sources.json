@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "9dc26157-a850-466c-99cd-f1c9916022a6",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 23,
+  "type": "hypothesis",
+  "name": "Early-Break Populated Prefix Walk and Zero-Clone Groups in flatten_sources",
+  "slug": "early-break-populated-prefix-walk-and-zero-clone-groups-in-flatten-sources",
+  "path": "2026-12-24-23-early-break-populated-prefix-walk-and-zero-clone-groups-in-flatten-sources.json",
+  "createdAt": "2026-12-24T01:25:10Z",
+  "startedAt": "2026-12-24T01:25:10Z",
+  "finishedAt": "2026-12-24T01:26:02Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "af736dfb357bcdf72cec99c81dc1d602fa641a28",
+  "resultCommit": "5d56adb5f1800eb72bf2b29c60a71e8d77445f95",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "af736dfb357bcdf72cec99c81dc1d602fa641a28",
+      "resultCommit": "5d56adb5f1800eb72bf2b29c60a71e8d77445f95",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "5d56adb5f1800eb72bf2b29c60a71e8d77445f95"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "flatten_200",
+      "before": "1317152 B, 6824 allocs",
+      "after": "1292672 B, 6809 allocs",
+      "delta": "-24.5 KB, -15 allocs",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
