@@ -2455,9 +2455,38 @@ pub fn check_structure_space_with_expressions(
     check_structure_with_expressions(runtime, taken.view_of(), expr_options)?
 }
 
+priv fn resolve_flat_tokens(
+    move flat: bdtcg.FlattenedSources,
+    options: bdtcg.RuntimeOptions,
+) -> bdtcg.Resolution<bdtcg.ResolvedTokens> needs { bdtcg.ExprHook } fails { bdtcg.DtcgError } {
+    let tr = bdtcg.TokenResolver.new(move flat.raw, move flat.documents, options)
+    for path in flat.order {
+        tr.resolve_token(path)?
+    }
+    let resolved = tr.into_resolved()
+    let groups: Map<str, bdtcg.ResolvedGroup> = Map.new()
+    let gpaths: Vec<str> = Vec.with_capacity<str>(flat.groups.len())
+    for gp in flat.groups.keys_view() {
+        gpaths.push(gp.clone())
+    }
+    for path in move gpaths {
+        match flat.groups.remove(path) {
+            .Some(grp) => groups.insert(path.clone(), bdtcg.ResolvedGroup {
+                path: move path,
+                token_type: move grp.token_type,
+                description: move grp.description,
+                deprecated: move grp.deprecated,
+                extensions: move grp.extensions,
+            }),
+            .None => {}
+        }
+    }
+    .Ready(bdtcg.build_resolved_tokens(flat.order, resolved, groups))
+}
+
 /// Resolves `runtime` with `expr_options` enabled: discovers active sources,
 /// runs `document_modules` (returning `Missing` module requests as needed),
-/// then runs `DtcgRuntime.resolve` inside one fresh `ExprHook.Live` session.
+/// then resolves the already-flattened graph inside one fresh `ExprHook.Live` session.
 pub fn resolve_with_expressions(
     runtime: bdtcg.DtcgRuntime,
     selection: [(str, str)],
@@ -2474,7 +2503,7 @@ pub fn resolve_with_expressions(
     }
     let state = make_expr_hook_state()
     provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
-        runtime.resolve(selection)?
+        resolve_flat_tokens(move flat, runtime.options())?
     }
 }
 
@@ -2597,7 +2626,7 @@ priv fn preview_merged_with_expressions(
     }
     let state = make_expr_hook_state()
     provide { ExprHook.Live(expr_options, runtime.options().extensions, .Some(docs), move state) } {
-        bdtcg.resolve_sources(merged.view_of(), runtime.options())?
+        resolve_flat_tokens(move flat, runtime.options())?
     }
 }
 
