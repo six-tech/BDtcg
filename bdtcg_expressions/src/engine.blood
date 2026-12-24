@@ -759,6 +759,7 @@ pub linear struct Session {
     priv expressions: Map<str, CompiledExpr>
     priv table: ModuleTable
     priv natives: Map<str, NativeDispatchTarget>
+    priv extensions: bdtcg.ValueExtensions
     priv precision: Option<u32>
     priv terminal_trip: Option<Trip>
 }
@@ -1182,7 +1183,11 @@ pub fn Session.new(
         natives.push(move m)
     }
     let table = build_module_table(options, documents, natives.view_of())?
-    let dispatch_map: Map<str, NativeDispatchTarget> = build_dispatch_map(natives.view_of())
+    let dispatch_map: Map<str, NativeDispatchTarget> = if options.native_modules.is_empty() {
+        Map.new()
+    } else {
+        build_dispatch_map(options.native_modules.view_of())
+    }
     let stack_limit = std.num.max<u64>(options.stack_limit, MIN_STACK_LIMIT)
     let step_budget = std.num.max<u64>(options.step_budget, 1)
     let cfg = bjs.EngineConfig {
@@ -1205,6 +1210,7 @@ pub fn Session.new(
         expressions: Map.new(),
         table,
         natives: dispatch_map,
+        extensions,
         precision: options.precision,
         terminal_trip: .None,
     }
@@ -1219,17 +1225,73 @@ pub fn Session.close(move me: Session) needs { bjs.JsEngine } {
     }
 }
 
+priv fn lookup_builtin_op(
+    specifier: str,
+    name: str,
+    extensions: bdtcg.ValueExtensions,
+) -> Option<BuiltinOp> {
+    if specifier == "dxn.dtcg/color" {
+        return match name {
+            "convert" => .Some(.ColorConvert),
+            "mix" => .Some(.ColorMix),
+            "lighten" => .Some(.ColorLighten),
+            "darken" => .Some(.ColorDarken),
+            "withAlpha" => .Some(.ColorWithAlpha),
+            "toHex" => .Some(.ColorToHex),
+            "fromHex" => .Some(.ColorFromHex),
+            "contrast" => .Some(.ColorContrast),
+            "inGamut" => .Some(.ColorInGamut),
+            "clampToGamut" => .Some(.ColorClampToGamut),
+            _ => .None,
+        }
+    }
+    if specifier == "dxn.dtcg" {
+        return match name {
+            "px" => .Some(.Px),
+            "rem" => .Some(.Rem),
+            "dimension" => .Some(.Dimension),
+            "ms" => .Some(.Ms),
+            "s" => .Some(.S),
+            "duration" => .Some(.Duration),
+            "toPx" => .Some(.ToPx),
+            "toMillis" => .Some(.ToMillis),
+            "round" => .Some(.Round),
+            "clamp" => .Some(.Clamp),
+            "isValid" => .Some(.IsValid { extensions }),
+            _ => .None,
+        }
+    }
+    .None
+}
+
 priv fn dispatch_native_call(
     natives: Map<str, NativeDispatchTarget>,
+    extensions: bdtcg.ValueExtensions,
     raw_specifier: str,
     name: str,
     args_json: str,
 ) -> Result<str, bjs.HostError> needs { NativeCallHook } {
-    let specifier: str = if raw_specifier.starts_with(NATIVE_FN_PREFIX) {
-        let tail: view str = raw_specifier[NATIVE_FN_PREFIX.len()..raw_specifier.len()]
-        tail.to_owned()
+    let specifier: view str = if raw_specifier.starts_with(NATIVE_FN_PREFIX) {
+        raw_specifier[NATIVE_FN_PREFIX.len()..raw_specifier.len()]
     } else {
-        raw_specifier.clone()
+        raw_specifier[0..raw_specifier.len()]
+    }
+    match lookup_builtin_op(specifier, name, extensions) {
+        .Some(op) => {
+            let args_vec = match parse_native_args_json(args_json) {
+                .Ok(v) => v,
+                .Err(msg) => return .Err(bjs.HostError { message: "TypeError: $msg" }),
+            }
+            return match dispatch_builtin(op, args_vec.view_of()) {
+                .Ok(val) => .Ok(bdtcg.json_encode_value(val)),
+                .Err(.Type { message }) => .Err(bjs.HostError { message: "TypeError: $message" }),
+                .Err(.Error { message }) => .Err(bjs.HostError { message: message.clone() }),
+            }
+        }
+        .None => {}
+    }
+    if natives.is_empty() {
+        return .Err(bjs.HostError { message: "TypeError: no such native function" })
     }
     let key = "$specifier\n$name"
     let target = match natives.get_view(key) {
@@ -1237,7 +1299,7 @@ priv fn dispatch_native_call(
         .None => return .Err(bjs.HostError { message: "TypeError: no such native function" }),
     }
     match target {
-        .Hook { hook_id } => match NativeCallHook.invoke(hook_id, specifier, name, args_json) {
+        .Hook { hook_id } => match NativeCallHook.invoke(hook_id, specifier.to_owned(), name, args_json) {
             .Ok(res_json) => .Ok(res_json),
             .Err(.Type { message }) => .Err(bjs.HostError { message: "TypeError: $message" }),
             .Err(.Error { message }) => .Err(bjs.HostError { message: message.clone() }),
@@ -1274,14 +1336,7 @@ priv fn parse_native_args_json(args_json: str) -> Result<Vec<std.json.Value>, st
         err => .Err("${err.expected} at ${err.at}")
     }
     match move parsed {
-        .Ok(.List { items }) => {
-            let n = std.buf.len<std.json.Value>(items)
-            let out: Vec<std.json.Value> = Vec.with_capacity(n)
-            for i in 0u64..n {
-                out.push(std.buf.get<std.json.Value>(items, i).clone())
-            }
-            .Ok(out)
-        }
+        .Ok(.List { items }) => .Ok(Vec { items: move items }),
         .Ok(_) => .Err("native arguments must be a JSON array"),
         .Err(msg) => .Err(msg),
     }
@@ -1825,6 +1880,7 @@ priv fn find_thrower_in_stack(table: ModuleTable, stack: str) -> Option<str> {
 priv fn load_modules_in_table(
     mut table: ModuleTable,
     natives: Map<str, NativeDispatchTarget>,
+    extensions: bdtcg.ValueExtensions,
     h: bjs.EngineHandle,
     base: str,
     imports: [str],
@@ -1865,7 +1921,7 @@ priv fn load_modules_in_table(
         }
         let eval_res: Result<(), bjs.JsDiagnostic> = try {
             let _ = bjs.JsEngine.eval_module(h, loader_name) { mod_name, exp_name, args_json =>
-                dispatch_native_call(natives, mod_name, exp_name, args_json)
+                dispatch_native_call(natives, extensions, mod_name, exp_name, args_json)
             }?
             .Ok(())
         } catch {
@@ -1913,6 +1969,7 @@ priv fn load_modules_in_table(
 priv fn compile_expression_with_handle(
     mut table: ModuleTable,
     natives: Map<str, NativeDispatchTarget>,
+    extensions: bdtcg.ValueExtensions,
     h: bjs.EngineHandle,
     wrapper_src: str,
     expr: Expression,
@@ -1943,7 +2000,7 @@ priv fn compile_expression_with_handle(
         }
     }
     let name = expr_module_name(wrapper_src)
-    load_modules_in_table(mut table, natives, h, name, compiled.imports.view_of())?
+    load_modules_in_table(mut table, natives, extensions, h, name, compiled.imports.view_of())?
     CompiledExpr {
         name,
         language: expr.language,
@@ -1991,6 +2048,7 @@ pub fn Session.evaluate(
             let ce = compile_expression_with_handle(
                 mut me.table,
                 me.natives,
+                me.extensions,
                 h,
                 wrapper_src,
                 expr,
@@ -2017,7 +2075,7 @@ pub fn Session.evaluate(
             compiled_expr.compiled.code,
             args_json,
         ) { mod_name, exp_name, a_json =>
-            dispatch_native_call(me.natives, mod_name, exp_name, a_json)
+            dispatch_native_call(me.natives, me.extensions, mod_name, exp_name, a_json)
         }?)
     } catch {
         diag => .Err(diag)
@@ -2194,14 +2252,11 @@ pub layer ExprHook.Live(
             }
             .None => {}
         }
-        let natives: Vec<NativeModule> = []
-        let builtins = builtin_modules(extensions)
-        natives.push(builtins[0].clone())
-        natives.push(builtins[1].clone())
-        for m in move options.native_modules() {
-            natives.push(move m)
+        let dispatch_map = if options.native_modules.is_empty() {
+            Map.new()
+        } else {
+            build_dispatch_map(options.native_modules.view_of())
         }
-        let dispatch_map = build_dispatch_map(natives.view_of())
 
         let taken = std.sync.Shared.with_mutex(state) { mut st =>
             let h = std.mem.replace(mut st.handle, .None)
@@ -2216,6 +2271,13 @@ pub layer ExprHook.Live(
         let handle = match move opt_h {
             .Some(existing) => existing,
             .None => {
+                let natives: Vec<NativeModule> = Vec.with_capacity(2u64 + options.native_modules.len())
+                let builtins = builtin_modules(extensions)
+                natives.push(builtins[0].clone())
+                natives.push(builtins[1].clone())
+                for m in move options.native_modules() {
+                    natives.push(move m)
+                }
                 let next_tbl = if was_init {
                     tbl
                 } else {
@@ -2256,6 +2318,7 @@ pub layer ExprHook.Live(
             expressions: move exprs,
             table: move tbl,
             natives: move dispatch_map,
+            extensions,
             precision: options.precision,
             terminal_trip: prior_trip,
         }
