@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "bdcf1ff0-0d5b-45a0-b7ce-35ea4657f15b",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 37,
+  "type": "hypothesis",
+  "name": "Byte-Slice Scanning and Zero-Copy Line Iteration in bdtcg_gen scanner.blood",
+  "slug": "byte-slice-scanning-and-zero-copy-line-iteration-in-bdtcg-gen-scanner-blood",
+  "path": "2026-12-24-37-byte-slice-scanning-and-zero-copy-line-iteration-in-bdtcg-gen-scanner-blood.json",
+  "createdAt": "2026-12-24T01:40:48Z",
+  "startedAt": "2026-12-24T01:40:48Z",
+  "finishedAt": "2026-12-24T01:43:35Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "68db71c16f079f37c100f17f962a7a32575aeea2",
+  "resultCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "68db71c16f079f37c100f17f962a7a32575aeea2",
+      "resultCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

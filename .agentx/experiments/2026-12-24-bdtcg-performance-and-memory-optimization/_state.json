@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "e220746bf7f327760cc4efbcea438b8fcc1e70a1",
+  "lastStableCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "e220746bf7f327760cc4efbcea438b8fcc1e70a1"
+      "lastStableCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 37,
+  "nextExperimentIndex": 38,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -468,6 +468,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "e220746bf7f327760cc4efbcea438b8fcc1e70a1"
+    },
+    {
+      "id": "bdcf1ff0-0d5b-45a0-b7ce-35ea4657f15b",
+      "index": 37,
+      "type": "hypothesis",
+      "name": "Byte-Slice Scanning and Zero-Copy Line Iteration in bdtcg_gen scanner.blood",
+      "path": "2026-12-24-37-byte-slice-scanning-and-zero-copy-line-iteration-in-bdtcg-gen-scanner-blood.json",
+      "startedAt": "2026-12-24T01:40:48Z",
+      "finishedAt": "2026-12-24T01:43:35Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad"
     }
   ]
 }
