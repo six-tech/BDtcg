@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "234ebb355c0ea33f5919e232ae3524f7be775a7b",
+  "lastStableCommit": "817cdd3c719ff04945ed50bad9cdd292fd4cfffa",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "234ebb355c0ea33f5919e232ae3524f7be775a7b"
+      "lastStableCommit": "817cdd3c719ff04945ed50bad9cdd292fd4cfffa"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 35,
+  "nextExperimentIndex": 36,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -444,6 +444,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "234ebb355c0ea33f5919e232ae3524f7be775a7b"
+    },
+    {
+      "id": "81dc2ce1-bf49-4304-8ebc-1de3b943aea5",
+      "index": 35,
+      "type": "hypothesis",
+      "name": "Zero-Clone DependencyCollector and Move Extraction in resolve_affected",
+      "path": "2026-12-24-35-zero-clone-dependency-collector-and-move-extraction-in-resolve-affected.json",
+      "startedAt": "2026-12-24T01:38:43Z",
+      "finishedAt": "2026-12-24T01:39:52Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "817cdd3c719ff04945ed50bad9cdd292fd4cfffa"
     }
   ]
 }

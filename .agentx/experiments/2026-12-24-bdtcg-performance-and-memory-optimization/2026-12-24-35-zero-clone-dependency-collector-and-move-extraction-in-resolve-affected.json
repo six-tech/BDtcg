@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "81dc2ce1-bf49-4304-8ebc-1de3b943aea5",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 35,
+  "type": "hypothesis",
+  "name": "Zero-Clone DependencyCollector and Move Extraction in resolve_affected",
+  "slug": "zero-clone-dependency-collector-and-move-extraction-in-resolve-affected",
+  "path": "2026-12-24-35-zero-clone-dependency-collector-and-move-extraction-in-resolve-affected.json",
+  "createdAt": "2026-12-24T01:38:43Z",
+  "startedAt": "2026-12-24T01:38:43Z",
+  "finishedAt": "2026-12-24T01:39:52Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "603cc759fd96ff945b3eef0ef05fb24c871c3c10",
+  "resultCommit": "817cdd3c719ff04945ed50bad9cdd292fd4cfffa",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "603cc759fd96ff945b3eef0ef05fb24c871c3c10",
+      "resultCommit": "817cdd3c719ff04945ed50bad9cdd292fd4cfffa",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "817cdd3c719ff04945ed50bad9cdd292fd4cfffa"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
