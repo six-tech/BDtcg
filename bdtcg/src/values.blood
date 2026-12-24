@@ -320,30 +320,278 @@ pub enum TypedValue {
     Boolean { value: bool }
 }
 
-/// Validates `value` as `token_type` with `extensions`, then converts it.
+/// Validates `value` as `token_type` with `extensions`, then converts it in a
+/// single pass (no double `TokenType` lookup or double JSON traversal).
 pub fn TypedValue.from_resolved(token_type: str, value: std.json.Value, extensions: ValueExtensions) -> TypedValue fails { ValueValidationError } {
-    validate_value_with(token_type, value, extensions)?
     let .Some(kind) = TokenType.from_name(token_type) else {
         fail .UnsupportedType { token_type: token_type.clone() }
     }
-    match kind {
-        .Color => .Color { value: parse_color_unchecked(value) },
-        .Dimension => .Dimension { value: parse_dimension_unchecked(value) },
-        .FontFamily => .FontFamily { value: parse_font_family_unchecked(value) },
-        .FontWeight => .FontWeight { value: parse_font_weight_unchecked(value) },
-        .Duration => .Duration { value: parse_duration_unchecked(value) },
-        .CubicBezier => .CubicBezier { value: parse_cubic_bezier_unchecked(value) },
-        .Number => .Number { value: req_f64(value) },
-        .StrokeStyle => .StrokeStyle { value: parse_stroke_style_unchecked(value) },
-        .Border => .Border { value: parse_border_unchecked(value) },
-        .Transition => .Transition { value: parse_transition_unchecked(value) },
-        .Shadow => .Shadow { value: parse_shadow_unchecked(value) },
-        .Gradient => .Gradient { value: parse_gradient_unchecked(value) },
-        .Typography => .Typography { value: parse_typography_unchecked(value) },
-        .Blur => .Blur { value: parse_blur_unchecked(value) },
-        .String => .String { value: req_str(value) },
-        .Boolean => .Boolean { value: value.as_bool() ?? false },
+    if !kind.is_enabled(extensions) {
+        fail .UnsupportedType { token_type: token_type.clone() }
     }
+    match kind {
+        .Color => match parse_color_strict(value) {
+            .Some(c) => .Color { value: move c },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Dimension => match parse_dimension_strict(value) {
+            .Some(d) => .Dimension { value: d },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Duration => match parse_duration_strict(value) {
+            .Some(d) => .Duration { value: d },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Number => match value.as_f64() {
+            .Some(n) => .Number { value: n },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .String => match value.as_str() {
+            .Some(s) => .String { value: move s },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Boolean => match value.as_bool() {
+            .Some(b) => .Boolean { value: b },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .FontFamily => {
+            if !is_valid_font_family_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .FontFamily { value: parse_font_family_unchecked(value) }
+        }
+        .FontWeight => {
+            if !is_valid_font_weight_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .FontWeight { value: parse_font_weight_unchecked(value) }
+        }
+        .CubicBezier => {
+            if !is_valid_cubic_bezier_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .CubicBezier { value: parse_cubic_bezier_unchecked(value) }
+        }
+        .StrokeStyle => {
+            if !is_valid_stroke_style_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .StrokeStyle { value: parse_stroke_style_unchecked(value) }
+        }
+        .Border => {
+            if !is_valid_border_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .Border { value: parse_border_unchecked(value) }
+        }
+        .Transition => {
+            if !is_valid_transition_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .Transition { value: parse_transition_unchecked(value) }
+        }
+        .Shadow => {
+            if !is_valid_shadow_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .Shadow { value: parse_shadow_unchecked(value) }
+        }
+        .Gradient => {
+            if !is_valid_gradient_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .Gradient { value: parse_gradient_unchecked(value) }
+        }
+        .Typography => {
+            if !is_valid_typography_json(value, extensions.line_height_dimension) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .Typography { value: parse_typography_unchecked(value) }
+        }
+        .Blur => {
+            if !is_valid_blur_json(value) {
+                fail .InvalidValue { token_type: token_type.clone() }
+            }
+            .Blur { value: parse_blur_unchecked(value) }
+        }
+    }
+}
+
+priv fn parse_comp_in_range(comp: std.json.Value, has_min: bool, min_val: f64, has_max: bool, max_val: f64, inclusive_max: bool) -> Option<Component> {
+    match comp.as_str_view() {
+        .Some(s) => return if s == "none" { .Some(.None) } else { .None },
+        .None => {}
+    }
+    match comp.as_f64() {
+        .Some(v) => {
+            if !std.f64.is_finite(v) {
+                return .None
+            }
+            if has_min && !(v >= min_val) {
+                return .None
+            }
+            if has_max {
+                if inclusive_max {
+                    if !(v <= max_val) { return .None }
+                } else {
+                    if !(v < max_val) { return .None }
+                }
+            }
+            .Some(.Number { value: v })
+        }
+        .None => .None,
+    }
+}
+
+priv fn parse_color_strict(value: std.json.Value) -> Option<Color> {
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n < 2u64 || n > 4u64 {
+        return .None
+    }
+    let space_idx: Option<u64> = .None
+    let comps_idx: Option<u64> = .None
+    let alpha_idx: Option<u64> = .None
+    let hex_idx: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "colorSpace" {
+            space_idx = .Some(i)
+        } else if k == "components" {
+            comps_idx = .Some(i)
+        } else if k == "alpha" {
+            alpha_idx = .Some(i)
+        } else if k == "hex" {
+            hex_idx = .Some(i)
+        } else {
+            return .None
+        }
+    }
+    let .Some(si) = space_idx else { return .None }
+    let .Some(ci) = comps_idx else { return .None }
+    let .Some(space_str) = std.buf.get<std.json.Value>(values, si).as_str_view() else { return .None }
+    let .Some(space) = ColorSpace.from_name(space_str) else { return .None }
+    let .List { items } = std.buf.get<std.json.Value>(values, ci) else { return .None }
+    if std.buf.len<std.json.Value>(items) != 3u64 {
+        return .None
+    }
+    let v0 = std.buf.get<std.json.Value>(items, 0u64)
+    let v1 = std.buf.get<std.json.Value>(items, 1u64)
+    let v2 = std.buf.get<std.json.Value>(items, 2u64)
+    let comps: Option<[Component; 3]> = match space {
+        .Srgb | .SrgbLinear | .DisplayP3 | .A98Rgb | .ProphotoRgb | .Rec2020 | .XyzD65 | .XyzD50 => {
+            let .Some(c0) = parse_comp_in_range(v0, true, 0.0, true, 1.0, true) else { return .None }
+            let .Some(c1) = parse_comp_in_range(v1, true, 0.0, true, 1.0, true) else { return .None }
+            let .Some(c2) = parse_comp_in_range(v2, true, 0.0, true, 1.0, true) else { return .None }
+            .Some([c0, c1, c2])
+        }
+        .Hsl | .Hwb => {
+            let .Some(c0) = parse_comp_in_range(v0, true, 0.0, true, 360.0, false) else { return .None }
+            let .Some(c1) = parse_comp_in_range(v1, true, 0.0, true, 100.0, true) else { return .None }
+            let .Some(c2) = parse_comp_in_range(v2, true, 0.0, true, 100.0, true) else { return .None }
+            .Some([c0, c1, c2])
+        }
+        .Lab => {
+            let .Some(c0) = parse_comp_in_range(v0, true, 0.0, true, 100.0, true) else { return .None }
+            let .Some(c1) = parse_comp_in_range(v1, false, 0.0, false, 0.0, true) else { return .None }
+            let .Some(c2) = parse_comp_in_range(v2, false, 0.0, false, 0.0, true) else { return .None }
+            .Some([c0, c1, c2])
+        }
+        .Lch => {
+            let .Some(c0) = parse_comp_in_range(v0, true, 0.0, true, 100.0, true) else { return .None }
+            let .Some(c1) = parse_comp_in_range(v1, true, 0.0, false, 0.0, true) else { return .None }
+            let .Some(c2) = parse_comp_in_range(v2, true, 0.0, true, 360.0, false) else { return .None }
+            .Some([c0, c1, c2])
+        }
+        .Oklab => {
+            let .Some(c0) = parse_comp_in_range(v0, true, 0.0, true, 1.0, true) else { return .None }
+            let .Some(c1) = parse_comp_in_range(v1, false, 0.0, false, 0.0, true) else { return .None }
+            let .Some(c2) = parse_comp_in_range(v2, false, 0.0, false, 0.0, true) else { return .None }
+            .Some([c0, c1, c2])
+        }
+        .Oklch => {
+            let .Some(c0) = parse_comp_in_range(v0, true, 0.0, true, 1.0, true) else { return .None }
+            let .Some(c1) = parse_comp_in_range(v1, true, 0.0, false, 0.0, true) else { return .None }
+            let .Some(c2) = parse_comp_in_range(v2, true, 0.0, true, 360.0, false) else { return .None }
+            .Some([c0, c1, c2])
+        }
+    }
+    let .Some(components) = comps else { return .None }
+    let alpha: f64 = match alpha_idx {
+        .Some(ai) => match std.buf.get<std.json.Value>(values, ai).as_f64() {
+            .Some(a) if a >= 0.0 && a <= 1.0 => a,
+            _ => return .None,
+        },
+        .None => 1.0,
+    }
+    let hex: Option<str> = match hex_idx {
+        .Some(hi) => match std.buf.get<std.json.Value>(values, hi).as_str_view() {
+            .Some(h) => {
+                let raw: [u8] = h
+                if raw.len() != 7u64 || raw[0] != '#' || !is_ascii_hex_str(h, 1u64, 7u64) {
+                    return .None
+                }
+                .Some(h.to_owned())
+            }
+            .None => return .None,
+        },
+        .None => .None,
+    }
+    .Some(Color { color_space: space, components, alpha, hex })
+}
+
+priv fn parse_dimension_strict(value: std.json.Value) -> Option<Dimension> {
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 2u64 {
+        return .None
+    }
+    let k0 = std.buf.get<str>(keys, 0u64)
+    let k1 = std.buf.get<str>(keys, 1u64)
+    let (vi, ui): (u64, u64) = if k0 == "value" && k1 == "unit" {
+        (0u64, 1u64)
+    } else if k0 == "unit" && k1 == "value" {
+        (1u64, 0u64)
+    } else {
+        return .None
+    }
+    let .Some(num) = std.buf.get<std.json.Value>(values, vi).as_f64() else { return .None }
+    let .Some(u) = std.buf.get<std.json.Value>(values, ui).as_str_view() else { return .None }
+    let unit: DimensionUnit = if u == "px" {
+        .Px
+    } else if u == "rem" {
+        .Rem
+    } else {
+        return .None
+    }
+    .Some(Dimension { value: num, unit })
+}
+
+priv fn parse_duration_strict(value: std.json.Value) -> Option<Duration> {
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 2u64 {
+        return .None
+    }
+    let k0 = std.buf.get<str>(keys, 0u64)
+    let k1 = std.buf.get<str>(keys, 1u64)
+    let (vi, ui): (u64, u64) = if k0 == "value" && k1 == "unit" {
+        (0u64, 1u64)
+    } else if k0 == "unit" && k1 == "value" {
+        (1u64, 0u64)
+    } else {
+        return .None
+    }
+    let .Some(num) = std.buf.get<std.json.Value>(values, vi).as_f64() else { return .None }
+    let .Some(u) = std.buf.get<std.json.Value>(values, ui).as_str_view() else { return .None }
+    let unit: DurationUnit = if u == "ms" {
+        .Ms
+    } else if u == "s" {
+        .S
+    } else {
+        return .None
+    }
+    .Some(Duration { value: num, unit })
 }
 
 /// The token type this value was converted by.
