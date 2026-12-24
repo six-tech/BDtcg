@@ -115,60 +115,52 @@ pub fn scan_map_json(json_text: str) -> Vec<MapSymbol> fails { CodegenError } {
 pub fn merge_map_symbols(sig_docs_json: str, all_json: str) -> Vec<MapSymbol> fails { CodegenError } {
     let primary = scan_map_json(sig_docs_json)?
     let all = scan_map_json(all_json)?
-    let merged: Vec<MapSymbol> = []
+    let merged: Vec<MapSymbol> = Vec.with_capacity<MapSymbol>(primary.len() + all.len())
     let index: Map<str, u64> = Map.new()
-    for sym in primary {
+    for sym in move primary {
         let key = "${sym.file}::${sym.name}"
         let idx = merged.len()
-        index.insert(key, idx)
-        merged.push(MapSymbol {
-            name: sym.name.clone(),
-            kind: sym.kind.clone(),
-            file: sym.file.clone(),
-            sig: sym.sig.clone(),
-            doc: sym.doc.clone(),
-            visibility: sym.visibility.clone(),
-        })
+        index.insert(move key, idx)
+        merged.push(move sym)
     }
-    for sym in all {
+    for sym in move all {
         let key = "${sym.file}::${sym.name}"
-        match index.get_cloned(key) {
+        match index.lookup(key) {
             .Some(idx) => {
-                let .Some(cur) = merged.get_view(idx) else { continue }
-                let updated = MapSymbol {
-                    name: cur.name.clone(),
-                    kind: if cur.kind.is_empty() { sym.kind.clone() } else { cur.kind.clone() },
-                    file: cur.file.clone(),
-                    sig: if cur.sig.is_empty() { sym.sig.clone() } else { cur.sig.clone() },
-                    doc: if cur.doc.is_empty() { sym.doc.clone() } else { cur.doc.clone() },
-                    visibility: if cur.visibility.is_empty() {
-                        if sym.sig.starts_with("priv ") { "priv" } else if sym.sig.starts_with("pub ") { "pub" } else { "" }
-                    } else {
-                        cur.visibility.clone()
-                    },
+                let cur = merged.replace(idx, MapSymbol { name: "", kind: "", file: "", sig: "", doc: "", visibility: "" }) catch {
+                    std.NotFound { .. } => continue,
                 }
-                merged.set(idx, move updated) catch { std.NotFound { .. } => assert false }
+                if cur.kind.is_empty() {
+                    cur.kind = move sym.kind
+                }
+                if cur.sig.is_empty() {
+                    cur.sig = move sym.sig
+                }
+                if cur.doc.is_empty() {
+                    cur.doc = move sym.doc
+                }
+                if cur.visibility.is_empty() {
+                    cur.visibility = if cur.sig.starts_with("priv ") {
+                        "priv"
+                    } else if cur.sig.starts_with("pub ") {
+                        "pub"
+                    } else {
+                        ""
+                    }
+                }
+                merged.set(idx, move cur) catch { std.NotFound { .. } => assert false }
             }
             .None => {
-                let vis = if !sym.visibility.is_empty() {
-                    sym.visibility.clone()
-                } else if sym.sig.starts_with("priv ") {
-                    "priv"
-                } else if sym.sig.starts_with("pub ") {
-                    "pub"
-                } else {
-                    ""
-                }
-                let next = MapSymbol {
-                    name: sym.name.clone(),
-                    kind: sym.kind.clone(),
-                    file: sym.file.clone(),
-                    sig: sym.sig.clone(),
-                    doc: sym.doc.clone(),
-                    visibility: vis,
+                let next = sym
+                if next.visibility.is_empty() {
+                    if next.sig.starts_with("priv ") {
+                        next.visibility = "priv"
+                    } else if next.sig.starts_with("pub ") {
+                        next.visibility = "pub"
+                    }
                 }
                 let idx = merged.len()
-                index.insert(key, idx)
+                index.insert(move key, idx)
                 merged.push(move next)
             }
         }
@@ -177,22 +169,40 @@ pub fn merge_map_symbols(sig_docs_json: str, all_json: str) -> Vec<MapSymbol> fa
 }
 
 priv fn parse_quoted_str(src: str, start: u64, location: str) -> (str, u64) fails { CodegenError } {
-    let n = src.len()
-    if start >= n || src.byte(start) != '"' {
+    let raw: [u8] = src
+    let n = raw.len()
+    if start >= n || raw[start] != '"' {
         fail .InvalidTagSyntax { location: location.clone(), message: "expected string literal" }
     }
-    let out = std.bytes.Bytes.new()
-    let i = start + 1
+    let i = start + 1u64
+    let has_esc = false
     while i < n {
-        let b = src.byte(i)
+        let b = raw[i]
         if b == '"' {
-            return (std.text.from_utf8_lossy(out.view_of()), i + 1)
+            if !has_esc {
+                return (src[(start + 1u64)..i].clone(), i + 1u64)
+            }
+            break
         }
         if b == '\\' {
-            if i + 1 >= n {
+            has_esc = true
+            if i + 1u64 >= n {
                 fail .InvalidTagSyntax { location: location.clone(), message: "unterminated escape in tag string" }
             }
-            let esc = src.byte(i + 1)
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    if i >= n {
+        fail .InvalidTagSyntax { location: location.clone(), message: "unterminated string literal in tag" }
+    }
+    let out = std.bytes.Bytes.with_capacity(i - start)
+    let j = start + 1u64
+    while j < i {
+        let b = raw[j]
+        if b == '\\' {
+            let esc = raw[j + 1u64]
             if esc == 'n' {
                 out.push_byte('\n')
             } else if esc == 'r' {
@@ -202,13 +212,13 @@ priv fn parse_quoted_str(src: str, start: u64, location: str) -> (str, u64) fail
             } else {
                 out.push_byte(esc)
             }
-            i += 2
+            j += 2u64
         } else {
             out.push_byte(b)
-            i += 1
+            j += 1u64
         }
     }
-    fail .InvalidTagSyntax { location: location.clone(), message: "unterminated string literal in tag" }
+    (std.text.from_utf8_lossy(out.view_of()), i + 1u64)
 }
 
 /// Parses a single doc line if it begins with a recognized `@tag` annotation.
@@ -352,17 +362,18 @@ priv fn strip_doc_prefix(trimmed: str) -> str {
 }
 
 priv fn read_ident(s: str, start: u64) -> (str, u64) {
-    let n = s.len()
+    let raw: [u8] = s
+    let n = raw.len()
     let i = start
     while i < n {
-        let b = s.byte(i)
+        let b = raw[i]
         if (b >= 'a' && b <= 'z')
             || (b >= 'A' && b <= 'Z')
             || (b >= '0' && b <= '9')
             || b == '_'
             || b == '#'
         {
-            i += 1
+            i += 1u64
         } else {
             break
         }
@@ -371,38 +382,42 @@ priv fn read_ident(s: str, start: u64) -> (str, u64) {
 }
 
 priv fn skip_ws(s: str, start: u64) -> u64 {
+    let raw: [u8] = s
+    let n = raw.len()
     let i = start
-    while i < s.len() && is_ws(s.byte(i)) {
-        i += 1
+    while i < n && is_ws(raw[i]) {
+        i += 1u64
     }
     i
 }
 
 priv fn strip_line_comment(line: str) -> str {
+    let raw: [u8] = line
     let in_str = false
-    let n = line.len()
-    let i: u64 = 0
+    let n = raw.len()
+    let i: u64 = 0u64
     while i < n {
-        let b = line.byte(i)
-        if !in_str && b == '/' && i + 1 < n && line.byte(i + 1) == '/' {
+        let b = raw[i]
+        if !in_str && b == '/' && i + 1u64 < n && raw[i + 1u64] == '/' {
             return line[0..i].clone()
         }
-        if b == '"' && (i == 0 || line.byte(i - 1) != '\\') {
+        if b == '"' && (i == 0u64 || raw[i - 1u64] != '\\') {
             in_str = !in_str
         }
-        i += 1
+        i += 1u64
     }
     line.clone()
 }
 
 priv fn find_single_colon(s: str) -> Option<u64> {
-    let n = s.len()
+    let raw: [u8] = s
+    let n = raw.len()
     let angle: i64 = 0
     let paren: i64 = 0
     let bracket: i64 = 0
-    let i: u64 = 0
+    let i: u64 = 0u64
     while i < n {
-        let b = s.byte(i)
+        let b = raw[i]
         if b == '<' {
             angle += 1
         } else if b == '>' && angle > 0 {
@@ -416,13 +431,13 @@ priv fn find_single_colon(s: str) -> Option<u64> {
         } else if b == ']' && bracket > 0 {
             bracket -= 1
         } else if b == ':' && angle == 0 && paren == 0 && bracket == 0 {
-            if i + 1 < n && s.byte(i + 1) == ':' {
-                i += 2
+            if i + 1u64 < n && raw[i + 1u64] == ':' {
+                i += 2u64
                 continue
             }
             return .Some(i)
         }
-        i += 1
+        i += 1u64
     }
     .None
 }
@@ -1077,6 +1092,23 @@ priv fn parse_inline_struct_fields(
     move out
 }
 
+priv fn empty_struct_spec() -> StructSpec {
+    StructSpec {
+        name: "",
+        qualified_name: "",
+        namespace_name: "",
+        file: "",
+        kind: .StructUnit,
+        type_params: [],
+        type_param_bounds: [],
+        fields: [],
+        docs: [],
+        raw_tags: [],
+        is_trait_impl: false,
+        trait_name: "",
+    }
+}
+
 /// Scans a single Blood (or Rust-shaped `impl`) source file for annotated structs,
 /// enums, struct fields, and functions, appending results to `structs` and `fns`.
 pub fn scan_source_into(
@@ -1085,7 +1117,8 @@ pub fn scan_source_into(
     mut structs: Vec<StructSpec>,
     mut fns: Vec<FnSpec>,
 ) fails { CodegenError } {
-    let lines = source.lines()
+    let raw_src: [u8] = source
+    let src_len = raw_src.len()
     let ns = ""
     let doc_buf: Vec<str> = []
     let brace_depth: i64 = 0
@@ -1099,13 +1132,30 @@ pub fn scan_source_into(
     let fn_sig_buf = ""
     let fn_sig_docs: Vec<str> = []
     let fn_sig_delta: i64 = 0
-    for line in lines {
-        let trimmed = line.trim()
+    let pos: u64 = 0u64
+    while pos < src_len {
+        let line_start = pos
+        while pos < src_len && raw_src[pos] != '\n' {
+            pos += 1u64
+        }
+        let line_end = pos
+        if pos < src_len && raw_src[pos] == '\n' {
+            pos += 1u64
+        }
+        let lo = line_start
+        while lo < line_end && is_ws(raw_src[lo]) {
+            lo += 1u64
+        }
+        let hi = line_end
+        while hi > lo && is_ws(raw_src[hi - 1u64]) {
+            hi -= 1u64
+        }
+        let trimmed: view str = source[lo..hi]
         if in_fn_sig {
             if trimmed.is_empty() || trimmed.starts_with("//") {
                 continue
             }
-            let piece = strip_line_comment(trimmed).trim()
+            let piece = strip_line_comment(trimmed.to_owned()).trim()
             if !piece.is_empty() {
                 fn_sig_buf = "$fn_sig_buf $piece"
             }
@@ -1158,24 +1208,11 @@ pub fn scan_source_into(
             }
             match parse_field_line(trimmed, doc_buf.view_of(), structs[current_struct_idx].name, file)? {
                 .Some(field) => {
-                    let s = structs[current_struct_idx]
-                    let updated_fields = s.fields.clone()
-                    updated_fields.push(move field)
-                    let updated = StructSpec {
-                        name: s.name.clone(),
-                        qualified_name: s.qualified_name.clone(),
-                        namespace_name: s.namespace_name.clone(),
-                        file: s.file.clone(),
-                        kind: s.kind,
-                        type_params: s.type_params.clone(),
-                        type_param_bounds: s.type_param_bounds.clone(),
-                        fields: move updated_fields,
-                        docs: s.docs.clone(),
-                        raw_tags: s.raw_tags.clone(),
-                        is_trait_impl: s.is_trait_impl,
-                        trait_name: s.trait_name.clone(),
+                    let s = structs.replace(current_struct_idx, empty_struct_spec()) catch {
+                        std.NotFound { .. } => assert false,
                     }
-                    structs.set(current_struct_idx, move updated) catch { std.NotFound { .. } => assert false }
+                    s.fields.push(move field)
+                    structs.set(current_struct_idx, move s) catch { std.NotFound { .. } => assert false }
                 }
                 .None => {}
             }
@@ -1196,7 +1233,7 @@ pub fn scan_source_into(
         }
         // Top-level struct / enum / impl declarations.
         if brace_depth == 0 {
-            let decl: str = trimmed.clone()
+            let decl: str = trimmed.to_owned()
             if decl.starts_with("pub ") {
                 decl = decl[4..].trim()
             } else if decl.starts_with("priv ") {
@@ -1314,38 +1351,18 @@ pub fn scan_source_into(
                 if has_tag(tags.view_of(), "expression_module") {
                     match find_struct_mut_index(structs.view_of(), ns, owner) {
                         .Some(idx) => {
-                            let s = structs[idx]
-                            let merged_docs = s.docs.clone()
-                            for d in docs {
-                                merged_docs.push(d.clone())
+                            let s = structs.replace(idx, empty_struct_spec()) catch {
+                                std.NotFound { .. } => assert false,
                             }
-                            let merged_tags = s.raw_tags.clone()
-                            for t in tags {
-                                merged_tags.push(t.clone())
+                            std.Vec.append_move(mut s.docs, move docs)
+                            std.Vec.append_move(mut s.raw_tags, move tags)
+                            std.Vec.append_move(mut s.type_params, move impl_tp)
+                            std.Vec.append_move(mut s.type_param_bounds, move impl_bounds)
+                            if is_trait_impl {
+                                s.is_trait_impl = true
+                                s.trait_name = move trait_name
                             }
-                            let merged_tp = s.type_params.clone()
-                            for tp in impl_tp {
-                                merged_tp.push(tp.clone())
-                            }
-                            let merged_bounds = s.type_param_bounds.clone()
-                            for tb in impl_bounds {
-                                merged_bounds.push(tb.clone())
-                            }
-                            let updated = StructSpec {
-                                name: s.name.clone(),
-                                qualified_name: s.qualified_name.clone(),
-                                namespace_name: s.namespace_name.clone(),
-                                file: s.file.clone(),
-                                kind: s.kind,
-                                type_params: move merged_tp,
-                                type_param_bounds: move merged_bounds,
-                                fields: s.fields.clone(),
-                                docs: move merged_docs,
-                                raw_tags: move merged_tags,
-                                is_trait_impl: s.is_trait_impl || is_trait_impl,
-                                trait_name: if is_trait_impl { trait_name.clone() } else { s.trait_name.clone() },
-                            }
-                            structs.set(idx, move updated) catch { std.NotFound { .. } => assert false }
+                            structs.set(idx, move s) catch { std.NotFound { .. } => assert false }
                         }
                         .None => {
                             let qname = if ns.is_empty() { owner.clone() } else { "$ns.$owner" }
@@ -1379,7 +1396,7 @@ pub fn scan_source_into(
         }
         // Top-level or impl-block function declarations (single-line or multi-line).
         if (brace_depth == 0 || (in_impl && brace_depth == impl_depth)) && starts_fn_decl(trimmed) {
-            let clean_piece = strip_line_comment(trimmed).trim()
+            let clean_piece = strip_line_comment(trimmed.to_owned()).trim()
             if fn_sig_is_complete(clean_piece) {
                 let fn_ctx = FnParseCtx {
                     ns: ns.clone(),
@@ -1433,19 +1450,26 @@ pub fn scan_with_map(
     sources: [(str, str)],
 ) -> ScannedSource fails { CodegenError } {
     let symbols = merge_map_symbols(map_sig_docs_json, map_all_json)?
-    let structs: Vec<StructSpec> = []
-    let fns: Vec<FnSpec> = []
-    for pair in sources {
-        let (file, content) = pair
+    let result = ScannedSource.new()
+    result.symbols = move symbols
+    let structs = result.structs
+    let fns = result.fns
+    if sources.len() == 1u64 {
+        let (file, content) = sources[0]
         let one = scan_source(file, content)?
-        std.Vec.append_move(mut structs, move one.structs)
-        std.Vec.append_move(mut fns, move one.fns)
+        structs = move one.structs
+        fns = move one.fns
+    } else {
+        for pair in sources {
+            let (file, content) = pair
+            scan_source_into(file, content, mut structs, mut fns)?
+        }
     }
     // Enrich any structs/fns discovered in source with `map` visibility when missing.
     for i in 0u64..fns.len() {
         let f = fns[i]
         let suffix = if f.owner_name.is_empty() { f.name.clone() } else { "${f.owner_name}.${f.name}" }
-        let matched_pub = for sym in symbols {
+        let matched_pub = for sym in result.symbols {
             if sym.name.ends_with(suffix) && (sym.file.is_empty() || f.file.is_empty() || sym.file == f.file) {
                 break sym.visibility == "pub"
             }
@@ -1470,5 +1494,7 @@ pub fn scan_with_map(
             fns.set(i, move updated) catch { std.NotFound { .. } => assert false }
         }
     }
-    ScannedSource { symbols: move symbols, structs: move structs, fns: move fns }
+    result.structs = move structs
+    result.fns = move fns
+    move result
 }
