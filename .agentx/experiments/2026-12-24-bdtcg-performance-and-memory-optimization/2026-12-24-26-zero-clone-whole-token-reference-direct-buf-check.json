@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "874b5ff1-f039-41cd-a877-9de70d7b2b9c",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 26,
+  "type": "hypothesis",
+  "name": "Zero-Clone whole_token_reference Direct buf Check",
+  "slug": "zero-clone-whole-token-reference-direct-buf-check",
+  "path": "2026-12-24-26-zero-clone-whole-token-reference-direct-buf-check.json",
+  "createdAt": "2026-12-24T01:28:16Z",
+  "startedAt": "2026-12-24T01:28:16Z",
+  "finishedAt": "2026-12-24T01:28:54Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "a573ec4b8a2285824dd872c6ded97b782cc09eb2",
+  "resultCommit": "9d169423c3a6c216beea4726102cb4fe21c333ea",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "a573ec4b8a2285824dd872c6ded97b782cc09eb2",
+      "resultCommit": "9d169423c3a6c216beea4726102cb4fe21c333ea",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "9d169423c3a6c216beea4726102cb4fe21c333ea"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "resolve_repeat_200",
+      "before": "10302 allocs, 2374744 B, 7321 copies",
+      "after": "9910 allocs, 2317592 B, 7241 copies",
+      "delta": "-392 allocs, -57 KB, -80 copies",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
