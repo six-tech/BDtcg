@@ -467,7 +467,11 @@ priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
                 }
                 let cur_anchor = anchor
                 let cur_obj = me.content_to_obj(content)
-                match json_get_str(cur_obj.clone().into_value(), r"$extends") {
+                let extends_ref: Option<str> = match cur_obj.get_view(r"$extends") {
+                    .Some(v) => v.as_str(),
+                    .None => .None,
+                }
+                match extends_ref {
                     .Some(reference) => {
                         let resource = me.extends_resource(path, cur_anchor)
                         let target = extension_path(resource, path, reference)?
