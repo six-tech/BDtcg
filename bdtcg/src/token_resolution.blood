@@ -126,9 +126,11 @@ priv fn TokenResolver.token_cost(mut me: TokenResolver, path: str, depth: u64) -
         .Some(tt) => .Root { context: RefContext.of_type(tt) },
         .None => .Unchecked,
     }
+    let whole_ref: Option<str> = whole_token_reference(token.value, me.raw)?
+    let raw_val: std.json.Value = std.mem.replace(mut token.value, .Null)
     me.visiting.push(path.clone())
     let res_val = try {
-        me.resolve_value(token.value, token.doc_id, depth, position)?
+        me.resolve_value(move raw_val, token.doc_id, depth, position)?
     } catch {
         err => {
             let _ = me.visiting.pop() catch { std.NotFound { .. } => assert false }
@@ -140,7 +142,7 @@ priv fn TokenResolver.token_cost(mut me: TokenResolver, path: str, depth: u64) -
 
     // Format §5.2.2: own `$type`, then target type of whole-value reference,
     // then nearest ancestor group's `$type`.
-    let ref_type: Option<str> = match whole_token_reference(token.value, me.raw)? {
+    let ref_type: Option<str> = match whole_ref {
         .Some(ref_path) => match me.resolved.get_view(ref_path) {
             .Some(target_tok) => target_tok.token_type.clone(),
             .None => .None,
@@ -233,7 +235,7 @@ priv fn TokenResolver.evaluate_expression(
                     for i in 0u64..inp_map.keys.len() {
                         let k = inp_map.keys[i]
                         let v = inp_map.values[i]
-                        let (rv, rcost) = me.resolve_value(v, token.doc_id, 1, .Unchecked)?
+                        let (rv, rcost) = me.resolve_value(v.clone(), token.doc_id, 1, .Unchecked)?
                         if rcost.hops > hops {
                             hops = rcost.hops
                         }
@@ -331,14 +333,66 @@ priv fn TokenResolver.charge(mut me: TokenResolver, nodes: u64) fails { DtcgErro
     me.copied_nodes = total
 }
 
+priv fn static_literal_cost(value: std.json.Value, depth: u64) -> Option<ValueCost> {
+    if depth > MAX_VALUE_DEPTH {
+        return .None
+    }
+    match value {
+        .Str { value: s } => {
+            let raw: [u8] = s
+            if raw.len() >= 2u64 && raw[0] == '{' && raw[raw.len() - 1u64] == '}' {
+                return .None
+            }
+            .Some(ValueCost { hops: 0, nodes: 1, depth: 1 })
+        }
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            let cost = ValueCost { hops: 0, nodes: 1, depth: 1 }
+            for i in 0u64..n {
+                let .Some(c) = static_literal_cost(std.buf.get<std.json.Value>(items, i), depth + 1u64) else {
+                    return .None
+                }
+                cost = combine_cost(cost, c)
+            }
+            .Some(cost)
+        }
+        .Object { keys, values } => {
+            let kn = std.buf.len<str>(keys)
+            let vn = std.buf.len<std.json.Value>(values)
+            if kn != vn {
+                return .None
+            }
+            if object_has_duplicate_keys(keys, kn) {
+                return .None
+            }
+            let cost = ValueCost { hops: 0, nodes: 1, depth: 1 }
+            for i in 0u64..kn {
+                if std.buf.get<str>(keys, i) == r"$ref" {
+                    return .None
+                }
+                let .Some(c) = static_literal_cost(std.buf.get<std.json.Value>(values, i), depth + 1u64) else {
+                    return .None
+                }
+                cost = combine_cost(cost, c)
+            }
+            .Some(cost)
+        }
+        _ => .Some(ValueCost { hops: 0, nodes: 1, depth: 1 }),
+    }
+}
+
 priv fn TokenResolver.resolve_value(
     mut me: TokenResolver,
-    value: std.json.Value,
+    move value: std.json.Value,
     doc_id: u64,
     depth: u64,
     position: RefPosition,
 ) -> (std.json.Value, ValueCost) needs { ExprHook } fails { DtcgError } {
     check_depth(depth)?
+    match static_literal_cost(value, depth) {
+        .Some(cost) => return (move value, cost),
+        .None => {}
+    }
     match curly_reference(value) {
         .Some(reference) => {
             match position {
@@ -363,37 +417,49 @@ priv fn TokenResolver.resolve_value(
         }
         .None => {}
     }
-    match value {
+    match move value {
         .Object { keys, values } => {
-            if json_object_has_key(value, r"$ref") {
-                let obj = JsonObject.from_value(value) ?? JsonObject.new()
+            let has_ref = for i in 0u64..std.buf.len<str>(keys) {
+                if std.buf.get<str>(keys, i) == r"$ref" {
+                    break true
+                }
+            } else {
+                false
+            }
+            if has_ref {
+                let obj = json_object_from_owned(.Object { keys, values }) ?? JsonObject.new()
                 return me.resolve_json_reference(obj, doc_id, depth, position)?
             }
             let kn = std.buf.len<str>(keys)
             let vn = std.buf.len<std.json.Value>(values)
             let n = std.num.min<u64>(kn, vn)
             let cost = ValueCost { hops: 0, nodes: 1, depth: 1 }
-            if !object_has_duplicate_keys(keys, n) {
+            if kn == vn && !object_has_duplicate_keys(keys, n) {
+                let ksrc = keys
+                let vsrc = values
+                reverse_buf_str(mut ksrc)
+                reverse_buf_val(mut vsrc)
                 let kbuf: buf<str> = std.buf.new<str>()
                 let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
                 std.buf.reserve<str>(mut kbuf, n)
                 std.buf.reserve<std.json.Value>(mut vbuf, n)
-                for i in 0u64..n {
-                    let key = std.buf.get<str>(keys, i)
+                for _ in 0u64..n {
+                    let key = std.buf.pop<str>(mut ksrc)
+                    let val = std.buf.pop<std.json.Value>(mut vsrc)
                     let member_pos = position.child_member(key, me.extensions.line_height_dimension)
-                    let (item_val, item_cost) = me.resolve_value(std.buf.get<std.json.Value>(values, i), doc_id, depth + 1, member_pos)?
+                    let (item_val, item_cost) = me.resolve_value(move val, doc_id, depth + 1, member_pos)?
                     cost = combine_cost(cost, item_cost)
-                    std.buf.push<str>(mut kbuf, key.clone())
+                    std.buf.push<str>(mut kbuf, move key)
                     std.buf.push<std.json.Value>(mut vbuf, move item_val)
                 }
                 return (.Object { keys: kbuf, values: vbuf }, cost)
             }
-            let obj = JsonObject.from_value(value) ?? JsonObject.new()
+            let obj = json_object_from_owned(.Object { keys, values }) ?? JsonObject.new()
             let out = JsonObject.with_capacity(obj.len())
             for i in 0u64..obj.keys.len() {
                 let key = obj.keys[i]
                 let member_pos = position.child_member(key, me.extensions.line_height_dimension)
-                let (item_val, item_cost) = me.resolve_value(obj.values[i], doc_id, depth + 1, member_pos)?
+                let (item_val, item_cost) = me.resolve_value(obj.values[i].clone(), doc_id, depth + 1, member_pos)?
                 cost = combine_cost(cost, item_cost)
                 out.insert(key.clone(), move item_val)
             }
@@ -402,17 +468,20 @@ priv fn TokenResolver.resolve_value(
         .List { items } => {
             let n = std.buf.len<std.json.Value>(items)
             let cost = ValueCost { hops: 0, nodes: 1, depth: 1 }
+            let src = items
+            reverse_buf_val(mut src)
             let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
             std.buf.reserve<std.json.Value>(mut out, n)
             let elem_pos = position.child_element()
-            for i in 0u64..n {
-                let (item_val, item_cost) = me.resolve_value(std.buf.get<std.json.Value>(items, i), doc_id, depth + 1, elem_pos)?
+            for _ in 0u64..n {
+                let elem = std.buf.pop<std.json.Value>(mut src)
+                let (item_val, item_cost) = me.resolve_value(move elem, doc_id, depth + 1, elem_pos)?
                 cost = combine_cost(cost, item_cost)
                 std.buf.push<std.json.Value>(mut out, move item_val)
             }
             (.List { items: out }, cost)
         }
-        scalar => (scalar.clone(), ValueCost { hops: 0, nodes: 1, depth: 1 }),
+        scalar => (move scalar, ValueCost { hops: 0, nodes: 1, depth: 1 }),
     }
 }
 
@@ -446,7 +515,7 @@ priv fn TokenResolver.resolve_json_reference(
         let key = obj.keys[i]
         if key != r"$ref" {
             let member_pos = position.child_member(key, me.extensions.line_height_dimension)
-            let (item_val, item_cost) = me.resolve_value(obj.values[i], doc_id, depth + 1, member_pos)?
+            let (item_val, item_cost) = me.resolve_value(obj.values[i].clone(), doc_id, depth + 1, member_pos)?
             cost = combine_cost(cost, item_cost)
             target.insert(key.clone(), move item_val)
         }
@@ -529,7 +598,7 @@ priv fn TokenResolver.resolve_document_pointer(
             me.enter_hop()?
             let _ = me.active_pointers.insert(key.clone())
             let res = try {
-                me.resolve_value(target_val, doc_id, depth, .Unchecked)?
+                me.resolve_value(move target_val, doc_id, depth, .Unchecked)?
             } catch {
                 err => {
                     let _ = me.active_pointers.remove(key)
