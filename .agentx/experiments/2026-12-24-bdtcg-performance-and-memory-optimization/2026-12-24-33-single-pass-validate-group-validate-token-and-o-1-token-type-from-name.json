@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "7790077b-8452-45cd-87cb-e0c62850f466",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 33,
+  "type": "hypothesis",
+  "name": "Single-Pass validate_group/validate_token and O(1) TokenType.from_name",
+  "slug": "single-pass-validate-group-validate-token-and-o-1-token-type-from-name",
+  "path": "2026-12-24-33-single-pass-validate-group-validate-token-and-o-1-token-type-from-name.json",
+  "createdAt": "2026-12-24T01:37:20Z",
+  "startedAt": "2026-12-24T01:37:20Z",
+  "finishedAt": "2026-12-24T01:38:03Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "55ee762f4d4c346f2d3e42aa266b86b3f64163e1",
+  "resultCommit": "9e3dd442df7eac94b296df18653709ed810f98b8",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "55ee762f4d4c346f2d3e42aa266b86b3f64163e1",
+      "resultCommit": "9e3dd442df7eac94b296df18653709ed810f98b8",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "9e3dd442df7eac94b296df18653709ed810f98b8"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

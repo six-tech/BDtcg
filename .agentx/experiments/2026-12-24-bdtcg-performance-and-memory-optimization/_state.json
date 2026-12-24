@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "7359848f8eba3414eff7c3fe643fcf64426b91ed",
+  "lastStableCommit": "9e3dd442df7eac94b296df18653709ed810f98b8",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "7359848f8eba3414eff7c3fe643fcf64426b91ed"
+      "lastStableCommit": "9e3dd442df7eac94b296df18653709ed810f98b8"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 33,
+  "nextExperimentIndex": 34,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -420,6 +420,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "7359848f8eba3414eff7c3fe643fcf64426b91ed"
+    },
+    {
+      "id": "7790077b-8452-45cd-87cb-e0c62850f466",
+      "index": 33,
+      "type": "hypothesis",
+      "name": "Single-Pass validate_group/validate_token and O(1) TokenType.from_name",
+      "path": "2026-12-24-33-single-pass-validate-group-validate-token-and-o-1-token-type-from-name.json",
+      "startedAt": "2026-12-24T01:37:20Z",
+      "finishedAt": "2026-12-24T01:38:03Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "9e3dd442df7eac94b296df18653709ed810f98b8"
     }
   ]
 }
