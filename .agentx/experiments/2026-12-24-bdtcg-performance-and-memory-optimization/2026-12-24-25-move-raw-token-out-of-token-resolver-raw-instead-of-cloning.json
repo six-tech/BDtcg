@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "02bba2f2-450e-4f73-b1ae-516ea483549b",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 25,
+  "type": "hypothesis",
+  "name": "Move RawToken Out of TokenResolver.raw Instead of Cloning",
+  "slug": "move-raw-token-out-of-token-resolver-raw-instead-of-cloning",
+  "path": "2026-12-24-25-move-raw-token-out-of-token-resolver-raw-instead-of-cloning.json",
+  "createdAt": "2026-12-24T01:27:14Z",
+  "startedAt": "2026-12-24T01:27:14Z",
+  "finishedAt": "2026-12-24T01:28:16Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "555847563c031c97f4a985d8c108929b3a5abdab",
+  "resultCommit": "8ce8e5b9ddece9ea223eb629105cd8b421579118",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "555847563c031c97f4a985d8c108929b3a5abdab",
+      "resultCommit": "8ce8e5b9ddece9ea223eb629105cd8b421579118",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "8ce8e5b9ddece9ea223eb629105cd8b421579118"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "resolve_repeat_200",
+      "before": "11186 allocs, 2502104 B, 8205 copies",
+      "after": "10302 allocs, 2374744 B, 7321 copies",
+      "delta": "-884 allocs, -127 KB, -884 copies",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8",
+  "lastStableCommit": "8ce8e5b9ddece9ea223eb629105cd8b421579118",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8"
+      "lastStableCommit": "8ce8e5b9ddece9ea223eb629105cd8b421579118"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 25,
+  "nextExperimentIndex": 26,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -324,6 +324,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8"
+    },
+    {
+      "id": "02bba2f2-450e-4f73-b1ae-516ea483549b",
+      "index": 25,
+      "type": "hypothesis",
+      "name": "Move RawToken Out of TokenResolver.raw Instead of Cloning",
+      "path": "2026-12-24-25-move-raw-token-out-of-token-resolver-raw-instead-of-cloning.json",
+      "startedAt": "2026-12-24T01:27:14Z",
+      "finishedAt": "2026-12-24T01:28:16Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "8ce8e5b9ddece9ea223eb629105cd8b421579118"
     }
   ]
 }
