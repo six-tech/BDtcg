@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "a29ed6d6694648c1cf0f740dc1c6252e6fe2718d",
+  "lastStableCommit": "3cb72e68e72aa9cd0e88432385a9dca4a73b1dde",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "a29ed6d6694648c1cf0f740dc1c6252e6fe2718d"
+      "lastStableCommit": "3cb72e68e72aa9cd0e88432385a9dca4a73b1dde"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 4,
+  "nextExperimentIndex": 5,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -72,6 +72,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "a29ed6d6694648c1cf0f740dc1c6252e6fe2718d"
+    },
+    {
+      "id": "0e18f02b-8236-4685-8738-05582fea1153",
+      "index": 4,
+      "type": "hypothesis",
+      "name": "Zero-Copy Unique-Keys Fast Path in normalize_json_last_wins",
+      "path": "2026-12-24-04-zero-copy-unique-keys-fast-path-in-normalize-json-last-wins.json",
+      "startedAt": "2026-12-24T01:09:09Z",
+      "finishedAt": "2026-12-24T01:09:51Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "3cb72e68e72aa9cd0e88432385a9dca4a73b1dde"
     }
   ]
 }

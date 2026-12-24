@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "0e18f02b-8236-4685-8738-05582fea1153",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 4,
+  "type": "hypothesis",
+  "name": "Zero-Copy Unique-Keys Fast Path in normalize_json_last_wins",
+  "slug": "zero-copy-unique-keys-fast-path-in-normalize-json-last-wins",
+  "path": "2026-12-24-04-zero-copy-unique-keys-fast-path-in-normalize-json-last-wins.json",
+  "createdAt": "2026-12-24T01:09:09Z",
+  "startedAt": "2026-12-24T01:09:09Z",
+  "finishedAt": "2026-12-24T01:09:51Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "b40389c30d219b662f660fe6dc81ce443bb3c1cb",
+  "resultCommit": "3cb72e68e72aa9cd0e88432385a9dca4a73b1dde",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "b40389c30d219b662f660fe6dc81ce443bb3c1cb",
+      "resultCommit": "3cb72e68e72aa9cd0e88432385a9dca4a73b1dde",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "3cb72e68e72aa9cd0e88432385a9dca4a73b1dde"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "json_ext_roundtrip",
+      "before": "158000 ns, 2798 allocs, 423112 B",
+      "after": "89030 ns, 936 allocs, 215248 B",
+      "delta": "-43.7% ns, -66.5% allocs, -49.1% B",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
