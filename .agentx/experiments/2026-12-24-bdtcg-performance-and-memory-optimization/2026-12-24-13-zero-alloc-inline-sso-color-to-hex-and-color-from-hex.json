@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "8fd20e8c-8baf-4c50-9228-3b57ecc3464a",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 13,
+  "type": "hypothesis",
+  "name": "Zero-Alloc Inline SSO Color.to_hex and Color.from_hex",
+  "slug": "zero-alloc-inline-sso-color-to-hex-and-color-from-hex",
+  "path": "2026-12-24-13-zero-alloc-inline-sso-color-to-hex-and-color-from-hex.json",
+  "createdAt": "2026-12-24T01:16:43Z",
+  "startedAt": "2026-12-24T01:16:43Z",
+  "finishedAt": "2026-12-24T01:17:12Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "0c1cc982cb394a7fd0d99b1b732cb3a34eb5cb42",
+  "resultCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "0c1cc982cb394a7fd0d99b1b732cb3a34eb5cb42",
+      "resultCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "color_math_pipeline",
+      "before": "11874 ns, 8 allocs, 256 B",
+      "after": "11374 ns, 0 allocs, 0 B",
+      "delta": "-4.2% ns, -100% allocs/bytes",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

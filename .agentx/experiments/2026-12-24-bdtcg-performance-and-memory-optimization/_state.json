@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305",
+  "lastStableCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305"
+      "lastStableCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 13,
+  "nextExperimentIndex": 14,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -180,6 +180,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "5637d9e521aeff6ce3b9ab27ac9a9e59f67d8305"
+    },
+    {
+      "id": "8fd20e8c-8baf-4c50-9228-3b57ecc3464a",
+      "index": 13,
+      "type": "hypothesis",
+      "name": "Zero-Alloc Inline SSO Color.to_hex and Color.from_hex",
+      "path": "2026-12-24-13-zero-alloc-inline-sso-color-to-hex-and-color-from-hex.json",
+      "startedAt": "2026-12-24T01:16:43Z",
+      "finishedAt": "2026-12-24T01:17:12Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "9b6cbb16ce47e4903c7f48eec41dc08313c19157"
     }
   ]
 }
