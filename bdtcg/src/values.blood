@@ -372,42 +372,30 @@ pub fn TypedValue.from_resolved(token_type: str, value: std.json.Value, extensio
             }
             .CubicBezier { value: parse_cubic_bezier_unchecked(value) }
         }
-        .StrokeStyle => {
-            if !is_valid_stroke_style_json(value) {
-                fail .InvalidValue { token_type: token_type.clone() }
-            }
-            .StrokeStyle { value: parse_stroke_style_unchecked(value) }
-        }
-        .Border => {
-            if !is_valid_border_json(value) {
-                fail .InvalidValue { token_type: token_type.clone() }
-            }
-            .Border { value: parse_border_unchecked(value) }
-        }
-        .Transition => {
-            if !is_valid_transition_json(value) {
-                fail .InvalidValue { token_type: token_type.clone() }
-            }
-            .Transition { value: parse_transition_unchecked(value) }
-        }
-        .Shadow => {
-            if !is_valid_shadow_json(value) {
-                fail .InvalidValue { token_type: token_type.clone() }
-            }
-            .Shadow { value: parse_shadow_unchecked(value) }
-        }
-        .Gradient => {
-            if !is_valid_gradient_json(value) {
-                fail .InvalidValue { token_type: token_type.clone() }
-            }
-            .Gradient { value: parse_gradient_unchecked(value) }
-        }
-        .Typography => {
-            if !is_valid_typography_json(value, extensions.line_height_dimension) {
-                fail .InvalidValue { token_type: token_type.clone() }
-            }
-            .Typography { value: parse_typography_unchecked(value) }
-        }
+        .StrokeStyle => match parse_stroke_style_strict(value) {
+            .Some(ss) => .StrokeStyle { value: move ss },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Border => match parse_border_strict(value) {
+            .Some(b) => .Border { value: move b },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Transition => match parse_transition_strict(value) {
+            .Some(t) => .Transition { value: t },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Shadow => match parse_shadow_strict(value) {
+            .Some(s) => .Shadow { value: move s },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Gradient => match parse_gradient_strict(value) {
+            .Some(g) => .Gradient { value: move g },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
+        .Typography => match parse_typography_strict(value, extensions.line_height_dimension) {
+            .Some(ty) => .Typography { value: move ty },
+            .None => fail .InvalidValue { token_type: token_type.clone() },
+        },
         .Blur => {
             if !is_valid_blur_json(value) {
                 fail .InvalidValue { token_type: token_type.clone() }
@@ -592,6 +580,329 @@ priv fn parse_duration_strict(value: std.json.Value) -> Option<Duration> {
         return .None
     }
     .Some(Duration { value: num, unit })
+}
+
+priv fn parse_line_style_opt(keyword: str) -> Option<LineStyle> {
+    if keyword == "solid" {
+        .Some(.Solid)
+    } else if keyword == "dashed" {
+        .Some(.Dashed)
+    } else if keyword == "dotted" {
+        .Some(.Dotted)
+    } else if keyword == "double" {
+        .Some(.Double)
+    } else if keyword == "groove" {
+        .Some(.Groove)
+    } else if keyword == "ridge" {
+        .Some(.Ridge)
+    } else if keyword == "outset" {
+        .Some(.Outset)
+    } else if keyword == "inset" {
+        .Some(.Inset)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_stroke_style_strict(value: std.json.Value) -> Option<StrokeStyle> {
+    match value.as_str_view() {
+        .Some(keyword) => return match parse_line_style_opt(keyword) {
+            .Some(style) => .Some(.Style { style }),
+            .None => .None,
+        },
+        .None => {}
+    }
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 2u64 {
+        return .None
+    }
+    let k0 = std.buf.get<str>(keys, 0u64)
+    let k1 = std.buf.get<str>(keys, 1u64)
+    let (di, ci): (u64, u64) = if k0 == "dashArray" && k1 == "lineCap" {
+        (0u64, 1u64)
+    } else if k0 == "lineCap" && k1 == "dashArray" {
+        (1u64, 0u64)
+    } else {
+        return .None
+    }
+    let .List { items } = std.buf.get<std.json.Value>(values, di) else { return .None }
+    let dn = std.buf.len<std.json.Value>(items)
+    if dn == 0u64 {
+        return .None
+    }
+    let dash_array: Vec<Dimension> = Vec.with_capacity<Dimension>(dn)
+    for i in 0u64..dn {
+        let .Some(d) = parse_dimension_strict(std.buf.get<std.json.Value>(items, i)) else { return .None }
+        dash_array.push(d)
+    }
+    let .Some(cap_str) = std.buf.get<std.json.Value>(values, ci).as_str_view() else { return .None }
+    let line_cap: LineCap = if cap_str == "round" {
+        .Round
+    } else if cap_str == "butt" {
+        .Butt
+    } else if cap_str == "square" {
+        .Square
+    } else {
+        return .None
+    }
+    .Some(.Dashes { dash_array, line_cap })
+}
+
+priv fn parse_border_strict(value: std.json.Value) -> Option<Border> {
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 3u64 {
+        return .None
+    }
+    let ci: Option<u64> = .None
+    let wi: Option<u64> = .None
+    let si: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "color" {
+            ci = .Some(i)
+        } else if k == "width" {
+            wi = .Some(i)
+        } else if k == "style" {
+            si = .Some(i)
+        } else {
+            return .None
+        }
+    }
+    let .Some(c_idx) = ci else { return .None }
+    let .Some(w_idx) = wi else { return .None }
+    let .Some(s_idx) = si else { return .None }
+    let .Some(color) = parse_color_strict(std.buf.get<std.json.Value>(values, c_idx)) else { return .None }
+    let .Some(width) = parse_dimension_strict(std.buf.get<std.json.Value>(values, w_idx)) else { return .None }
+    let .Some(style) = parse_stroke_style_strict(std.buf.get<std.json.Value>(values, s_idx)) else { return .None }
+    .Some(Border { color, width, style })
+}
+
+priv fn parse_cubic_bezier_strict(value: std.json.Value) -> Option<CubicBezier> {
+    let .List { items } = value else { return .None }
+    if std.buf.len<std.json.Value>(items) != 4u64 {
+        return .None
+    }
+    let .Some(x1) = std.buf.get<std.json.Value>(items, 0u64).as_f64() else { return .None }
+    let .Some(y1) = std.buf.get<std.json.Value>(items, 1u64).as_f64() else { return .None }
+    let .Some(x2) = std.buf.get<std.json.Value>(items, 2u64).as_f64() else { return .None }
+    let .Some(y2) = std.buf.get<std.json.Value>(items, 3u64).as_f64() else { return .None }
+    if !(x1 >= 0.0 && x1 <= 1.0 && x2 >= 0.0 && x2 <= 1.0) {
+        return .None
+    }
+    .Some(CubicBezier { points: [x1, y1, x2, y2] })
+}
+
+priv fn parse_transition_strict(value: std.json.Value) -> Option<Transition> {
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 3u64 {
+        return .None
+    }
+    let di: Option<u64> = .None
+    let li: Option<u64> = .None
+    let ti: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "duration" {
+            di = .Some(i)
+        } else if k == "delay" {
+            li = .Some(i)
+        } else if k == "timingFunction" {
+            ti = .Some(i)
+        } else {
+            return .None
+        }
+    }
+    let .Some(d_idx) = di else { return .None }
+    let .Some(l_idx) = li else { return .None }
+    let .Some(t_idx) = ti else { return .None }
+    let .Some(duration) = parse_duration_strict(std.buf.get<std.json.Value>(values, d_idx)) else { return .None }
+    let .Some(delay) = parse_duration_strict(std.buf.get<std.json.Value>(values, l_idx)) else { return .None }
+    let .Some(tf) = parse_cubic_bezier_strict(std.buf.get<std.json.Value>(values, t_idx)) else { return .None }
+    .Some(Transition { duration, delay, timing_function: tf })
+}
+
+priv fn parse_shadow_layer_strict(value: std.json.Value) -> Option<ShadowLayer> {
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n < 5u64 || n > 6u64 {
+        return .None
+    }
+    let ci: Option<u64> = .None
+    let oxi: Option<u64> = .None
+    let oyi: Option<u64> = .None
+    let bi: Option<u64> = .None
+    let si: Option<u64> = .None
+    let ii: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "color" {
+            ci = .Some(i)
+        } else if k == "offsetX" {
+            oxi = .Some(i)
+        } else if k == "offsetY" {
+            oyi = .Some(i)
+        } else if k == "blur" {
+            bi = .Some(i)
+        } else if k == "spread" {
+            si = .Some(i)
+        } else if k == "inset" {
+            ii = .Some(i)
+        } else {
+            return .None
+        }
+    }
+    let .Some(c_idx) = ci else { return .None }
+    let .Some(ox_idx) = oxi else { return .None }
+    let .Some(oy_idx) = oyi else { return .None }
+    let .Some(b_idx) = bi else { return .None }
+    let .Some(s_idx) = si else { return .None }
+    let .Some(color) = parse_color_strict(std.buf.get<std.json.Value>(values, c_idx)) else { return .None }
+    let .Some(offset_x) = parse_dimension_strict(std.buf.get<std.json.Value>(values, ox_idx)) else { return .None }
+    let .Some(offset_y) = parse_dimension_strict(std.buf.get<std.json.Value>(values, oy_idx)) else { return .None }
+    let .Some(blur) = parse_dimension_strict(std.buf.get<std.json.Value>(values, b_idx)) else { return .None }
+    let .Some(spread) = parse_dimension_strict(std.buf.get<std.json.Value>(values, s_idx)) else { return .None }
+    let inset: bool = match ii {
+        .Some(i_idx) => match std.buf.get<std.json.Value>(values, i_idx).as_bool() {
+            .Some(b) => b,
+            .None => return .None,
+        },
+        .None => false,
+    }
+    .Some(ShadowLayer { color, offset_x, offset_y, blur, spread, inset })
+}
+
+priv fn parse_shadow_strict(value: std.json.Value) -> Option<Shadow> {
+    match value {
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            if n == 0u64 {
+                return .None
+            }
+            let layers: Vec<ShadowLayer> = Vec.with_capacity<ShadowLayer>(n)
+            for i in 0u64..n {
+                let .Some(layer) = parse_shadow_layer_strict(std.buf.get<std.json.Value>(items, i)) else { return .None }
+                layers.push(move layer)
+            }
+            .Some(Shadow { layers })
+        }
+        _ => match parse_shadow_layer_strict(value) {
+            .Some(layer) => .Some(Shadow { layers: [move layer] }),
+            .None => .None,
+        },
+    }
+}
+
+priv fn parse_gradient_strict(value: std.json.Value) -> Option<Gradient> {
+    let .List { items } = value else { return .None }
+    let n = std.buf.len<std.json.Value>(items)
+    if n == 0u64 {
+        return .None
+    }
+    let stops: Vec<GradientStop> = Vec.with_capacity<GradientStop>(n)
+    for i in 0u64..n {
+        let .Object { keys, values } = std.buf.get<std.json.Value>(items, i) else { return .None }
+        let kn = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+        if kn != 2u64 {
+            return .None
+        }
+        let k0 = std.buf.get<str>(keys, 0u64)
+        let k1 = std.buf.get<str>(keys, 1u64)
+        let (ci, pi): (u64, u64) = if k0 == "color" && k1 == "position" {
+            (0u64, 1u64)
+        } else if k0 == "position" && k1 == "color" {
+            (1u64, 0u64)
+        } else {
+            return .None
+        }
+        let .Some(color) = parse_color_strict(std.buf.get<std.json.Value>(values, ci)) else { return .None }
+        let .Some(pos) = std.buf.get<std.json.Value>(values, pi).as_f64() else { return .None }
+        stops.push(GradientStop { color, position: std.f64.clamp(pos, 0.0, 1.0) })
+    }
+    .Some(Gradient { stops })
+}
+
+priv fn parse_font_family_strict(value: std.json.Value) -> Option<FontFamily> {
+    match value.as_str() {
+        .Some(s) => return .Some(FontFamily { names: [move s] }),
+        .None => {}
+    }
+    let .List { items } = value else { return .None }
+    let n = std.buf.len<std.json.Value>(items)
+    if n == 0u64 {
+        return .None
+    }
+    let names: Vec<str> = Vec.with_capacity<str>(n)
+    for i in 0u64..n {
+        let .Some(s) = std.buf.get<std.json.Value>(items, i).as_str() else { return .None }
+        names.push(move s)
+    }
+    .Some(FontFamily { names })
+}
+
+priv fn parse_font_weight_strict(value: std.json.Value) -> Option<FontWeight> {
+    match value.as_f64() {
+        .Some(w) => return if w >= 1.0 && w <= 1000.0 { .Some(FontWeight { value: w }) } else { .None },
+        .None => {}
+    }
+    match value.as_str_view() {
+        .Some(w) => match FontWeight.keyword(w) {
+            .Some(n) => .Some(FontWeight { value: n }),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn parse_typography_strict(value: std.json.Value, line_height_dimension: bool) -> Option<Typography> {
+    let .Object { keys, values } = value else { return .None }
+    let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+    if n != 5u64 {
+        return .None
+    }
+    let ffi: Option<u64> = .None
+    let fsi: Option<u64> = .None
+    let fwi: Option<u64> = .None
+    let lsi: Option<u64> = .None
+    let lhi: Option<u64> = .None
+    for i in 0u64..n {
+        let k = std.buf.get<str>(keys, i)
+        if k == "fontFamily" {
+            ffi = .Some(i)
+        } else if k == "fontSize" {
+            fsi = .Some(i)
+        } else if k == "fontWeight" {
+            fwi = .Some(i)
+        } else if k == "letterSpacing" {
+            lsi = .Some(i)
+        } else if k == "lineHeight" {
+            lhi = .Some(i)
+        } else {
+            return .None
+        }
+    }
+    let .Some(ff_idx) = ffi else { return .None }
+    let .Some(fs_idx) = fsi else { return .None }
+    let .Some(fw_idx) = fwi else { return .None }
+    let .Some(ls_idx) = lsi else { return .None }
+    let .Some(lh_idx) = lhi else { return .None }
+    let .Some(font_family) = parse_font_family_strict(std.buf.get<std.json.Value>(values, ff_idx)) else { return .None }
+    let .Some(font_size) = parse_dimension_strict(std.buf.get<std.json.Value>(values, fs_idx)) else { return .None }
+    let .Some(font_weight) = parse_font_weight_strict(std.buf.get<std.json.Value>(values, fw_idx)) else { return .None }
+    let .Some(letter_spacing) = parse_dimension_strict(std.buf.get<std.json.Value>(values, ls_idx)) else { return .None }
+    let lh_val = std.buf.get<std.json.Value>(values, lh_idx)
+    let line_height: LineHeight = match lh_val.as_f64() {
+        .Some(m) => .Multiplier { value: m },
+        .None => if line_height_dimension {
+            let .Some(d) = parse_dimension_strict(lh_val) else { return .None }
+            .Dimension { value: d }
+        } else {
+            return .None
+        },
+    }
+    .Some(Typography { font_family, font_size, font_weight, letter_spacing, line_height })
 }
 
 /// The token type this value was converted by.
