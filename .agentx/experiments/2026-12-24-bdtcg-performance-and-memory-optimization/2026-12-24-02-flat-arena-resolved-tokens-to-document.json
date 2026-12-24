@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "0a44c3b2-eaea-43b9-8477-de208cd1fd79",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 2,
+  "type": "hypothesis",
+  "name": "Flat Arena ResolvedTokens.to_document",
+  "slug": "flat-arena-resolved-tokens-to-document",
+  "path": "2026-12-24-02-flat-arena-resolved-tokens-to-document.json",
+  "createdAt": "2026-12-24T01:07:10Z",
+  "startedAt": "2026-12-24T01:07:10Z",
+  "finishedAt": "2026-12-24T01:08:23Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "b5c43fdc8fcfb5d460f5564bf3fdb003d931ca2d",
+  "resultCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "b5c43fdc8fcfb5d460f5564bf3fdb003d931ca2d",
+      "resultCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "a9cd0603ef1b69e3816de871b14223949b5fbb00"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "bdtcg.bench_export_fingerprint_200",
+      "before": "7100400 ns (92902 allocs, 12992832 B, 88383 copies)",
+      "after": "see bench output (2478 allocs, 662992 B, 1031 copies)",
+      "delta": "-97.3% allocs, -94.9% bytes, -98.8% copies",
+      "source": "blood bench + perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

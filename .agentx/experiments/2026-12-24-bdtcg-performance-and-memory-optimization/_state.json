@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444",
+  "lastStableCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444"
+      "lastStableCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 2,
+  "nextExperimentIndex": 3,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -48,6 +48,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444"
+    },
+    {
+      "id": "0a44c3b2-eaea-43b9-8477-de208cd1fd79",
+      "index": 2,
+      "type": "hypothesis",
+      "name": "Flat Arena ResolvedTokens.to_document",
+      "path": "2026-12-24-02-flat-arena-resolved-tokens-to-document.json",
+      "startedAt": "2026-12-24T01:07:10Z",
+      "finishedAt": "2026-12-24T01:08:23Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00"
     }
   ]
 }
