@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119",
+  "lastStableCommit": "767c994c0a2692804017632f36c13f12fcfc0a44",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119"
+      "lastStableCommit": "767c994c0a2692804017632f36c13f12fcfc0a44"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 7,
+  "nextExperimentIndex": 8,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -108,6 +108,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "c21ba0418595a6c2085ce6f8a2b3c095eeea4119"
+    },
+    {
+      "id": "033c72fe-3865-4a64-81d1-7b61ba7e8051",
+      "index": 7,
+      "type": "hypothesis",
+      "name": "Direct buf Traversal in TokenResolver.resolve_value",
+      "path": "2026-12-24-07-direct-buf-traversal-in-token-resolver-resolve-value.json",
+      "startedAt": "2026-12-24T01:12:03Z",
+      "finishedAt": "2026-12-24T01:12:55Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "767c994c0a2692804017632f36c13f12fcfc0a44"
     }
   ]
 }
