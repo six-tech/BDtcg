@@ -7,13 +7,13 @@
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "6cdce3f29700dc647d98c19700721357fb763e2e"
+      "lastStableCommit": "ee6759b78f0f734e6c2dd277ee538a2bdc7f2211"
     },
     {
       "name": "bjs",
       "path": "../BJs",
       "role": "referenced",
-      "lastStableCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c"
+      "lastStableCommit": "abaf95608fd77a71f928dda44f0d5077f6699e5e"
     }
   ],
   "atomicDiscipline": {

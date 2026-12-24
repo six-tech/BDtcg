@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "0c164579-44e7-4edc-b1b9-69537886b18c",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 48,
+  "type": "hypothesis",
+  "name": "Zero-Copy FFI Slice Buffers in bquickjs and Fast ASCII Identifier Check in boxc",
+  "slug": "zero-copy-ffi-slice-buffers-in-bquickjs-and-fast-ascii-identifier-check-in-boxc",
+  "path": "2026-12-24-48-zero-copy-ffi-slice-buffers-in-bquickjs-and-fast-ascii-identifier-check-in-boxc.json",
+  "createdAt": "2026-12-24T02:08:18Z",
+  "startedAt": "2026-12-24T02:08:18Z",
+  "finishedAt": "2026-12-24T02:09:47Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "ee6759b78f0f734e6c2dd277ee538a2bdc7f2211",
+  "resultCommit": "ee6759b78f0f734e6c2dd277ee538a2bdc7f2211",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "ee6759b78f0f734e6c2dd277ee538a2bdc7f2211",
+      "resultCommit": "ee6759b78f0f734e6c2dd277ee538a2bdc7f2211",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "abaf95608fd77a71f928dda44f0d5077f6699e5e",
+      "status": "success"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "ee6759b78f0f734e6c2dd277ee538a2bdc7f2211"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "commit": "abaf95608fd77a71f928dda44f0d5077f6699e5e"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
