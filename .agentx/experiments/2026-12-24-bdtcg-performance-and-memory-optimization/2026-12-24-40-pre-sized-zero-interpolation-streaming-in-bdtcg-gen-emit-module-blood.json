@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "e1cf851b-9c8b-49ad-bedf-264fd49992fa",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 40,
+  "type": "hypothesis",
+  "name": "Pre-Sized Zero-Interpolation Streaming in bdtcg_gen emit_module.blood",
+  "slug": "pre-sized-zero-interpolation-streaming-in-bdtcg-gen-emit-module-blood",
+  "path": "2026-12-24-40-pre-sized-zero-interpolation-streaming-in-bdtcg-gen-emit-module-blood.json",
+  "createdAt": "2026-12-24T01:46:21Z",
+  "startedAt": "2026-12-24T01:46:21Z",
+  "finishedAt": "2026-12-24T01:48:38Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "654b613560689ead153304ee5e90d49d462505d2",
+  "resultCommit": "5b5582fe67d9826fdfdc9ba529ef012ff1ea4b4f",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "654b613560689ead153304ee5e90d49d462505d2",
+      "resultCommit": "5b5582fe67d9826fdfdc9ba529ef012ff1ea4b4f",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "5b5582fe67d9826fdfdc9ba529ef012ff1ea4b4f"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
