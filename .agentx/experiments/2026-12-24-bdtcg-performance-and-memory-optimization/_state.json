@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "fe054af09006bfec42f06870fc64e58bbefcab16",
+  "lastStableCommit": "6cdce3f29700dc647d98c19700721357fb763e2e",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "fe054af09006bfec42f06870fc64e58bbefcab16"
+      "lastStableCommit": "6cdce3f29700dc647d98c19700721357fb763e2e"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 47,
+  "nextExperimentIndex": 48,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -588,6 +588,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "fe054af09006bfec42f06870fc64e58bbefcab16"
+    },
+    {
+      "id": "2c0eb52c-0780-4a89-926a-a98ae7a02cf6",
+      "index": 47,
+      "type": "hypothesis",
+      "name": "Fast ASCII Byte-Slice Scanning in nesting.blood",
+      "path": "2026-12-24-47-fast-ascii-byte-slice-scanning-in-nesting-blood.json",
+      "startedAt": "2026-12-24T02:06:53Z",
+      "finishedAt": "2026-12-24T02:08:17Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "6cdce3f29700dc647d98c19700721357fb763e2e"
     }
   ]
 }
