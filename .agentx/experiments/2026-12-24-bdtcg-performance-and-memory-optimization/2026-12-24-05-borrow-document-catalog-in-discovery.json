@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "bf2ff844-a0cb-41b1-93fc-880dad6f7400",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 5,
+  "type": "hypothesis",
+  "name": "Borrow DocumentCatalog in Discovery",
+  "slug": "borrow-document-catalog-in-discovery",
+  "path": "2026-12-24-05-borrow-document-catalog-in-discovery.json",
+  "createdAt": "2026-12-24T01:10:42Z",
+  "startedAt": "2026-12-24T01:10:42Z",
+  "finishedAt": "2026-12-24T01:11:17Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "25543577e4509621823928b2621c2ef451b11ac1",
+  "resultCommit": "5f2e55cf14108d943d7bab9e8c36b9e3fdd59298",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "25543577e4509621823928b2621c2ef451b11ac1",
+      "resultCommit": "5f2e55cf14108d943d7bab9e8c36b9e3fdd59298",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "5f2e55cf14108d943d7bab9e8c36b9e3fdd59298"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "resolve_repeat_200",
+      "before": "4175624 B, 22605 allocs",
+      "after": "4149008 B, 22596 allocs",
+      "delta": "-26616 B, -9 allocs",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
