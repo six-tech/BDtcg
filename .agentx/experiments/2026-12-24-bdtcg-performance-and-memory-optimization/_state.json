@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "9d169423c3a6c216beea4726102cb4fe21c333ea",
+  "lastStableCommit": "2278416ca4f24ec6db8c3899e769c0bb30298f14",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "9d169423c3a6c216beea4726102cb4fe21c333ea"
+      "lastStableCommit": "2278416ca4f24ec6db8c3899e769c0bb30298f14"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 27,
+  "nextExperimentIndex": 28,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -348,6 +348,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "9d169423c3a6c216beea4726102cb4fe21c333ea"
+    },
+    {
+      "id": "854e5877-ebf7-44aa-9eba-6525514316c9",
+      "index": 27,
+      "type": "hypothesis",
+      "name": "Zero-Clone Fast Path in SourceOccurrence.overlay",
+      "path": "2026-12-24-27-zero-clone-fast-path-in-source-occurrence-overlay.json",
+      "startedAt": "2026-12-24T01:29:09Z",
+      "finishedAt": "2026-12-24T01:29:50Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "2278416ca4f24ec6db8c3899e769c0bb30298f14"
     }
   ]
 }
