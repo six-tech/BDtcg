@@ -9,12 +9,13 @@ priv fn hex_nibble_lower(n: u8) -> u8 {
 }
 
 priv fn digest_hex(digest: [u8; 32]) -> str {
-    let out = std.bytes.Bytes.with_capacity(64)
-    for b in digest {
-        out.push_byte(hex_nibble_lower(b >> 4))
-        out.push_byte(hex_nibble_lower(b & 0x0f))
+    let buf: [u8; 64] = [0u8; 64]
+    for i in 0u64..32u64 {
+        let b = digest[i]
+        buf[i * 2u64] = hex_nibble_lower(b >> 4)
+        buf[i * 2u64 + 1u64] = hex_nibble_lower(b & 0x0f)
     }
-    std.text.from_utf8_lossy(out.view_of())
+    std.text.from_utf8_lossy(buf)
 }
 
 /// Computes the canonical SHA-256 fingerprint over every token's path, type,
@@ -22,7 +23,7 @@ priv fn digest_hex(digest: [u8; 32]) -> str {
 pub fn compute_fingerprint(order: [str], tokens: Map<str, ResolvedToken>) -> str {
     let hasher = std.crypto.Sha256.new()
     let zero: [u8; 1] = [0]
-    let canonical = std.bytes.Bytes.new()
+    let canonical = std.bytes.Bytes.with_capacity(256u64)
     for path in order {
         let .Some(token) = tokens.get_view(path) else {
             continue
@@ -360,16 +361,25 @@ pub fn ResolvedTokens.to_document(me: ResolvedTokens) -> std.json.Value {
     materialize_export_node(mut nodes, 0u64)
 }
 
-priv fn convert_groups(raw_groups: Map<str, RawGroup>) -> Map<str, ResolvedGroup> {
+priv fn convert_groups(move raw_groups: Map<str, RawGroup>) -> Map<str, ResolvedGroup> {
+    let paths: Vec<str> = Vec.with_capacity<str>(raw_groups.len())
+    for p in raw_groups.keys_view() {
+        paths.push(p.clone())
+    }
     let out: Map<str, ResolvedGroup> = Map.new()
-    raw_groups.for_each { path, grp =>
-        out.insert(path.clone(), ResolvedGroup {
-            path: path.clone(),
-            token_type: grp.token_type.clone(),
-            description: grp.description.clone(),
-            deprecated: grp.deprecated.clone(),
-            extensions: grp.extensions.clone(),
-        })
+    for path in move paths {
+        match raw_groups.remove(path) {
+            .Some(grp) => {
+                out.insert(path.clone(), ResolvedGroup {
+                    path: move path,
+                    token_type: move grp.token_type,
+                    description: move grp.description,
+                    deprecated: move grp.deprecated,
+                    extensions: move grp.extensions,
+                })
+            }
+            .None => {}
+        }
     }
     out
 }
@@ -398,7 +408,7 @@ priv fn resolve_flattened(
         tr.resolve_token(path)?
     }
     let resolved = tr.into_resolved()
-    .Ready(build_resolved_tokens_owned(flat.order, move resolved, convert_groups(flat.groups)))
+    .Ready(build_resolved_tokens_owned(flat.order, move resolved, convert_groups(move flat.groups)))
 }
 
 /// Flattens and resolves already-discovered `sources`.
