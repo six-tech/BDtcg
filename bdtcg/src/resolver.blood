@@ -384,9 +384,21 @@ pub fn resolve_catalog(
     let root_id = required_root(root)?
     let disc = discover(catalog, root_id, options.limits, selection, false)?
     match move disc {
-        .Ready(sources) => resolve_sources(sources, options)?,
+        .Ready(sources) => resolve_flattened(flatten_sources_owned(move sources, options.limits)?, options)?,
         .Missing(requests) => .Missing(move requests),
     }
+}
+
+priv fn resolve_flattened(
+    move flat: FlattenedSources,
+    options: RuntimeOptions,
+) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
+    let tr = TokenResolver.new(move flat.raw, move flat.documents, options)
+    for path in flat.order {
+        tr.resolve_token(path)?
+    }
+    let resolved = tr.into_resolved()
+    .Ready(build_resolved_tokens_owned(flat.order, move resolved, convert_groups(flat.groups)))
 }
 
 /// Flattens and resolves already-discovered `sources`.
@@ -394,13 +406,7 @@ pub fn resolve_sources(
     sources: [SourceOccurrence],
     options: RuntimeOptions,
 ) -> Resolution<ResolvedTokens> needs { ExprHook } fails { DtcgError } {
-    let flat = flatten_sources(sources, options.limits)?
-    let tr = TokenResolver.new(move flat.raw, move flat.documents, options)
-    for path in flat.order {
-        tr.resolve_token(path)?
-    }
-    let resolved = tr.into_resolved()
-    .Ready(build_resolved_tokens_owned(flat.order, move resolved, convert_groups(flat.groups)))
+    resolve_flattened(flatten_sources(sources, options.limits)?, options)?
 }
 
 /// Flattens the active sources for `selection` (for affected-resolution diffing).
@@ -414,7 +420,7 @@ pub fn flatten_selection(
     let disc = discover(catalog, root_id, options.limits, selection, false)?
     match move disc {
         .Ready(sources) => {
-            let flat = flatten_sources(sources, options.limits)?
+            let flat = flatten_sources_owned(move sources, options.limits)?
             .Ready(move flat.raw)
         }
         .Missing(requests) => .Missing(move requests),
@@ -438,7 +444,7 @@ pub fn resolve_affected(
         .Ready(s) => s,
         .Missing(requests) => return .Missing(move requests),
     }
-    let flat = flatten_sources(sources, options.limits)?
+    let flat = flatten_sources_owned(move sources, options.limits)?
     let affected: Set<str> = Set.new()
     for changed in changed_paths {
         let prefix = "$changed."

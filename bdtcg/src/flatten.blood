@@ -72,6 +72,43 @@ priv fn Merger.next_seq(mut me: Merger) -> u64 {
     me.sequence
 }
 
+priv fn Merger.fold_owned(mut me: Merger, move root: JsonObject, move source: SourceOccurrence) -> JsonObject fails { DtcgError } {
+    let resource = source.resource.clone()
+    let has_schema: bool = match source.value.get_view(r"$schema") {
+        .Some(schema) => {
+            if source.origin.resource.is_some() && source.origin.pointer.is_empty() {
+                if !schema.is_str() {
+                    fail .Token {
+                        resource: move resource,
+                        path: "",
+                        message: "`$$schema` must be a string",
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        .None => false,
+    }
+    let obj = match json_object_from_owned(move source.value) {
+        .Some(o) => o,
+        .None => fail invalid_document(resource, "token document groups must be objects"),
+    }
+    if has_schema {
+        let _ = obj.shift_remove(r"$schema")
+    }
+    validate_group(resource, "", obj)?
+    if is_token_obj(obj) {
+        fail .Token {
+            resource: move resource,
+            path: "",
+            message: "a source root must not be a token",
+        }
+    }
+    me.merge_group(resource, move root, move obj, "", 0)?
+}
+
 priv fn Merger.fold(mut me: Merger, move root: JsonObject, source: SourceOccurrence) -> JsonObject fails { DtcgError } {
     let stripped = without_root_schema(source)?
     let obj = match move stripped {
@@ -356,16 +393,41 @@ pub fn flatten_sources(sources: [SourceOccurrence], limits: RuntimeLimits) -> Fl
     for source in sources {
         root_obj = merger.fold(move root_obj, source)?
     }
+    let fallback = if !sources.is_empty() {
+        sources[0].resource.clone()
+    } else {
+        ResourceId.parse("tokens")?
+    }
+    finish_flatten(move merger, move root_obj, move fallback, limits)?
+}
+
+/// Package-internal move-based flattener consuming owned `sources` without
+/// deep-cloning each source JSON tree.
+priv fn flatten_sources_owned(move sources: Vec<SourceOccurrence>, limits: RuntimeLimits) -> FlattenedSources fails { DtcgError } {
+    let fallback = if !sources.is_empty() {
+        sources[0].resource.clone()
+    } else {
+        ResourceId.parse("tokens")?
+    }
+    let merger = Merger.new()
+    let root_obj = JsonObject.new()
+    for source in move sources {
+        root_obj = merger.fold_owned(move root_obj, move source)?
+    }
+    finish_flatten(move merger, move root_obj, move fallback, limits)?
+}
+
+priv fn finish_flatten(
+    move merger: Merger,
+    move root_obj: JsonObject,
+    move fallback: ResourceId,
+    limits: RuntimeLimits,
+) -> FlattenedSources fails { DtcgError } {
     let has_extends = false
     merger.groups.for_each { _, g =>
         if g.extends_resource.is_some() {
             has_extends = true
         }
-    }
-    let fallback = if !sources.is_empty() {
-        sources[0].resource.clone()
-    } else {
-        ResourceId.parse("tokens")?
     }
     let root_val = root_obj.into_value()
     let fl = Flattener {
