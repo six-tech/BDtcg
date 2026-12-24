@@ -91,17 +91,163 @@ pub fn ResolvedTokens.apply_affected(mut me: ResolvedTokens, affected: AffectedR
     me = move next
 }
 
+priv enum ExportEntry {
+    Leaf { key: str, value: std.json.Value }
+    Group { key: str, node_id: u64 }
+}
+
+priv struct ExportNode {
+    pub entries: Vec<ExportEntry>
+    pub index: Map<str, u64>
+    pub indexed: bool
+    pub deprecated: Deprecation
+}
+
+priv fn ExportNode.new(deprecated: Deprecation) -> ExportNode {
+    ExportNode {
+        entries: [],
+        index: Map.new(),
+        indexed: false,
+        deprecated: deprecated.clone(),
+    }
+}
+
+priv fn ExportNode.find_key(me: ExportNode, key: str) -> Option<u64> {
+    if me.indexed {
+        return me.index.lookup(key)
+    }
+    for i in 0u64..me.entries.len() {
+        let k = match me.entries[i] {
+            .Leaf { key: ek, .. } => ek,
+            .Group { key: ek, .. } => ek,
+        }
+        if k == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn ExportNode.ensure_indexed(mut me: ExportNode) {
+    if me.indexed {
+        return
+    }
+    let idx: Map<str, u64> = Map.new()
+    for i in 0u64..me.entries.len() {
+        let k = match me.entries[i] {
+            .Leaf { key: ek, .. } => ek.clone(),
+            .Group { key: ek, .. } => ek.clone(),
+        }
+        idx.insert(move k, i)
+    }
+    me.index = move idx
+    me.indexed = true
+}
+
+priv fn ExportNode.set_entry(mut me: ExportNode, move entry: ExportEntry) {
+    let key: str = match entry {
+        .Leaf { key: ek, .. } => ek.clone(),
+        .Group { key: ek, .. } => ek.clone(),
+    }
+    if !me.indexed && me.entries.len() >= 16u64 {
+        me.ensure_indexed()
+    }
+    match me.find_key(key) {
+        .Some(i) => {
+            me.entries.set(i, move entry) catch { std.NotFound { .. } => assert false }
+        }
+        .None => {
+            let pos = me.entries.len()
+            if me.indexed {
+                me.index.insert(move key, pos)
+            }
+            me.entries.push(move entry)
+        }
+    }
+}
+
+priv fn write_group_metadata_node(mut node: ExportNode, group: ResolvedGroup) {
+    match group.description {
+        .Some(desc) => node.set_entry(.Leaf { key: r"$description", value: json_str(desc.clone()) }),
+        .None => {}
+    }
+    match group.deprecated {
+        .Some(dep) => node.set_entry(.Leaf { key: r"$deprecated", value: dep.to_json() }),
+        .None => {}
+    }
+    if !group.extensions.is_null() {
+        node.set_entry(.Leaf { key: r"$extensions", value: group.extensions.clone() })
+    }
+}
+
+priv fn build_leaf_token_value(token: ResolvedToken, inherited_dep: Deprecation) -> std.json.Value {
+    let kbuf: buf<str> = std.buf.new<str>()
+    let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.buf.reserve<str>(mut kbuf, 5u64)
+    std.buf.reserve<std.json.Value>(mut vbuf, 5u64)
+    match token.token_type {
+        .Some(tt) => {
+            std.buf.push<str>(mut kbuf, r"$type")
+            std.buf.push<std.json.Value>(mut vbuf, json_str(tt.clone()))
+        }
+        .None => {}
+    }
+    std.buf.push<str>(mut kbuf, r"$value")
+    std.buf.push<std.json.Value>(mut vbuf, token.value.clone())
+    match token.description {
+        .Some(desc) => {
+            std.buf.push<str>(mut kbuf, r"$description")
+            std.buf.push<std.json.Value>(mut vbuf, json_str(desc.clone()))
+        }
+        .None => {}
+    }
+    if token.deprecated != inherited_dep {
+        std.buf.push<str>(mut kbuf, r"$deprecated")
+        std.buf.push<std.json.Value>(mut vbuf, token.deprecated.to_json())
+    }
+    if !token.extensions.is_null() {
+        std.buf.push<str>(mut kbuf, r"$extensions")
+        std.buf.push<std.json.Value>(mut vbuf, token.extensions.clone())
+    }
+    .Object { keys: kbuf, values: vbuf }
+}
+
+priv fn materialize_export_node(mut nodes: Vec<ExportNode>, node_id: u64) -> std.json.Value {
+    let node = nodes.replace(node_id, ExportNode.new(.NotDeprecated)) catch {
+        std.NotFound { .. } => return json_empty_object(),
+    }
+    let n = node.entries.len()
+    let kbuf: buf<str> = std.buf.new<str>()
+    let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.buf.reserve<str>(mut kbuf, n)
+    std.buf.reserve<std.json.Value>(mut vbuf, n)
+    for entry in move node.entries {
+        match move entry {
+            .Leaf { key, value } => {
+                std.buf.push<str>(mut kbuf, move key)
+                std.buf.push<std.json.Value>(mut vbuf, move value)
+            }
+            .Group { key, node_id: child_id } => {
+                let child_val = materialize_export_node(mut nodes, child_id)
+                std.buf.push<str>(mut kbuf, move key)
+                std.buf.push<std.json.Value>(mut vbuf, move child_val)
+            }
+        }
+    }
+    .Object { keys: kbuf, values: vbuf }
+}
+
 /// Writes this resolution as a DTCG 2025.10 token document (Resolver §8).
 pub fn ResolvedTokens.to_document(me: ResolvedTokens) -> std.json.Value {
     let group_map: Map<str, ResolvedGroup> = Map.new()
     for g in me.groups_view() {
         group_map.insert(g.path.clone(), g.clone())
     }
-    let root = JsonObject.new()
     let root_dep: Deprecation = .NotDeprecated
+    let root_node = ExportNode.new(.NotDeprecated)
     match group_map.get_view("") {
         .Some(rg) => {
-            write_group_metadata(mut root, rg)
+            write_group_metadata_node(mut root_node, rg)
             match rg.deprecated {
                 .Some(d) => root_dep = d.clone(),
                 .None => {}
@@ -109,104 +255,80 @@ pub fn ResolvedTokens.to_document(me: ResolvedTokens) -> std.json.Value {
         }
         .None => {}
     }
+    root_node.deprecated = root_dep
+    let nodes: Vec<ExportNode> = [move root_node]
+    let path_buf = std.bytes.Bytes.with_capacity(64u64)
+
     for token in me.items_view() {
-        let segments = token.path.split(".")
-        if segments.is_empty() {
+        let full = token.path
+        if full.is_empty() {
             continue
         }
-        let leaf_idx = segments.len() - 1
-        root = insert_token_nested(
-            move root,
-            segments,
-            0,
-            leaf_idx,
-            "",
-            token,
-            group_map,
-            root_dep,
-        )
-    }
-    root.into_value()
-}
-
-priv fn insert_token_nested(
-    move current: JsonObject,
-    segments: [str],
-    index: u64,
-    leaf_idx: u64,
-    parent_path: str,
-    token: ResolvedToken,
-    groups: Map<str, ResolvedGroup>,
-    inherited_dep: Deprecation,
-) -> JsonObject {
-    let out = current
-    let seg = segments[index]
-    if index == leaf_idx {
-        let written = JsonObject.new()
-        match token.token_type {
-            .Some(tt) => written.insert(r"$type", json_str(tt.clone())),
-            .None => {}
-        }
-        written.insert(r"$value", token.value.clone())
-        match token.description {
-            .Some(desc) => written.insert(r"$description", json_str(desc.clone())),
-            .None => {}
-        }
-        if token.deprecated != inherited_dep {
-            written.insert(r"$deprecated", token.deprecated.to_json())
-        }
-        if !token.extensions.is_null() {
-            written.insert(r"$extensions", token.extensions.clone())
-        }
-        out.insert(seg.clone(), written.into_value())
-        return out
-    }
-    let next_path = if parent_path.is_empty() { seg.clone() } else { "$parent_path.$seg" }
-    let next_dep = inherited_dep.clone()
-    match groups.get_view(next_path) {
-        .Some(grp) => match grp.deprecated {
-            .Some(d) => next_dep = d.clone(),
-            .None => {}
-        },
-        .None => {}
-    }
-    let child_obj: JsonObject = match out.get_cloned(seg) {
-        .Some(existing) => JsonObject.from_value(existing) ?? JsonObject.new(),
-        .None => {
-            let members = JsonObject.new()
-            match groups.get_view(next_path) {
-                .Some(grp) => write_group_metadata(mut members, grp),
-                .None => {}
+        let raw: [u8] = full
+        let cur_id: u64 = 0u64
+        let start: u64 = 0u64
+        path_buf.clear()
+        let i: u64 = 0u64
+        while i <= raw.len() {
+            if i == raw.len() || raw[i] == '.' {
+                let seg: view str = full[start..i]
+                if i == raw.len() {
+                    let cur_node = nodes.replace(cur_id, ExportNode.new(.NotDeprecated)) catch {
+                        std.NotFound { .. } => break,
+                    }
+                    let leaf_val = build_leaf_token_value(token, cur_node.deprecated)
+                    cur_node.set_entry(.Leaf { key: seg.to_owned(), value: move leaf_val })
+                    let _ = nodes.replace(cur_id, move cur_node) catch {
+                        std.NotFound { .. } => ExportNode.new(.NotDeprecated),
+                    }
+                } else {
+                    if !path_buf.is_empty() {
+                        path_buf.push_byte('.')
+                    }
+                    path_buf.push_bytes(raw[start..i])
+                    let next_path = std.text.from_utf8_lossy(path_buf.view_of())
+                    let cur_node = nodes.replace(cur_id, ExportNode.new(.NotDeprecated)) catch {
+                        std.NotFound { .. } => break,
+                    }
+                    let existing_child: Option<u64> = match cur_node.find_key(seg) {
+                        .Some(idx) => match cur_node.entries[idx] {
+                            .Group { node_id: cid, .. } => .Some(cid),
+                            .Leaf { .. } => .None,
+                        },
+                        .None => .None,
+                    }
+                    let next_id: u64 = match existing_child {
+                        .Some(cid) => cid,
+                        .None => {
+                            let child_dep = cur_node.deprecated.clone()
+                            let child_node = ExportNode.new(child_dep)
+                            match group_map.get_view(next_path) {
+                                .Some(grp) => {
+                                    write_group_metadata_node(mut child_node, grp)
+                                    match grp.deprecated {
+                                        .Some(d) => child_node.deprecated = d.clone(),
+                                        .None => {}
+                                    }
+                                }
+                                .None => {}
+                            }
+                            let cid = nodes.len()
+                            nodes.push(move child_node)
+                            cur_node.set_entry(.Group { key: seg.to_owned(), node_id: cid })
+                            cid
+                        }
+                    }
+                    let _ = nodes.replace(cur_id, move cur_node) catch {
+                        std.NotFound { .. } => ExportNode.new(.NotDeprecated),
+                    }
+                    cur_id = next_id
+                }
+                start = i + 1u64
             }
-            members
+            i += 1u64
         }
     }
-    let updated_child = insert_token_nested(
-        move child_obj,
-        segments,
-        index + 1,
-        leaf_idx,
-        next_path,
-        token,
-        groups,
-        next_dep,
-    )
-    out.insert(seg.clone(), updated_child.into_value())
-    out
-}
-
-priv fn write_group_metadata(mut members: JsonObject, group: ResolvedGroup) {
-    match group.description {
-        .Some(desc) => members.insert(r"$description", json_str(desc.clone())),
-        .None => {}
-    }
-    match group.deprecated {
-        .Some(dep) => members.insert(r"$deprecated", dep.to_json()),
-        .None => {}
-    }
-    if !group.extensions.is_null() {
-        members.insert(r"$extensions", group.extensions.clone())
-    }
+    materialize_export_node(mut nodes, 0u64)
 }
 
 priv fn convert_groups(raw_groups: Map<str, RawGroup>) -> Map<str, ResolvedGroup> {
