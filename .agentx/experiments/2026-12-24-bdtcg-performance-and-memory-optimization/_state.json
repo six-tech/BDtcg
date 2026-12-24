@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "43ffa425077e22deda697f9fabae10f93d3b59d9",
+  "lastStableCommit": "c4ec5a84d15958c7d9a958b283568cc47a0d2c8c",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "43ffa425077e22deda697f9fabae10f93d3b59d9"
+      "lastStableCommit": "c4ec5a84d15958c7d9a958b283568cc47a0d2c8c"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 18,
+  "nextExperimentIndex": 19,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -240,6 +240,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "43ffa425077e22deda697f9fabae10f93d3b59d9"
+    },
+    {
+      "id": "d5ba39f0-fcf7-4602-a255-ad59adbe162a",
+      "index": 18,
+      "type": "hypothesis",
+      "name": "Single-Pass Validated Parsing in TypedValue.from_resolved",
+      "path": "2026-12-24-18-single-pass-validated-parsing-in-typed-value-from-resolved.json",
+      "startedAt": "2026-12-24T01:20:38Z",
+      "finishedAt": "2026-12-24T01:21:45Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "c4ec5a84d15958c7d9a958b283568cc47a0d2c8c"
     }
   ]
 }
