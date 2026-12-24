@@ -667,7 +667,44 @@ priv enum JsonNumberKind {
 /// Classifies a JSON number token as integer vs float matching `serde_json::Number`:
 /// `-0`, decimals (`.`), and scientific notation (`e`/`E`) are always floats.
 priv fn number_is_float_text(text: str) -> bool {
-    text == "-0" || text.contains(".") || text.contains("e") || text.contains("E")
+    let raw: [u8] = text
+    let n = raw.len()
+    if n == 2u64 && raw[0] == '-' && raw[1] == '0' {
+        return true
+    }
+    for i in 0u64..n {
+        let b = raw[i]
+        if b == '.' || b == 'e' || b == 'E' {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns true when `raw` is already a canonical JSON integer guaranteed to fit
+/// in `i64`/`u64` (`"0"` or `[-]?[1-9][0-9]{0,17}`), avoiding parse+reformat.
+priv fn is_canonical_small_int(raw: [u8]) -> bool {
+    let n = raw.len()
+    if n == 0u64 {
+        return false
+    }
+    if n == 1u64 {
+        return raw[0] >= '0' && raw[0] <= '9'
+    }
+    let start: u64 = if raw[0] == '-' { 1u64 } else { 0u64 }
+    let digits = n - start
+    if digits == 0u64 || digits > 18u64 {
+        return false
+    }
+    if raw[start] < '1' || raw[start] > '9' {
+        return false
+    }
+    for i in (start + 1u64)..n {
+        if raw[i] < '0' || raw[i] > '9' {
+            return false
+        }
+    }
+    true
 }
 
 /// Classifies a JSON number token identically to `serde_json::Number`:
@@ -720,6 +757,11 @@ priv fn classify_json_number(text: str) -> JsonNumberKind {
 
 /// Writes a JSON number in canonical `serde_json::Number::to_string()` form.
 priv fn write_canonical_number(text: str, mut out: std.bytes.Bytes) {
+    let raw: [u8] = text
+    if is_canonical_small_int(raw) {
+        out.push_bytes(raw)
+        return
+    }
     match classify_json_number(text) {
         .PosInt { value } => out.push_u64(value),
         .NegInt { value } => out.push_i64(value),
