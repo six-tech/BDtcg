@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "c4ec5a84d15958c7d9a958b283568cc47a0d2c8c",
+  "lastStableCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "c4ec5a84d15958c7d9a958b283568cc47a0d2c8c"
+      "lastStableCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 19,
+  "nextExperimentIndex": 20,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -252,6 +252,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "c4ec5a84d15958c7d9a958b283568cc47a0d2c8c"
+    },
+    {
+      "id": "92becb1e-16c1-4159-966a-69fb8487bcfc",
+      "index": 19,
+      "type": "hypothesis",
+      "name": "Single-Pass Composite Parsers in values.blood",
+      "path": "2026-12-24-19-single-pass-composite-parsers-in-values-blood.json",
+      "startedAt": "2026-12-24T01:21:46Z",
+      "finishedAt": "2026-12-24T01:23:05Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2"
     }
   ]
 }

@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "92becb1e-16c1-4159-966a-69fb8487bcfc",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 19,
+  "type": "hypothesis",
+  "name": "Single-Pass Composite Parsers in values.blood",
+  "slug": "single-pass-composite-parsers-in-values-blood",
+  "path": "2026-12-24-19-single-pass-composite-parsers-in-values-blood.json",
+  "createdAt": "2026-12-24T01:21:46Z",
+  "startedAt": "2026-12-24T01:21:46Z",
+  "finishedAt": "2026-12-24T01:23:05Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "e5992bb868e924b04debd15832d10f1f5fe21f78",
+  "resultCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "e5992bb868e924b04debd15832d10f1f5fe21f78",
+      "resultCommit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "f96f8c52a5b774b728cd74c4a05a9ab61d0c4fb2"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "bdtcg.bench_typed_projection_200",
+      "before": "67923 ns median",
+      "after": "35232 ns median",
+      "delta": "-48.1% (-78.6% / 4.67x vs baseline)",
+      "source": "blood bench --samples 5"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
