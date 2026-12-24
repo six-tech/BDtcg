@@ -405,30 +405,36 @@ pub fn flatten_sources(sources: [SourceOccurrence], limits: RuntimeLimits) -> Fl
         }
     }
     let populated: Set<str> = Set.new()
-    for path in fl.raw.keys_view() {
+    if !fl.raw.is_empty() {
         let _ = populated.insert("")
-        let n = path.len()
-        loop (end: u64 = n) {
-            let sub: view str = path[0..end]
-            match try { Option.Some(std.text.rfind(sub, ".")?) } catch { std.NotFound { .. } => .None } {
-                .Some(idx) => {
-                    let _ = populated.insert(path[0..idx].clone())
-                    continue(idx)
+    }
+    for path in fl.raw.keys_view() {
+        let raw_p: [u8] = path
+        let idx = raw_p.len()
+        while idx > 0u64 {
+            idx -= 1u64
+            if raw_p[idx] == '.' {
+                let prefix: view str = path[0..idx]
+                if populated.contains(prefix) {
+                    break
                 }
-                .None => break,
+                let _ = populated.insert(prefix.to_owned())
             }
         }
     }
-    let kept_groups: Map<str, RawGroup> = Map.new()
-    fl.groups.for_each { path, grp =>
-        if populated.contains(path) {
-            kept_groups.insert(path.clone(), grp.clone())
+    let to_remove: Vec<str> = []
+    for gp in fl.groups.keys_view() {
+        if !populated.contains(gp) {
+            to_remove.push(gp.clone())
         }
+    }
+    for gp in to_remove {
+        let _ = fl.groups.remove(gp)
     }
     FlattenedSources {
         raw: move fl.raw,
         order: move order,
-        groups: move kept_groups,
+        groups: move fl.groups,
         documents: [move fl.root],
         has_extends,
     }
