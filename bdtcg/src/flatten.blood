@@ -470,7 +470,7 @@ priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
                 let _ = me.active_origins.pop() catch { std.NotFound { .. } => assert false }
             }
             .EmitToken { path, object, inherited, anchor } => {
-                me.emit(path, object, inherited, anchor)?
+                me.emit(path, move object, inherited, anchor)?
             }
             .Enter { path, depth, content, inherited, anchor } => {
                 if depth > MAX_PATH_DEPTH {
@@ -558,7 +558,7 @@ priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
                     .Some(root_tok) => {
                         let root_tok_obj = JsonObject.from_value(root_tok) ?? JsonObject.new()
                         let rpath = "$path.$$root"
-                        me.emit(rpath, root_tok_obj, next_inherited, cur_anchor)?
+                        me.emit(rpath, move root_tok_obj, next_inherited, cur_anchor)?
                     }
                     .None => {}
                 }
@@ -605,7 +605,7 @@ priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
 priv fn Flattener.emit(
     mut me: Flattener,
     path: str,
-    object: JsonObject,
+    move object: JsonObject,
     inherited: InheritedProps,
     anchor: Option<Anchor>,
 ) fails { DtcgError } {
@@ -623,15 +623,6 @@ priv fn Flattener.emit(
             }
         }
     }
-    let (authored_value, value): (std.json.Value, std.json.Value) = match object.get_cloned(r"$value") {
-        .Some(v) => (v.clone(), v),
-        .None => {
-            let ref_val = object.get_cloned(r"$ref") ?? .Null
-            let ref_only = JsonObject.with_capacity(1)
-            ref_only.insert(r"$ref", move ref_val)
-            (object.clone().into_value(), ref_only.into_value())
-        }
-    }
     let own_type: Option<str> = match object.get_view(r"$type") {
         .Some(v) => v.as_str(),
         .None => .None,
@@ -644,7 +635,28 @@ priv fn Flattener.emit(
         .Some(v) => Deprecation.from_json(v),
         .None => inherited.deprecated.clone(),
     }
-    let extensions = object.get_cloned(r"$extensions") ?? .Null
+    let ext_idx = object.find_index(r"$extensions")
+    let val_idx = object.find_index(r"$value")
+    let (authored_value, value, extensions): (std.json.Value, std.json.Value, std.json.Value) = match val_idx {
+        .Some(vi) => {
+            let ext: std.json.Value = match ext_idx {
+                .Some(ei) => object.values.replace(ei, .Null) catch { std.NotFound { .. } => .Null },
+                .None => .Null,
+            }
+            let v = object.values.replace(vi, .Null) catch { std.NotFound { .. } => .Null }
+            (v.clone(), move v, move ext)
+        }
+        .None => {
+            let ext: std.json.Value = match ext_idx {
+                .Some(ei) => object.values[ei].clone(),
+                .None => .Null,
+            }
+            let ref_val = object.get_cloned(r"$ref") ?? .Null
+            let ref_only = JsonObject.with_capacity(1)
+            ref_only.insert(r"$ref", move ref_val)
+            (object.into_value(), ref_only.into_value(), move ext)
+        }
+    }
     me.raw.insert(path.clone(), RawToken {
         own_type,
         group_type: inherited.token_type.clone(),
