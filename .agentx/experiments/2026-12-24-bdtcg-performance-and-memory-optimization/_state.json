@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "650e9b111a7e0bb61fab1a3eb9652d12026dab12",
+  "lastStableCommit": "8c8d048e7bae8e54971f83ed025cee06da16a085",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "650e9b111a7e0bb61fab1a3eb9652d12026dab12"
+      "lastStableCommit": "8c8d048e7bae8e54971f83ed025cee06da16a085"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 30,
+  "nextExperimentIndex": 31,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -384,6 +384,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "650e9b111a7e0bb61fab1a3eb9652d12026dab12"
+    },
+    {
+      "id": "0f270b94-fe9c-4bd8-8e3f-77b0070fdb65",
+      "index": 30,
+      "type": "hypothesis",
+      "name": "Zero-Alloc is_device_name and Fast Path in resource.blood",
+      "path": "2026-12-24-30-zero-alloc-is-device-name-and-fast-path-in-resource-blood.json",
+      "startedAt": "2026-12-24T01:31:20Z",
+      "finishedAt": "2026-12-24T01:32:58Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "8c8d048e7bae8e54971f83ed025cee06da16a085"
     }
   ]
 }
