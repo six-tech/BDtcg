@@ -764,17 +764,20 @@ pub linear struct Session {
     priv terminal_trip: Option<Trip>
 }
 
+priv fn hex_nibble_expr(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
 priv fn short_hex16(source: str) -> str {
-    let bytes = std.bytes.of_str(source)
-    let digest = std.crypto.sha256(bytes.view_of())
-    let hex_chars = "0123456789abcdef"
-    let out = std.bytes.Bytes.with_capacity(16)
-    for i in 0u64..8 {
+    let raw: [u8] = source
+    let digest = std.crypto.sha256(raw)
+    let buf: [u8; 16] = [0u8; 16]
+    for i in 0u64..8u64 {
         let b = digest[i]
-        out.push_byte(hex_chars.byte((b >> 4).to_u64()))
-        out.push_byte(hex_chars.byte((b & 15).to_u64()))
+        buf[i * 2u64] = hex_nibble_expr(b >> 4)
+        buf[i * 2u64 + 1u64] = hex_nibble_expr(b & 15u8)
     }
-    std.text.from_utf8_lossy(out.view_of())
+    std.text.from_utf8_lossy(buf)
 }
 
 priv fn expr_module_name(source: str) -> str {
@@ -1070,40 +1073,41 @@ priv fn reexport_alias_code(target: str, has_default: bool) -> str {
 }
 
 priv fn expr_wrapper(expr: Expression) -> (str, ExprSpan) {
-    let out = std.bytes.Bytes.new()
+    let est = 64u64 + expr.source.len() + expr.imports.len() * 48u64 + expr.inputs.len() * 12u64
+    let out = std.bytes.Bytes.with_capacity(est)
+    let header_lines: u32 = 2u32
     for pair in expr.imports {
-        let spec_q = json_quote(pair.0)
+        header_lines += 1u32
         match pair.1 {
             .Names { names } => {
                 out.push_str("import { ")
-                out.push_str(std.text.join(names, ", "))
+                for ni in 0u64..names.len() {
+                    if ni > 0u64 {
+                        out.push_str(", ")
+                    }
+                    out.push_str(names[ni])
+                }
                 out.push_str(" } from ")
-                out.push_str(spec_q)
+                std.json.push_str_with(mut out, pair.0, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
                 out.push_str(";\n")
             }
             .Namespace { name } => {
                 out.push_str("import * as ")
                 out.push_str(name)
                 out.push_str(" from ")
-                out.push_str(spec_q)
+                std.json.push_str_with(mut out, pair.0, std.json.PutStrOptions { escape_del: false, escape_non_ascii: false })
                 out.push_str(";\n")
             }
         }
     }
-    let input_names: Vec<str> = []
-    for pair in expr.inputs {
-        input_names.push(pair.0.clone())
-    }
     out.push_str("export default function (")
-    out.push_str(std.text.join(input_names, ", "))
-    out.push_str(") {\nreturn (\n")
-    let header_text = std.text.from_utf8_lossy(out.view_of())
-    let header_lines: u32 = 0
-    for i in 0u64..header_text.len() {
-        if header_text.byte(i) == '\n' {
-            header_lines += 1
+    for ii in 0u64..expr.inputs.len() {
+        if ii > 0u64 {
+            out.push_str(", ")
         }
+        out.push_str(expr.inputs[ii].0)
     }
+    out.push_str(") {\nreturn (\n")
     let span = ExprSpan {
         header_lines,
         end: position_at(expr.source, expr.source.len()),
@@ -1505,12 +1509,12 @@ priv fn round_float_to_places(value: f64, places: u32) -> f64 {
     }
 }
 
-priv fn convert_result_number(num: std.json.Number, precision: Option<u32>) -> std.json.Value {
+priv fn convert_result_number_owned(move num: std.json.Number, precision: Option<u32>) -> std.json.Value {
     if !number_is_float_text(num.text) {
-        return .Number { value: num.clone() }
+        return .Number { value: move num }
     }
     let f = std.num.parse_f64(num.text) catch {
-        std.Malformed { .. } => return .Number { value: num.clone() },
+        std.Malformed { .. } => return .Number { value: move num },
     }
     let rounded = match precision {
         .Some(places) => round_float_to_places(f, places),
@@ -1520,7 +1524,7 @@ priv fn convert_result_number(num: std.json.Number, precision: Option<u32>) -> s
 }
 
 priv fn convert_result_json(
-    value: std.json.Value,
+    move value: std.json.Value,
     depth: u64,
     max_nodes: u64,
     mut nodes: u64,
@@ -1533,40 +1537,30 @@ priv fn convert_result_json(
     if nodes > max_nodes {
         fail .ValueNodes
     }
-    match value {
+    match move value {
         .Null => .Null,
         .Bool { value: b } => .Bool { value: b },
-        .Str { value: s } => .Str { value: s.clone() },
-        .Number { value: num } => convert_result_number(num, precision),
+        .Str { value: s } => .Str { value: move s },
+        .Number { value: num } => convert_result_number_owned(move num, precision),
         .List { items } => {
-            let n = std.buf.len<std.json.Value>(items)
-            let out: Vec<std.json.Value> = Vec.with_capacity(n)
+            let v: Vec<std.json.Value> = Vec { items: move items }
+            let n = v.len()
             for i in 0u64..n {
-                out.push(convert_result_json(
-                    std.buf.get<std.json.Value>(items, i),
-                    depth + 1,
-                    max_nodes,
-                    mut nodes,
-                    precision,
-                )?)
+                let elem = v.replace(i, .Null) catch { std.NotFound { .. } => .Null }
+                let next = convert_result_json(move elem, depth + 1, max_nodes, mut nodes, precision)?
+                v.set(i, move next) catch { std.NotFound { .. } => assert false }
             }
-            bdtcg.json_list_from_vec(move out)
+            .List { items: move v.items }
         }
         .Object { keys, values } => {
-            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
-            let obj = bdtcg.JsonObject.with_capacity(n)
+            let v: Vec<std.json.Value> = Vec { items: move values }
+            let n = std.num.min<u64>(std.buf.len<str>(keys), v.len())
             for i in 0u64..n {
-                let k = std.buf.get<str>(keys, i)
-                let v = convert_result_json(
-                    std.buf.get<std.json.Value>(values, i),
-                    depth + 1,
-                    max_nodes,
-                    mut nodes,
-                    precision,
-                )?
-                obj.insert(k.clone(), move v)
+                let elem = v.replace(i, .Null) catch { std.NotFound { .. } => .Null }
+                let next = convert_result_json(move elem, depth + 1, max_nodes, mut nodes, precision)?
+                v.set(i, move next) catch { std.NotFound { .. } => assert false }
             }
-            obj.into_value()
+            .Object { keys: move keys, values: move v.items }
         }
     }
 }
@@ -2042,43 +2036,51 @@ pub fn Session.evaluate(
     let .Some(h) = me.handle else {
         fail .Message { message: "JS session is closed" }
     }
-    let compiled_expr: CompiledExpr = match me.expressions.get_view(wrapper_src) {
-        .Some(cached) => cached.to_owned(),
-        .None => {
-            let ce = compile_expression_with_handle(
-                mut me.table,
-                me.natives,
-                me.extensions,
-                h,
-                wrapper_src,
-                expr,
-                span,
-            ) catch {
-                f => {
-                    record_terminal_trip(mut me.terminal_trip, f)
-                    fail f
-                }
-            }
-            me.expressions.insert(wrapper_src.clone(), ce.clone())
-            ce
-        }
-    }
-    let args_vec: Vec<std.json.Value> = Vec.with_capacity(input_values.len())
-    for v in input_values {
-        args_vec.push(v.clone())
-    }
-    let args_json = bdtcg.json_encode_value(bdtcg.json_list_from_vec(move args_vec))
-    let raw_json_res: Result<str, bjs.JsDiagnostic> = try {
-        .Ok(bjs.JsEngine.eval_expr(
+    if !me.expressions.contains(wrapper_src) {
+        let ce = compile_expression_with_handle(
+            mut me.table,
+            me.natives,
+            me.extensions,
             h,
-            compiled_expr.name,
-            compiled_expr.compiled.code,
-            args_json,
-        ) { mod_name, exp_name, a_json =>
-            dispatch_native_call(me.natives, me.extensions, mod_name, exp_name, a_json)
-        }?)
-    } catch {
-        diag => .Err(diag)
+            wrapper_src,
+            expr,
+            span,
+        ) catch {
+            f => {
+                record_terminal_trip(mut me.terminal_trip, f)
+                fail f
+            }
+        }
+        me.expressions.insert(wrapper_src.clone(), move ce)
+    }
+    let args_json: str = if input_values.len() == 0u64 {
+        "[]"
+    } else {
+        let ab = std.bytes.Bytes.with_capacity(input_values.len() * 32u64 + 2u64)
+        ab.push_byte('[')
+        for i in 0u64..input_values.len() {
+            if i > 0u64 {
+                ab.push_byte(',')
+            }
+            ab.push_str(bdtcg.json_encode_value(input_values[i]))
+        }
+        ab.push_byte(']')
+        std.text.from_utf8_lossy(ab.view_of())
+    }
+    let raw_json_res: Result<str, bjs.JsDiagnostic> = match me.expressions.get_view(wrapper_src) {
+        .Some(compiled_expr) => try {
+            .Ok(bjs.JsEngine.eval_expr(
+                h,
+                compiled_expr.name,
+                compiled_expr.compiled.code,
+                args_json,
+            ) { mod_name, exp_name, a_json =>
+                dispatch_native_call(me.natives, me.extensions, mod_name, exp_name, a_json)
+            }?)
+        } catch {
+            diag => .Err(diag)
+        },
+        .None => assert false,
     }
     let raw_json = match move raw_json_res {
         .Ok(s) => s,
@@ -2096,13 +2098,16 @@ pub fn Session.evaluate(
             if diag.kind == .RuntimeThrow && diag.message == "result exceeds maximum value nodes" {
                 fail .ValueNodes
             }
-            let msg = format_js_diag_message(
-                diag,
-                compiled_expr.name,
-                .Some(compiled_expr.compiled),
-                compiled_expr.span,
-                compiled_expr.language == .TypeScript,
-            )
+            let msg = match me.expressions.get_view(wrapper_src) {
+                .Some(compiled_expr) => format_js_diag_message(
+                    diag,
+                    compiled_expr.name,
+                    .Some(compiled_expr.compiled.clone()),
+                    compiled_expr.span,
+                    compiled_expr.language == .TypeScript,
+                ),
+                .None => diag.message.clone(),
+            }
             fail .Message { message: msg }
         }
     }
@@ -2110,7 +2115,7 @@ pub fn Session.evaluate(
         err => fail .Message { message: "invalid expression result JSON: ${err.expected} at ${err.at}" }
     }
     let nodes: u64 = 0
-    convert_result_json(parsed, 1, max_nodes, mut nodes, me.precision)?
+    convert_result_json(move parsed, 1, max_nodes, mut nodes, me.precision)?
 }
 
 /// Maps a low-level `Failure` into `bdtcg.DtcgError` using `options` limits.
@@ -2236,21 +2241,18 @@ pub layer ExprHook.Live(
         max_nodes: u64,
     ) -> std.json.Value fails { bdtcg.DtcgError } {
         let expr = parse_token_expression_json(resource, path, ext_json)?
-        let input_obj_val = bdtcg.parse_json_last_wins(inputs_json) catch {
-            err => fail .Expression {
-                resource: resource.clone(),
-                path: path.clone(),
-                message: "invalid inputs JSON: ${err.expected} at ${err.at}",
-            }
-        }
         let input_values: Vec<std.json.Value> = Vec.with_capacity(expr.inputs.len())
-        match bdtcg.JsonObject.from_value(input_obj_val) {
-            .Some(inp_map) => {
-                for pair in expr.inputs {
-                    input_values.push(inp_map.get_cloned(pair.0) ?? .Null)
+        if !expr.inputs.is_empty() {
+            let input_obj_val = bdtcg.parse_json_last_wins(inputs_json) catch {
+                err => fail .Expression {
+                    resource: resource.clone(),
+                    path: path.clone(),
+                    message: "invalid inputs JSON: ${err.expected} at ${err.at}",
                 }
             }
-            .None => {}
+            for pair in expr.inputs {
+                input_values.push(bdtcg.json_get_cloned(input_obj_val, pair.0) ?? .Null)
+            }
         }
         let dispatch_map = if options.native_modules.is_empty() {
             Map.new()
