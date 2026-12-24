@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "13f69583-df2b-44fc-a82b-02b97cbe8ee5",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 46,
+  "type": "hypothesis",
+  "name": "Direct buf JSON Builders and Zero-Wrapper Model Decoding in builtins.blood",
+  "slug": "direct-buf-json-builders-and-zero-wrapper-model-decoding-in-builtins-blood",
+  "path": "2026-12-24-46-direct-buf-json-builders-and-zero-wrapper-model-decoding-in-builtins-blood.json",
+  "createdAt": "2026-12-24T02:05:01Z",
+  "startedAt": "2026-12-24T02:05:01Z",
+  "finishedAt": "2026-12-24T02:06:51Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "42ab3f28ef5e56893ba7a5af6c37b7b3db702e10",
+  "resultCommit": "fe054af09006bfec42f06870fc64e58bbefcab16",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "42ab3f28ef5e56893ba7a5af6c37b7b3db702e10",
+      "resultCommit": "fe054af09006bfec42f06870fc64e58bbefcab16",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "fe054af09006bfec42f06870fc64e58bbefcab16"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

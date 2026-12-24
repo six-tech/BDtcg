@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "ec340940d187f50c1d871356bdd4532ba86f6c41",
+  "lastStableCommit": "fe054af09006bfec42f06870fc64e58bbefcab16",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "ec340940d187f50c1d871356bdd4532ba86f6c41"
+      "lastStableCommit": "fe054af09006bfec42f06870fc64e58bbefcab16"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 46,
+  "nextExperimentIndex": 47,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -576,6 +576,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "ec340940d187f50c1d871356bdd4532ba86f6c41"
+    },
+    {
+      "id": "13f69583-df2b-44fc-a82b-02b97cbe8ee5",
+      "index": 46,
+      "type": "hypothesis",
+      "name": "Direct buf JSON Builders and Zero-Wrapper Model Decoding in builtins.blood",
+      "path": "2026-12-24-46-direct-buf-json-builders-and-zero-wrapper-model-decoding-in-builtins-blood.json",
+      "startedAt": "2026-12-24T02:05:01Z",
+      "finishedAt": "2026-12-24T02:06:51Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "fe054af09006bfec42f06870fc64e58bbefcab16"
     }
   ]
 }
