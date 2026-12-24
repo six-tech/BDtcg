@@ -57,6 +57,12 @@ priv struct CachedPointer {
     pub cost: ValueCost
 }
 
+priv struct VisitingEntry {
+    pub path: str
+    pub source: ResourceId
+    pub type_name: str
+}
+
 /// Stateful resolver for one flattened token map.
 pub struct TokenResolver {
     priv raw: Map<str, RawToken>
@@ -65,7 +71,7 @@ pub struct TokenResolver {
     priv extensions: ValueExtensions
     priv resolved: Map<str, ResolvedToken>
     priv costs: Map<str, ValueCost>
-    priv visiting: Vec<str>
+    priv visiting: Vec<VisitingEntry>
     priv active_pointers: Set<str>
     priv pointers: Map<str, CachedPointer>
     priv stack_hops: u64
@@ -101,22 +107,41 @@ pub fn TokenResolver.resolve_token(mut me: TokenResolver, path: str) needs { Exp
     let _ = me.token_cost(path, 1)?
 }
 
+priv fn TokenResolver.visiting_contains(me: TokenResolver, path: str) -> bool {
+    for v in me.visiting {
+        if v.path == path {
+            return true
+        }
+    }
+    false
+}
+
+priv fn TokenResolver.has_token(me: TokenResolver, path: str) -> bool {
+    me.raw.contains(path) || me.resolved.contains(path) || me.visiting_contains(path)
+}
+
 priv fn TokenResolver.token_cost(mut me: TokenResolver, path: str, depth: u64) -> ValueCost needs { ExprHook } fails { DtcgError } {
     match me.costs.get_view(path) {
         .Some(c) => return c.to_owned(),
         .None => {}
     }
-    let token: RawToken = match me.raw.get_view(path) {
-        .Some(t) => t.to_owned(),
-        .None => fail me.unresolved(path, "missing alias target"),
-    }
-    if me.visiting.contains(path) {
-        let chain = std.text.join(me.visiting, " -> ")
-        fail .Token {
-            resource: token.source.clone(),
-            path: path.clone(),
-            message: "alias cycle: $chain -> $path",
+    for v in me.visiting {
+        if v.path == path {
+            let names: Vec<str> = Vec.with_capacity<str>(me.visiting.len())
+            for entry in me.visiting {
+                names.push(entry.path.clone())
+            }
+            let chain = std.text.join(names, " -> ")
+            fail .Token {
+                resource: v.source.clone(),
+                path: path.clone(),
+                message: "alias cycle: $chain -> $path",
+            }
         }
+    }
+    let token: RawToken = match me.raw.remove(path) {
+        .Some(t) => move t,
+        .None => fail me.unresolved(path, "missing alias target"),
     }
     let start_type: Option<str> = match token.own_type {
         .Some(t) => .Some(t.clone()),
@@ -126,9 +151,14 @@ priv fn TokenResolver.token_cost(mut me: TokenResolver, path: str, depth: u64) -
         .Some(tt) => .Root { context: RefContext.of_type(tt) },
         .None => .Unchecked,
     }
-    let whole_ref: Option<str> = whole_token_reference(token.value, me.raw)?
+    let visiting_type: str = start_type ?? ""
+    let whole_ref: Option<str> = me.whole_token_reference_in(token.value)?
     let raw_val: std.json.Value = std.mem.replace(mut token.value, .Null)
-    me.visiting.push(path.clone())
+    me.visiting.push(VisitingEntry {
+        path: path.clone(),
+        source: token.source.clone(),
+        type_name: move visiting_type,
+    })
     let res_val = try {
         me.resolve_value(move raw_val, token.doc_id, depth, position)?
     } catch {
@@ -230,7 +260,11 @@ priv fn TokenResolver.evaluate_expression(
     match ext_val.get_view("inputs") {
         .Some(inp_val) => match JsonObject.from_value(inp_val) {
             .Some(inp_map) => {
-                me.visiting.push(path.clone())
+                me.visiting.push(VisitingEntry {
+                    path: path.clone(),
+                    source: token.source.clone(),
+                    type_name: token_type.clone(),
+                })
                 let inp_res = try {
                     for i in 0u64..inp_map.keys.len() {
                         let k = inp_map.keys[i]
@@ -283,7 +317,7 @@ priv fn TokenResolver.evaluate_expression(
 }
 
 priv fn TokenResolver.reference_token(mut me: TokenResolver, target: str, depth: u64) -> ValueCost needs { ExprHook } fails { DtcgError } {
-    if !me.raw.contains(target) {
+    if !me.has_token(target) {
         fail me.unresolved(target, "missing alias target")
     }
     let cost: ValueCost = match me.costs.get_view(target) {
@@ -500,7 +534,7 @@ priv fn TokenResolver.resolve_json_reference(
         .None => fail .InvalidPointer { pointer: r"$ref must be a string" },
     }
     let parts = pointer_parts(reference)?
-    let (base_val, cost): (std.json.Value, ValueCost) = match token_target(parts, me.raw) {
+    let (base_val, cost): (std.json.Value, ValueCost) = match me.token_target_in(parts) {
         .Some((marker, token_path)) => me.resolve_token_pointer(reference, parts, marker, token_path, depth)?,
         .None => me.resolve_document_pointer(reference, parts, doc_id, depth)?,
     }
@@ -629,21 +663,18 @@ priv fn TokenResolver.resolve_document_pointer(
 }
 
 priv fn TokenResolver.misplaced_alias(me: TokenResolver) -> DtcgError {
-    let path = if me.visiting.is_empty() { "" } else { me.visiting[me.visiting.len() - 1].clone() }
-    match me.raw.get_view(path) {
-        .Some(tok) => {
-            let tt = tok.own_type ?? tok.group_type ?? ""
-            .Token {
-                resource: tok.source.clone(),
-                path,
-                message: "curly-brace references are not allowed inside $tt values",
-            }
-        }
-        .None => .Token {
+    if me.visiting.is_empty() {
+        return .Token {
             resource: try { ResourceId.parse("tokens")? } catch { err => return err },
-            path,
+            path: "",
             message: "curly-brace references are not allowed here",
-        },
+        }
+    }
+    let top = me.visiting[me.visiting.len() - 1]
+    .Token {
+        resource: top.source.clone(),
+        path: top.path.clone(),
+        message: "curly-brace references are not allowed inside ${top.type_name} values",
     }
 }
 
@@ -655,10 +686,11 @@ priv fn TokenResolver.check_member_type(me: TokenResolver, reference: str, expec
     if expected.matches(found) {
         return
     }
-    let path = if me.visiting.is_empty() { "" } else { me.visiting[me.visiting.len() - 1].clone() }
-    let resource = match me.raw.get_view(path) {
-        .Some(tok) => tok.source.clone(),
-        .None => ResourceId.parse("tokens")?,
+    let (path, resource): (str, ResourceId) = if me.visiting.is_empty() {
+        ("", ResourceId.parse("tokens")?)
+    } else {
+        let top = me.visiting[me.visiting.len() - 1]
+        (top.path.clone(), top.source.clone())
     }
     fail .TokenType {
         resource,
@@ -668,16 +700,81 @@ priv fn TokenResolver.check_member_type(me: TokenResolver, reference: str, expec
 }
 
 priv fn TokenResolver.unresolved(me: TokenResolver, target: str, message: str) -> DtcgError {
-    let path = if me.visiting.is_empty() { "" } else { me.visiting[me.visiting.len() - 1].clone() }
-    let resource = match me.raw.get_view(path) {
-        .Some(tok) => tok.source.clone(),
-        .None => try { ResourceId.parse("tokens")? } catch { err => return err },
+    let (path, resource): (str, ResourceId) = if me.visiting.is_empty() {
+        ("", try { ResourceId.parse("tokens")? } catch { err => return err })
+    } else {
+        let top = me.visiting[me.visiting.len() - 1]
+        (top.path.clone(), top.source.clone())
     }
     .UnresolvedReference {
         resource,
         path,
         target: target.clone(),
         message: message.clone(),
+    }
+}
+
+priv fn TokenResolver.token_target_in(me: TokenResolver, parts: [str]) -> Option<(u64, str)> {
+    for i in 0u64..parts.len() {
+        let p = parts[i]
+        if p == r"$value" || p == r"$type" {
+            if i == 0 {
+                return .None
+            }
+            let head: Vec<str> = Vec.with_capacity<str>(i)
+            for j in 0u64..i {
+                head.push(parts[j].clone())
+            }
+            let token_path = std.text.join(head, ".")
+            if me.has_token(token_path) {
+                return .Some((i, move token_path))
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn TokenResolver.whole_token_reference_in(me: TokenResolver, value: std.json.Value) -> Option<str> fails { DtcgError } {
+    match curly_reference(value) {
+        .Some(path) if !path.is_empty() => return .Some(move path),
+        _ => {}
+    }
+    let .Some(obj) = JsonObject.from_value(value) else {
+        return .None
+    }
+    if obj.len() != 1 {
+        return .None
+    }
+    let .Some(rv) = obj.get_view(r"$ref") else {
+        return .None
+    }
+    let .Some(ref_str) = rv.as_str() else {
+        return .None
+    }
+    let parts = pointer_parts(ref_str)?
+    let value_idx: Option<u64> = .None
+    for i in 0u64..parts.len() {
+        if parts[i] == r"$value" {
+            value_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = value_idx else {
+        return .None
+    }
+    if idx + 1 != parts.len() || idx == 0 {
+        return .None
+    }
+    let head: Vec<str> = Vec.with_capacity<str>(idx)
+    for j in 0u64..idx {
+        head.push(parts[j].clone())
+    }
+    let path = std.text.join(head, ".")
+    if me.has_token(path) {
+        .Some(move path)
+    } else {
+        .None
     }
 }
 
