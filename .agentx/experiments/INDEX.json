@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "currentLoopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "loops": [
+    {
+      "id": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+      "name": "BDtcg Performance and Memory Optimization",
+      "path": "2026-12-24-bdtcg-performance-and-memory-optimization/",
+      "createdAt": "2026-12-24T01:04:55Z",
+      "finishedAt": null,
+      "state": "running",
+      "status": ""
+    }
+  ]
+}

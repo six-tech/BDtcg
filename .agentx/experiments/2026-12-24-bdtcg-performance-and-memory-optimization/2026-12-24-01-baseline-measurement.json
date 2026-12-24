@@ -1,0 +1,164 @@
+{
+  "schemaVersion": 1,
+  "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 1,
+  "type": "baseline",
+  "name": "Baseline Measurement",
+  "slug": "baseline-measurement",
+  "path": "2026-12-24-01-baseline-measurement.json",
+  "createdAt": "2026-12-24T01:04:55Z",
+  "startedAt": "2026-12-24T01:04:55Z",
+  "finishedAt": "2026-12-24T01:06:30Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444",
+  "resultCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444",
+      "resultCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "## Baseline Measurement\n\nMeasure and document the starting point for this improvement loop before making optimization changes.",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "### Expected Outcome\n\nBaseline metrics are captured and stored so later experiments compare against a known starting point.",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "bdtcg.bench_resolve_cold_200",
+      "before": "4793300 ns median (p95 12848700, 6.3 MiB RSS, 33093 allocs, 5654960 B, 19596 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_resolve_repeat_200",
+      "before": "4555800 ns median (p95 10881200, 6.1 MiB RSS, 28485 allocs, 4918504 B, 19596 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_resolve_context_switch_200",
+      "before": "8299450 ns median (p95 10999300, 6.1 MiB RSS, 28496 allocs, 4919816 B, 19596 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_resolve_affected_200",
+      "before": "5784700 ns median (p95 6685100, 6.5 MiB RSS, 54381 allocs, 8980832 B, 37964 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_flatten_200",
+      "before": "1773350 ns median (p95 2216775, 5.6 MiB RSS, 17440 allocs, 2679296 B, 15121 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_color_math_pipeline",
+      "before": "16998 ns median (p95 25257, 3.9 MiB RSS, 8 allocs, 256 B, 0 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_typed_projection_200",
+      "before": "164559 ns median (p95 192591, 5.8 MiB RSS, 440 allocs, 95104 B, 406 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_export_fingerprint_200",
+      "before": "7100400 ns median (p95 8469900, 6.0 MiB RSS, 92902 allocs, 12992832 B, 88383 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_json_ext_roundtrip",
+      "before": "264013 ns median (p95 333903, 4.4 MiB RSS, 2798 allocs, 423112 B, 0 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg.bench_validate_values_all_types",
+      "before": "5512 ns median (p95 6423, 4.0 MiB RSS, 10 allocs, 1536 B, 10 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_core"
+    },
+    {
+      "metric": "bdtcg_gen.bench_gen_scan_validate",
+      "before": "228644 ns median (p95 305406, 4.3 MiB RSS, 3103 allocs, 457832 B, 1212 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_gen"
+    },
+    {
+      "metric": "bdtcg_gen.bench_gen_emit_all",
+      "before": "235156 ns median (p95 362181, 4.7 MiB RSS, 2038 allocs, 654488 B, 0 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "blood bench --samples 7 --save baseline + perf_memory_gen"
+    },
+    {
+      "metric": "bdtcg_expressions.expr_resolve_js_32",
+      "before": "12599980 ns (24535 allocs, 4352856 B, 11872 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "perf_memory_expr (--release)"
+    },
+    {
+      "metric": "bdtcg_expressions.expr_standalone_ts_batch",
+      "before": "3440 ns (21 allocs, 1856 B, 2 copies)",
+      "after": "baseline",
+      "delta": "0",
+      "source": "perf_memory_expr (--release)"
+    }
+  ],
+  "reportMarkdown": "## Baseline Measurement Finished\n\nRead-only baseline captured across all 14 benchmarks (blood bench --samples 7 --save baseline + std.perf memory counters). Zero source files modified.",
+  "decisionMarkdown": "### Decision\n\nBaseline recorded cleanly at 8ca9846 (main) / 41ca390 (bjs). Proceeding to 50 atomic one-mechanism optimization iterations.",
+  "notes": ""
+}

@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "name": "BDtcg Performance and Memory Optimization",
+  "objective": "Maximally reduce latency, heap allocations, heap bytes, and buffer copies across bdtcg, bdtcg_gen, and bdtcg_expressions in 50 atomic iterations while preserving 100% DTCG 2025.10 parity and zero unsafe",
+  "metric": "",
+  "target": "",
+  "maxIterations": 50,
+  "maxExperiments": 50,
+  "state": "running",
+  "status": "",
+  "createdAt": "2026-12-24T01:04:55Z",
+  "finishedAt": null,
+  "lastStableCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "lastStableCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "lastStableCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "currentExperimentId": null,
+  "nextExperimentIndex": 2,
+  "experiments": [
+    {
+      "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
+      "index": 1,
+      "type": "baseline",
+      "name": "Baseline Measurement",
+      "path": "2026-12-24-01-baseline-measurement.json",
+      "startedAt": "2026-12-24T01:04:55Z",
+      "finishedAt": "2026-12-24T01:06:30Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "8ca98461d5a4a2a08d23dee8f8bb3a233fcec444"
+    }
+  ]
+}
