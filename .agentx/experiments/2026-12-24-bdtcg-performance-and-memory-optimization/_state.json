@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00",
+  "lastStableCommit": "a29ed6d6694648c1cf0f740dc1c6252e6fe2718d",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00"
+      "lastStableCommit": "a29ed6d6694648c1cf0f740dc1c6252e6fe2718d"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 3,
+  "nextExperimentIndex": 4,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -60,6 +60,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "a9cd0603ef1b69e3816de871b14223949b5fbb00"
+    },
+    {
+      "id": "edb985d6-3412-4c20-91db-cf8fc2ee2c17",
+      "index": 3,
+      "type": "hypothesis",
+      "name": "Zero-Clone Extends Lookup in Flattener",
+      "path": "2026-12-24-03-zero-clone-extends-lookup-in-flattener.json",
+      "startedAt": "2026-12-24T01:08:38Z",
+      "finishedAt": "2026-12-24T01:09:09Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "a29ed6d6694648c1cf0f740dc1c6252e6fe2718d"
     }
   ]
 }
