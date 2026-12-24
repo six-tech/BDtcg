@@ -297,6 +297,7 @@ priv struct Anchor {
 priv enum ContentRef {
     MergedPath { path: str }
     ExpandedId { id: u64 }
+    Owned { object: JsonObject }
 }
 
 priv enum Located {
@@ -359,7 +360,7 @@ pub fn flatten_sources(sources: [SourceOccurrence], limits: RuntimeLimits) -> Fl
     }
     let root_val = root_obj.into_value()
     let fl = Flattener {
-        root: root_val.clone(),
+        root: move root_val,
         tokens: move merger.tokens,
         origins: move merger.groups,
         fallback,
@@ -437,10 +438,11 @@ priv fn Flattener.get_merged_group(me: Flattener, path: str) -> JsonObject {
     JsonObject.from_value(cur) ?? JsonObject.new()
 }
 
-priv fn Flattener.content_to_obj(me: Flattener, content: ContentRef) -> JsonObject {
-    match content {
+priv fn Flattener.content_to_obj(me: Flattener, move content: ContentRef) -> JsonObject {
+    match move content {
         .MergedPath { path } => me.get_merged_group(path),
         .ExpandedId { id } => me.expansions_slab[id].clone(),
+        .Owned { object } => move object,
     }
 }
 
@@ -466,7 +468,7 @@ priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
                     fail .LimitExceeded { kind: "path depth", limit: MAX_PATH_DEPTH }
                 }
                 let cur_anchor = anchor
-                let cur_obj = me.content_to_obj(content)
+                let cur_obj = me.content_to_obj(move content)
                 let extends_ref: Option<str> = match cur_obj.get_view(r"$extends") {
                     .Some(v) => v.as_str(),
                     .None => .None,
@@ -569,12 +571,10 @@ priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
                             anchor: cur_anchor.clone(),
                         })
                     } else {
-                        let child_id = me.expansions_slab.len()
-                        me.expansions_slab.push(move member_obj)
                         subframes.push(.Enter {
                             path: move member_path,
                             depth: depth + 1,
-                            content: .ExpandedId { id: child_id },
+                            content: .Owned { object: move member_obj },
                             inherited: next_inherited.clone(),
                             anchor: cur_anchor.clone(),
                         })
