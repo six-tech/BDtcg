@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "e4c6cd7c-4d80-46b5-a825-e7395e9e1309",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 24,
+  "type": "hypothesis",
+  "name": "Zero-Alloc Static-Literal Move Fast Path in TokenResolver.resolve_value",
+  "slug": "zero-alloc-static-literal-move-fast-path-in-token-resolver-resolve-value",
+  "path": "2026-12-24-24-zero-alloc-static-literal-move-fast-path-in-token-resolver-resolve-value.json",
+  "createdAt": "2026-12-24T01:26:02Z",
+  "startedAt": "2026-12-24T01:26:02Z",
+  "finishedAt": "2026-12-24T01:27:14Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "21855078552b0688329020e1749ac3e449623b00",
+  "resultCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "21855078552b0688329020e1749ac3e449623b00",
+      "resultCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "resolve_repeat_200",
+      "before": "11500 allocs, 2542888 B",
+      "after": "11186 allocs, 2502104 B",
+      "delta": "-314 allocs, -41 KB",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

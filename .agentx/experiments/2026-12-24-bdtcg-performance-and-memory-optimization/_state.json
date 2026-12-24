@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "5d56adb5f1800eb72bf2b29c60a71e8d77445f95",
+  "lastStableCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "5d56adb5f1800eb72bf2b29c60a71e8d77445f95"
+      "lastStableCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 24,
+  "nextExperimentIndex": 25,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -312,6 +312,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "5d56adb5f1800eb72bf2b29c60a71e8d77445f95"
+    },
+    {
+      "id": "e4c6cd7c-4d80-46b5-a825-e7395e9e1309",
+      "index": 24,
+      "type": "hypothesis",
+      "name": "Zero-Alloc Static-Literal Move Fast Path in TokenResolver.resolve_value",
+      "path": "2026-12-24-24-zero-alloc-static-literal-move-fast-path-in-token-resolver-resolve-value.json",
+      "startedAt": "2026-12-24T01:26:02Z",
+      "finishedAt": "2026-12-24T01:27:14Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "c5587c5f72f6fa4a7b9c4b777d80231048c673c8"
     }
   ]
 }
