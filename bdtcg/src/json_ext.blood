@@ -172,6 +172,52 @@ pub fn JsonObject.from_value(v: std.json.Value) -> Option<JsonObject> {
     }
 }
 
+/// Package-internal move-based conversion from an owned JSON object to `JsonObject`,
+/// avoiding deep subtree clones on already-unique objects.
+priv fn json_object_from_owned(move v: std.json.Value) -> Option<JsonObject> {
+    match move v {
+        .Object { keys, values } => {
+            let kn = std.buf.len<str>(keys)
+            let vn = std.buf.len<std.json.Value>(values)
+            let n = std.num.min<u64>(kn, vn)
+            if kn == vn && !object_has_duplicate_keys(keys, n) {
+                let kbuf = keys
+                let vbuf = values
+                reverse_buf_str(mut kbuf)
+                reverse_buf_val(mut vbuf)
+                let out_keys: Vec<str> = Vec.with_capacity<str>(n)
+                let out_vals: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+                for _ in 0u64..n {
+                    out_keys.push(std.buf.pop<str>(mut kbuf))
+                    out_vals.push(std.buf.pop<std.json.Value>(mut vbuf))
+                }
+                if n > 12u64 {
+                    let positions: Map<str, u64> = Map.new()
+                    for i in 0u64..n {
+                        positions.insert(out_keys[i].clone(), i)
+                    }
+                    return .Some(JsonObject { keys: out_keys, values: out_vals, index: move positions, indexed: true })
+                }
+                return .Some(JsonObject { keys: out_keys, values: out_vals, index: Map.new(), indexed: false })
+            }
+            let (ckeys, cvals) = collapse_object_buffers_move(move keys, move values)
+            let cn = std.num.min<u64>(std.buf.len<str>(ckeys), std.buf.len<std.json.Value>(cvals))
+            let kbuf = ckeys
+            let vbuf = cvals
+            reverse_buf_str(mut kbuf)
+            reverse_buf_val(mut vbuf)
+            let out_keys: Vec<str> = Vec.with_capacity<str>(cn)
+            let out_vals: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(cn)
+            for _ in 0u64..cn {
+                out_keys.push(std.buf.pop<str>(mut kbuf))
+                out_vals.push(std.buf.pop<std.json.Value>(mut vbuf))
+            }
+            .Some(JsonObject { keys: out_keys, values: out_vals, index: Map.new(), indexed: false })
+        }
+        _ => .None,
+    }
+}
+
 priv fn reverse_buf_str(mut b: buf<str>) {
     let n = std.buf.len<str>(b)
     loop (lo: u64 = 0, hi: u64 = n) {

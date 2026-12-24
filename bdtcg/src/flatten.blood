@@ -555,14 +555,17 @@ priv fn Flattener.run_flatten(mut me: Flattener) fails { DtcgError } {
                 }
                 // Emit tokens and descend into subgroups in exact interleaved authored order.
                 let n = cur_obj.keys.len()
-                let subframes: Vec<FlattenFrame> = []
+                let subframes: Vec<FlattenFrame> = Vec.with_capacity<FlattenFrame>(n)
+                let cur_keys = cur_obj.keys
+                let cur_vals = cur_obj.values
                 for i in 0u64..n {
-                    let name = cur_obj.keys[i]
+                    let name = cur_keys[i]
                     if name.starts_with("$") {
                         continue
                     }
                     let member_path = if path.is_empty() { name.clone() } else { "$path.$name" }
-                    let member_obj = JsonObject.from_value(cur_obj.values[i]) ?? JsonObject.new()
+                    let raw_child = cur_vals.replace(i, .Null) catch { std.NotFound { .. } => .Null }
+                    let member_obj = json_object_from_owned(move raw_child) ?? JsonObject.new()
                     if is_token_obj(member_obj) {
                         subframes.push(.EmitToken {
                             path: move member_path,
