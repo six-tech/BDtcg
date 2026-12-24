@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "id": "cdb7fa19-e7bf-4456-84e7-6aab6ce595a7",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 21,
+  "type": "hypothesis",
+  "name": "Zero-Alloc Stack Sort in write_canonical_json",
+  "slug": "zero-alloc-stack-sort-in-write-canonical-json",
+  "path": "2026-12-24-21-zero-alloc-stack-sort-in-write-canonical-json.json",
+  "createdAt": "2026-12-24T01:23:50Z",
+  "startedAt": "2026-12-24T01:23:50Z",
+  "finishedAt": "2026-12-24T01:24:22Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "99cf8587335ec9b67cfd07bef9ab704160cb8dc2",
+  "resultCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "99cf8587335ec9b67cfd07bef9ab704160cb8dc2",
+      "resultCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "45c907d5fd440096d804d18bd7f61f9c8a87d533"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "json_ext_roundtrip",
+      "before": "82980 ns, 936 allocs",
+      "after": "76820 ns, 682 allocs",
+      "delta": "-7.4% ns, -27.1% allocs",
+      "source": "perf_memory_core"
+    },
+    {
+      "metric": "export_fingerprint_200",
+      "before": "2478 allocs",
+      "after": "1800 allocs",
+      "delta": "-27.4% allocs",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}

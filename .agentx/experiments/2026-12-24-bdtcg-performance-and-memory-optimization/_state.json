@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52",
+  "lastStableCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52"
+      "lastStableCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 21,
+  "nextExperimentIndex": 22,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -276,6 +276,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "da3a852de3e4ded03c8c158263bc26322f2b9e52"
+    },
+    {
+      "id": "cdb7fa19-e7bf-4456-84e7-6aab6ce595a7",
+      "index": 21,
+      "type": "hypothesis",
+      "name": "Zero-Alloc Stack Sort in write_canonical_json",
+      "path": "2026-12-24-21-zero-alloc-stack-sort-in-write-canonical-json.json",
+      "startedAt": "2026-12-24T01:23:50Z",
+      "finishedAt": "2026-12-24T01:24:22Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "45c907d5fd440096d804d18bd7f61f9c8a87d533"
     }
   ]
 }
