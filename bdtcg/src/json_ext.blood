@@ -322,9 +322,64 @@ priv enum NormFrame {
     BuildObject { keys: buf<str> }
 }
 
+priv fn object_has_duplicate_keys(keys: buf<str>, n: u64) -> bool {
+    if n <= 1u64 {
+        return false
+    }
+    if n <= 16u64 {
+        for i in 0u64..n {
+            let ki = std.buf.get<str>(keys, i)
+            for j in (i + 1u64)..n {
+                if std.buf.get<str>(keys, j) == ki {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0u64..n {
+        if !seen.insert(std.buf.get<str>(keys, i).clone()) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_any_duplicate_key(v: std.json.Value) -> bool {
+    match v {
+        .List { items } => {
+            let n = std.buf.len<std.json.Value>(items)
+            for i in 0u64..n {
+                if has_any_duplicate_key(std.buf.get<std.json.Value>(items, i)) {
+                    return true
+                }
+            }
+            false
+        }
+        .Object { keys, values } => {
+            let kn = std.buf.len<str>(keys)
+            let vn = std.buf.len<std.json.Value>(values)
+            if kn != vn || object_has_duplicate_keys(keys, kn) {
+                return true
+            }
+            for i in 0u64..vn {
+                if has_any_duplicate_key(std.buf.get<std.json.Value>(values, i)) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Recursively (using an explicit heap stack) collapses duplicate object keys
 /// last-key-wins across the entire JSON tree.
 pub fn normalize_json_last_wins(move value: std.json.Value) -> std.json.Value {
+    if !has_any_duplicate_key(value) {
+        return move value
+    }
     let work: Vec<NormFrame> = [.Enter { v: move value }]
     let results: Vec<std.json.Value> = []
     loop {
