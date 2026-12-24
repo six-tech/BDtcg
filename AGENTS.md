@@ -36,7 +36,7 @@ Full port of `dXn.Dtcg` v1.4.0 to Blood `0.0.19`.
 ## Architecture & Module Map
 
 - `bdtcg/` — Pure DTCG 2025.10 core (`caps: []`, `test_caps: [.Fs, .Env, .Stdio]`).
-- `bdtcg_expressions/` — JS/TS token expression runtime depending only on `bjs.JsEngine` and `bjs.TsCompiler` (`../BJs`).
+- `bdtcg_expressions/` — JS/TS token expression runtime depending on `bjs` (`bjs`, `bquickjs`, `boxc` locked via GitHub `.Git` deps in `package.lock`, linking prebuilt native libs via `scripts/fetch-bjs-native.sh` / `scripts/use-bjs-native.ps1` with zero Rust or C compilation).
 - `bdtcg_gen/` — Two-stage CLI codegen and validation tool (`caps: [.Fs, .Env, .Process, .Stdio]`).
 
 ## Verification Standard

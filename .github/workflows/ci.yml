@@ -16,11 +16,11 @@ concurrency:
 env:
   BLOOD_VERSION: "0.0.19"
   BJS_REPO: "${{ github.repository_owner }}/BJs"
-  BJS_NATIVE_TAG: "v0.1.1"
+  BJS_NATIVE_TAG: "v0.1.3"
 
 jobs:
-  core-and-gen:
-    name: core & codegen (${{ matrix.os }})
+  verify:
+    name: verify (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -29,20 +29,6 @@ jobs:
     steps:
       - name: Checkout BDtcg
         uses: actions/checkout@v7
-        with:
-          path: ws/BDtcg
-
-      - name: Create core-only ancestor workspace.blood
-        shell: bash
-        run: |
-          cat << 'EOF' > ws/workspace.blood
-          Workspace {
-              members: [
-                  "BDtcg/bdtcg"
-                  "BDtcg/bdtcg_gen"
-              ]
-          }
-          EOF
 
       - name: Ensure Clang 16+ (Linux)
         if: runner.os == 'Linux'
@@ -86,166 +72,39 @@ jobs:
             echo "BLOOD_CC=$(command -v clang)" >> "${GITHUB_ENV}"
           fi
 
-      - name: Check, lint, and test pure bdtcg & bdtcg_gen (release)
+      - name: Fetch locked Git dependencies (BJs@v0.1.3)
         shell: bash
-        working-directory: ws
-        run: |
-          set -euo pipefail
-          blood --version
-          blood check BDtcg/bdtcg
-          blood lint BDtcg/bdtcg
-          blood test --release --all-reaching BDtcg/bdtcg
-          blood check BDtcg/bdtcg_gen
-          blood lint BDtcg/bdtcg_gen
-          blood test --release --all-reaching BDtcg/bdtcg_gen
+        run: blood pkg fetch
 
-      - name: Verify zero unsafe and LF fixtures
+      - name: Fetch prebuilt BJs native libraries (zero Rust, zero C)
         shell: bash
-        working-directory: ws/BDtcg
+        run: bash scripts/fetch-bjs-native.sh "${BJS_NATIVE_TAG}"
+
+      - name: Check, lint, and test all packages (release)
+        shell: bash
         run: |
           set -euo pipefail
-          if grep -rnE '\bunsafe\b' --include='*.blood' bdtcg bdtcg_gen; then
+          export LIBRARY_PATH="${PWD}/.blood/native${LIBRARY_PATH:+:${LIBRARY_PATH}}"
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            export LD_LIBRARY_PATH="${PWD}/.blood/native${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          elif [ "${RUNNER_OS}" = "macOS" ]; then
+            export DYLD_LIBRARY_PATH="${PWD}/.blood/native${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
+          fi
+          blood --version
+          blood check
+          blood lint
+          blood test --release --all-reaching --timeout=90
+
+      - name: Verify zero unsafe, LF fixtures, and backend isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -rnE '\bunsafe\b' --include='*.blood' bdtcg bdtcg_gen bdtcg_expressions; then
             echo "Found forbidden unsafe keyword in .blood file" >&2
             exit 1
           fi
           if grep -rl $'\r' bdtcg/tests/fixtures/dtcg-test-suite/2025.10/; then
             echo "Found CRLF bytes in vendored DTCG fixture files" >&2
-            exit 1
-          fi
-
-  expressions:
-    name: expressions (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout BDtcg
-        uses: actions/checkout@v7
-        with:
-          path: ws/BDtcg
-
-      - name: Checkout sibling BJs
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ env.BJS_REPO }}
-          path: ws/BJs
-
-      - name: Create ancestor workspace.blood
-        shell: bash
-        run: |
-          cat << 'EOF' > ws/workspace.blood
-          Workspace {
-              members: [
-                  "BJs/bjs"
-                  "BJs/bquickjs"
-                  "BJs/boxc"
-                  "BDtcg/bdtcg"
-                  "BDtcg/bdtcg_expressions"
-                  "BDtcg/bdtcg_gen"
-              ]
-          }
-          EOF
-
-      - name: Ensure Clang 16+ (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          if ! command -v clang >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang lld
-          fi
-          clang --version
-
-      - name: Cache Blood toolchain
-        id: blood-cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.local/blood
-          key: blood-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}
-
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.blood-cache.outputs.cache-hit }}" != "true" ]; then
-            case "$(uname -sm)" in
-              "Darwin arm64") host=macos-arm64 ;;
-              "Linux x86_64") host=linux-x86_64 ;;
-              "Linux aarch64") host=linux-arm64 ;;
-              *) echo "Unsupported runner: $(uname -sm)" >&2; exit 1 ;;
-            esac
-            archive="blood-${BLOOD_VERSION}-${host}.tar.gz"
-            base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
-            tmp="$(mktemp -d)"
-            trap 'rm -rf "$tmp"' EXIT
-            curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
-            curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
-            (cd "${tmp}" && grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256 && (sha256sum -c archive.sha256 || shasum -a 256 -c archive.sha256))
-            mkdir -p "${HOME}/.local/blood"
-            tar -xzf "${tmp}/${archive}" -C "${HOME}/.local/blood"
-          fi
-          echo "${HOME}/.local/blood" >> "${GITHUB_PATH}"
-          if command -v clang >/dev/null 2>&1; then
-            echo "BLOOD_CC=$(command -v clang)" >> "${GITHUB_ENV}"
-          fi
-
-      - name: Fetch prebuilt BJs native release (zero Rust)
-        id: fetch-bjs
-        shell: bash
-        working-directory: ws/BJs
-        run: |
-          if [ -x scripts/fetch-native.sh ] && BJS_REPO="${BJS_REPO}" bash scripts/fetch-native.sh "${BJS_NATIVE_TAG}"; then
-            echo "fetched=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Prebuilt BJs release ${BJS_NATIVE_TAG} unavailable; falling back to cached source build"
-            echo "fetched=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Cache boxc_native build (fallback)
-        if: steps.fetch-bjs.outputs.fetched != 'true'
-        id: boxc-cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ws/BJs/boxc/native/target/release/libboxc_native.so
-            ws/BJs/boxc/native/target/release/libboxc_native.dylib
-            ws/BJs/boxc/native/target/release/libboxc_native.a
-            ws/BJs/boxc/native/target/release/deps
-            ws/BJs/boxc/native/target/release/.fingerprint
-          key: boxc-native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ws/BJs/boxc/native/Cargo.toml', 'ws/BJs/boxc/native/Cargo.lock', 'ws/BJs/boxc/native/src/**') }}
-
-      - name: Install Rust toolchain (fallback)
-        if: steps.fetch-bjs.outputs.fetched != 'true' && steps.boxc-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build BJs/boxc/native cdylib (fallback)
-        if: steps.fetch-bjs.outputs.fetched != 'true' && steps.boxc-cache.outputs.cache-hit != 'true'
-        working-directory: ws
-        run: cargo build --release --manifest-path BJs/boxc/native/Cargo.toml
-
-      - name: Check, lint, and test bdtcg_expressions (release)
-        shell: bash
-        working-directory: ws
-        run: |
-          set -euo pipefail
-          if [ "${RUNNER_OS}" = "Linux" ]; then
-            export LD_LIBRARY_PATH="${PWD}/BJs/boxc/native/target/release${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-          elif [ "${RUNNER_OS}" = "macOS" ]; then
-            export DYLD_LIBRARY_PATH="${PWD}/BJs/boxc/native/target/release${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
-          fi
-          blood --version
-          blood check BDtcg/bdtcg_expressions
-          blood lint BDtcg/bdtcg_expressions
-          blood test --release --all-reaching BDtcg/bdtcg_expressions
-
-      - name: Verify zero unsafe and backend isolation
-        shell: bash
-        working-directory: ws/BDtcg
-        run: |
-          set -euo pipefail
-          if grep -rnE '\bunsafe\b' --include='*.blood' bdtcg_expressions; then
-            echo "Found forbidden unsafe keyword in bdtcg_expressions" >&2
             exit 1
           fi
           if grep -rnE '\b(bquickjs|boxc)\b' --include='*.blood' bdtcg_expressions/src; then
