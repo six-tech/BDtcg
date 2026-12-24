@@ -74,13 +74,15 @@ priv fn Merger.next_seq(mut me: Merger) -> u64 {
 
 priv fn Merger.fold(mut me: Merger, move root: JsonObject, source: SourceOccurrence) -> JsonObject fails { DtcgError } {
     let stripped = without_root_schema(source)?
-    let val = match stripped {
-        .Some(s) => s,
-        .None => source.value.clone(),
-    }
-    let obj = match JsonObject.from_value(val) {
-        .Some(o) => o,
-        .None => fail invalid_document(source.resource, "token document groups must be objects"),
+    let obj = match move stripped {
+        .Some(s) => match json_object_from_owned(move s) {
+            .Some(o) => o,
+            .None => fail invalid_document(source.resource, "token document groups must be objects"),
+        },
+        .None => match JsonObject.from_value(source.value) {
+            .Some(o) => o,
+            .None => fail invalid_document(source.resource, "token document groups must be objects"),
+        },
     }
     validate_group(source.resource, "", obj)?
     if is_token_obj(obj) {
@@ -90,14 +92,14 @@ priv fn Merger.fold(mut me: Merger, move root: JsonObject, source: SourceOccurre
             message: "a source root must not be a token",
         }
     }
-    me.merge_group(source.resource, move root, obj, "", 0)?
+    me.merge_group(source.resource, move root, move obj, "", 0)?
 }
 
 priv fn Merger.merge_group(
     mut me: Merger,
     resource: ResourceId,
     move target: JsonObject,
-    source: JsonObject,
+    move source: JsonObject,
     path: str,
     depth: u64,
 ) -> JsonObject fails { DtcgError } {
@@ -124,9 +126,12 @@ priv fn Merger.merge_group(
         })
     }
     let out = target
-    for i in 0u64..source.keys.len() {
-        let name = source.keys[i]
-        let value = source.values[i]
+    let src_keys = source.keys
+    let src_vals = source.values
+    let n = src_keys.len()
+    for i in 0u64..n {
+        let name = src_keys[i]
+        let value = src_vals.replace(i, .Null) catch { std.NotFound { .. } => .Null }
         if name == r"$root" {
             if path.is_empty() {
                 fail invalid_document(resource, "root token is invalid")
@@ -143,17 +148,17 @@ priv fn Merger.merge_group(
                     message: "`$$root` must be a token",
                 }
             }
-            out = me.merge_member(resource, move out, name, value, root_path, depth)?
+            out = me.merge_member(resource, move out, name, move value, root_path, depth)?
         } else if name == r"$extensions" {
             let prev = out.get_cloned(name) ?? .Null
             let merged = merge_extensions_value(prev, value, 0)
             out.insert(name.clone(), move merged)
         } else if name.starts_with("$") {
-            out.insert(name.clone(), value.clone())
+            out.insert(name.clone(), move value)
         } else {
             validate_name(resource, path, name)?
             let member_path = if path.is_empty() { name.clone() } else { "$path.$name" }
-            out = me.merge_member(resource, move out, name, value, member_path, depth)?
+            out = me.merge_member(resource, move out, name, move value, member_path, depth)?
         }
     }
     out
@@ -164,32 +169,35 @@ priv fn Merger.merge_member(
     resource: ResourceId,
     move target: JsonObject,
     name: str,
-    value: std.json.Value,
+    move value: std.json.Value,
     path: str,
     depth: u64,
 ) -> JsonObject fails { DtcgError } {
-    let obj = match JsonObject.from_value(value) {
+    let obj = match json_object_from_owned(move value) {
         .Some(o) => o,
         .None => fail invalid_document(resource, "token document groups must be objects"),
     }
     validate_group(resource, path, obj)?
     let out = target
-    let existing_opt = out.get_cloned(name)
+    let existing_idx = out.find_index(name)
     if is_token_obj(obj) {
         validate_token(resource, path, obj)?
-        match existing_opt {
-            .Some(existing) => {
-                if existing.is_object() && !is_token_value(existing) {
+        match existing_idx {
+            .Some(ei) => {
+                let existing_view = out.values[ei]
+                if existing_view.is_object() && !is_token_value(existing_view) {
                     let group_res = match me.groups.get_view(path) {
                         .Some(g) => g.resource.clone(),
                         .None => resource.clone(),
                     }
                     fail collision_error(path, resource, group_res)
                 }
+                out.values.set(ei, obj.into_value()) catch { std.NotFound { .. } => assert false }
             }
-            .None => {}
+            .None => {
+                out.insert(name.clone(), obj.into_value())
+            }
         }
-        out.insert(name.clone(), obj.into_value())
         let seq = me.next_seq()
         me.tokens.insert(path.clone(), TokenOrigin {
             resource: resource.clone(),
@@ -197,8 +205,9 @@ priv fn Merger.merge_member(
         })
         return out
     }
-    match existing_opt {
-        .Some(existing) => {
+    match existing_idx {
+        .Some(ei) => {
+            let existing = out.values.replace(ei, .Null) catch { std.NotFound { .. } => .Null }
             if existing.is_object() && is_token_value(existing) {
                 let tok_res = match me.tokens.get_view(path) {
                     .Some(t) => t.resource.clone(),
@@ -206,12 +215,12 @@ priv fn Merger.merge_member(
                 }
                 fail collision_error(path, tok_res, resource)
             }
-            let child_target = JsonObject.from_value(existing) ?? JsonObject.new()
-            let merged = me.merge_group(resource, move child_target, obj, path, depth + 1)?
-            out.insert(name.clone(), merged.into_value())
+            let child_target = json_object_from_owned(move existing) ?? JsonObject.new()
+            let merged = me.merge_group(resource, move child_target, move obj, path, depth + 1)?
+            out.values.set(ei, merged.into_value()) catch { std.NotFound { .. } => assert false }
         }
         .None => {
-            let merged = me.merge_group(resource, JsonObject.new(), obj, path, depth + 1)?
+            let merged = me.merge_group(resource, JsonObject.new(), move obj, path, depth + 1)?
             out.insert(name.clone(), merged.into_value())
         }
     }
