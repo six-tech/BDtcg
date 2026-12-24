@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "a31383f1-fd4c-4f1b-b6e2-c7d32603dbea",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 17,
+  "type": "hypothesis",
+  "name": "Zero-Clone View Field Reads and Pre-Sized Vecs in values.blood",
+  "slug": "zero-clone-view-field-reads-and-pre-sized-vecs-in-values-blood",
+  "path": "2026-12-24-17-zero-clone-view-field-reads-and-pre-sized-vecs-in-values-blood.json",
+  "createdAt": "2026-12-24T01:19:46Z",
+  "startedAt": "2026-12-24T01:19:46Z",
+  "finishedAt": "2026-12-24T01:20:37Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "b21d5d5d7d5cd1d6cf0a31c6d4654f4e77a7f61a",
+  "resultCommit": "43ffa425077e22deda697f9fabae10f93d3b59d9",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "b21d5d5d7d5cd1d6cf0a31c6d4654f4e77a7f61a",
+      "resultCommit": "43ffa425077e22deda697f9fabae10f93d3b59d9",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "43ffa425077e22deda697f9fabae10f93d3b59d9"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "typed_projection_200",
+      "before": "95104 B",
+      "after": "93008 B",
+      "delta": "-2096 B (-2.2%)",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
