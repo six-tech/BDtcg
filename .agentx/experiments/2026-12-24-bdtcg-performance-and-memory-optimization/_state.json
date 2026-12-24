@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad",
+  "lastStableCommit": "6ea707368b09f66905c0a54ce18ffedd48910e83",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad"
+      "lastStableCommit": "6ea707368b09f66905c0a54ce18ffedd48910e83"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 38,
+  "nextExperimentIndex": 39,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -480,6 +480,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "2c97ab6088df5e2988d30ed9d204b3d733cee0ad"
+    },
+    {
+      "id": "54ed7195-460c-4aee-b63c-4269f3f5bf75",
+      "index": 38,
+      "type": "hypothesis",
+      "name": "Fast O(1) Reserved/Model Dispatch and Zero-Alloc Fast Paths in bdtcg_gen validate.blood",
+      "path": "2026-12-24-38-fast-o-1-reserved-model-dispatch-and-zero-alloc-fast-paths-in-bdtcg-gen-validate-blood.json",
+      "startedAt": "2026-12-24T01:43:35Z",
+      "finishedAt": "2026-12-24T01:44:59Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "6ea707368b09f66905c0a54ce18ffedd48910e83"
     }
   ]
 }
