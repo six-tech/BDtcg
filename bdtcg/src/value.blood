@@ -65,40 +65,64 @@ pub fn validate_value_with(token_type: str, value: std.json.Value, extensions: V
     }
 }
 
-priv fn str_in(needle: str, list: [str]) -> bool {
-    for item in list {
-        if item == needle {
-            return true
-        }
-    }
-    false
-}
+priv const OPT_NONE: [str; 0] = []
+priv const REQ_COLOR: [str; 2] = ["colorSpace", "components"]
+priv const OPT_COLOR: [str; 2] = ["alpha", "hex"]
+priv const REQ_MEASURED: [str; 2] = ["value", "unit"]
+priv const REQ_STROKE: [str; 2] = ["dashArray", "lineCap"]
+priv const REQ_BORDER: [str; 3] = ["color", "width", "style"]
+priv const REQ_TRANSITION: [str; 3] = ["duration", "delay", "timingFunction"]
+priv const REQ_SHADOW: [str; 5] = ["color", "offsetX", "offsetY", "blur", "spread"]
+priv const OPT_SHADOW: [str; 1] = ["inset"]
+priv const REQ_GRADIENT_STOP: [str; 2] = ["color", "position"]
+priv const REQ_TYPOGRAPHY: [str; 5] = ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight"]
+priv const REQ_BLUR: [str; 2] = ["kind", "radius"]
 
-/// Checks that `value` is an object containing every `required` key and no key
-/// outside `required` and `optional`.
+/// Single-pass bitmask validation that `value` is an object containing every
+/// `required` key and no key outside `required` and `optional` (0 heap allocs).
 priv fn is_exact_object(value: std.json.Value, required: [str], optional: [str]) -> bool {
     match value {
         .Object { keys, .. } => {
-            for req in required {
-                if value.get_view(req).is_none() {
-                    return false
-                }
+            let n = std.buf.len<str>(keys)
+            let req_n = required.len()
+            if n < req_n {
+                return false
             }
-            for i in 0u64..std.buf.len<str>(keys) {
+            let seen: u32 = 0u32
+            let target_mask: u32 = (1u32 << req_n.to_u32()) - 1u32
+            for i in 0u64..n {
                 let k = std.buf.get<str>(keys, i)
-                if !str_in(k, required) && !str_in(k, optional) {
-                    return false
+                let matched = for r in 0u64..req_n {
+                    if k == required[r] {
+                        seen = seen | (1u32 << r.to_u32())
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !matched {
+                    let in_opt = for o in 0u64..optional.len() {
+                        if k == optional[o] {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !in_opt {
+                        return false
+                    }
                 }
             }
-            true
+            seen == target_mask
         }
         _ => false,
     }
 }
 
 priv fn is_ascii_hex_str(s: str, from: u64, to: u64) -> bool {
+    let raw: [u8] = s
     for i in from..to {
-        if !std.text.is_ascii_hexdigit(s.byte(i)) {
+        if !std.text.is_ascii_hexdigit(raw[i]) {
             return false
         }
     }
@@ -132,7 +156,7 @@ priv fn component_in_range(comp: std.json.Value, has_min: bool, min_val: f64, ha
 }
 
 priv fn is_valid_color_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, ["colorSpace", "components"], ["alpha", "hex"]) {
+    if !is_exact_object(value, REQ_COLOR, OPT_COLOR) {
         return false
     }
     let .Some(space_v) = value.get_view("colorSpace") else { return false }
@@ -205,7 +229,7 @@ priv fn is_valid_color_json(value: std.json.Value) -> bool {
 }
 
 priv fn is_valid_measured_json(value: std.json.Value, unit_a: str, unit_b: str) -> bool {
-    if !is_exact_object(value, ["value", "unit"], []) {
+    if !is_exact_object(value, REQ_MEASURED, OPT_NONE) {
         return false
     }
     let .Some(v) = value.get_view("value") else { return false }
@@ -296,7 +320,7 @@ priv fn is_valid_stroke_style_json(value: std.json.Value) -> bool {
         .Some(s) => return is_valid_line_style_name(s),
         .None => {}
     }
-    if !is_exact_object(value, ["dashArray", "lineCap"], []) {
+    if !is_exact_object(value, REQ_STROKE, OPT_NONE) {
         return false
     }
     let .Some(da) = value.get_view("dashArray") else { return false }
@@ -318,7 +342,7 @@ priv fn is_valid_stroke_style_json(value: std.json.Value) -> bool {
 }
 
 priv fn is_valid_border_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, ["color", "width", "style"], []) {
+    if !is_exact_object(value, REQ_BORDER, OPT_NONE) {
         return false
     }
     let .Some(c) = value.get_view("color") else { return false }
@@ -328,7 +352,7 @@ priv fn is_valid_border_json(value: std.json.Value) -> bool {
 }
 
 priv fn is_valid_transition_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, ["duration", "delay", "timingFunction"], []) {
+    if !is_exact_object(value, REQ_TRANSITION, OPT_NONE) {
         return false
     }
     let .Some(d) = value.get_view("duration") else { return false }
@@ -338,7 +362,7 @@ priv fn is_valid_transition_json(value: std.json.Value) -> bool {
 }
 
 priv fn is_valid_shadow_object_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, ["color", "offsetX", "offsetY", "blur", "spread"], ["inset"]) {
+    if !is_exact_object(value, REQ_SHADOW, OPT_SHADOW) {
         return false
     }
     let .Some(c) = value.get_view("color") else { return false }
@@ -390,7 +414,7 @@ priv fn is_valid_gradient_json(value: std.json.Value) -> bool {
             }
             for i in 0u64..n {
                 let stop = std.buf.get<std.json.Value>(items, i)
-                if !is_exact_object(stop, ["color", "position"], []) {
+                if !is_exact_object(stop, REQ_GRADIENT_STOP, OPT_NONE) {
                     return false
                 }
                 let .Some(c) = stop.get_view("color") else { return false }
@@ -406,11 +430,7 @@ priv fn is_valid_gradient_json(value: std.json.Value) -> bool {
 }
 
 priv fn is_valid_typography_json(value: std.json.Value, line_height_dimension: bool) -> bool {
-    if !is_exact_object(
-        value,
-        ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight"],
-        [],
-    ) {
+    if !is_exact_object(value, REQ_TYPOGRAPHY, OPT_NONE) {
         return false
     }
     let .Some(ff) = value.get_view("fontFamily") else { return false }
@@ -427,7 +447,7 @@ priv fn is_valid_typography_json(value: std.json.Value, line_height_dimension: b
 }
 
 priv fn is_valid_blur_json(value: std.json.Value) -> bool {
-    if !is_exact_object(value, ["kind", "radius"], []) {
+    if !is_exact_object(value, REQ_BLUR, OPT_NONE) {
         return false
     }
     let .Some(k) = value.get_view("kind") else { return false }
