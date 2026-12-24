@@ -53,7 +53,7 @@ pub fn build_resolved_tokens(
     groups: Map<str, ResolvedGroup>,
 ) -> ResolvedTokens {
     let fp = compute_fingerprint(order, tokens)
-    let out = ResolvedTokens.new()
+    let out = resolved_tokens_with_capacity(order.len(), groups.len())
     let group_paths: Vec<str> = Vec.with_capacity<str>(groups.len())
     for gp in groups.keys_view() {
         group_paths.push(gp.clone())
@@ -82,7 +82,7 @@ priv fn build_resolved_tokens_owned(
     move groups: Map<str, ResolvedGroup>,
 ) -> ResolvedTokens {
     let fp = compute_fingerprint(order, tokens)
-    let out = ResolvedTokens.new()
+    let out = resolved_tokens_with_capacity(order.len(), groups.len())
     let group_paths: Vec<str> = Vec.with_capacity<str>(groups.len())
     for gp in groups.keys_view() {
         group_paths.push(gp.clone())

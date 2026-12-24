@@ -180,6 +180,16 @@ pub fn ResolvedTokens.new() -> ResolvedTokens {
     }
 }
 
+priv fn resolved_tokens_with_capacity(token_cap: u64, group_cap: u64) -> ResolvedTokens {
+    ResolvedTokens {
+        tokens: Vec.with_capacity<ResolvedToken>(token_cap),
+        token_index: Map.new(),
+        groups: Vec.with_capacity<ResolvedGroup>(group_cap),
+        group_index: Map.new(),
+        fingerprint: "",
+    }
+}
+
 pub fn ResolvedTokens.default() -> ResolvedTokens {
     ResolvedTokens.new()
 }
