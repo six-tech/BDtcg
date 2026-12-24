@@ -24,7 +24,7 @@ All active sources merge into one structure in `resolutionOrder`. Later sources 
 tokens with the same path while groups merge recursively. Selection keys and context values match
 case-insensitively:
 
-```blood
+```rust
 let .Ready(dark) = runtime.resolve([("Theme", "Dark")])? else { return () }
 ```
 

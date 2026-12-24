@@ -17,7 +17,7 @@ Instead of reading dynamic JSON fields everywhere, implement `bdtcg.DtcgTokens` 
 - `DtcgComponentTokens`: adds `component_id() -> str`. Because Blood `0.0.19` does not have
   supertrait syntax, combine both with `<T: bdtcg.DtcgTokens + bdtcg.DtcgComponentTokens>`.
 
-```blood
+```rust
 provide { bdtcg.ExprHook.Disabled } {
     let .Ready(button) = runtime.project<ButtonTokens>([])? else {
         return ()

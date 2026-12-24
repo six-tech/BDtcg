@@ -25,7 +25,7 @@ ws/
 
 Create `ws/workspace.blood`:
 
-```blood
+```rust
 Workspace {
     members: [
         "BJs/bjs"
@@ -59,7 +59,7 @@ loader path:
 `DtcgRuntime.resolve` declares `needs { bdtcg.ExprHook }`. Provide `bdtcg.ExprHook.Disabled` when
 evaluating tokens without JS/TS expressions:
 
-```blood
+```rust
 let runtime = bdtcg.DtcgRuntime.from_json(
     "tokens.json",
     r#"{

@@ -19,7 +19,7 @@ Validation is strict DTCG 2025.10 by default and runs after aliases resolve.
 
 Enable extensions explicitly when constructing the runtime:
 
-```blood
+```rust
 let options = bdtcg.RuntimeOptions.default().with_extensions(bdtcg.ValueExtensions.all())
 let runtime = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", json, options)?
 ```
@@ -28,7 +28,7 @@ let runtime = bdtcg.DtcgRuntime.from_json_with_options("tokens.json", json, opti
 
 Call `ResolvedToken.typed(extensions)` to validate and convert into `TypedValue`:
 
-```blood
+```rust
 let .Some(tok) = tokens.get_view("gutter") else { return () }
 let .Dimension { value: gutter } = tok.typed(runtime.options().extensions)? else {
     return ()

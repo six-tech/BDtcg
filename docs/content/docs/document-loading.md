@@ -12,7 +12,7 @@ order: 60
 
 Only documents reachable from the active selection are requested:
 
-```blood
+```rust
 loop () {
     match runtime.resolve(selection)? {
         .Ready(tokens) => return tokens,

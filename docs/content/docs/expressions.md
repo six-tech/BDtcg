@@ -31,7 +31,7 @@ effective value via `$extensions["dxn.dtcg.expressions"]`:
 `bdtcg_expressions/src/` depends strictly on `needs { bjs.JsEngine, bjs.TsCompiler }` — zero
 references to `bquickjs` or `boxc` appear in library code. Wire backends at the call site:
 
-```blood
+```rust
 let expr_opts = bdtcg_expressions.ExpressionOptions.default()
 provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, bdtcg_expressions.NativeCallHook.None } {
     let .Ready(tokens) = bdtcg_expressions.resolve_with_expressions(runtime, [], expr_opts)? else {
