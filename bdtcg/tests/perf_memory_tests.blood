@@ -1,0 +1,229 @@
+namespace bdtcg
+
+// Deterministic memory & timing telemetry test for all core `bdtcg` benchmarks.
+// Measures exact per-iteration `heap_allocs`, `heap_bytes`, `buffer_copies`, and
+// `ns` via `std.perf.*` after warmup. Run with:
+//   blood test --release --show-output -k "perf_memory_core" BDtcg/bdtcg/tests/perf_memory_tests.blood
+
+priv fn pm_print_line(name: str, iters: u64, dt_ns: u64, allocs: u64, bytes: u64, copies: u64) needs { std.sys.Stdio } {
+    let ns_per = dt_ns / iters
+    let a_per = allocs / iters
+    let b_per = bytes / iters
+    let c_per = copies / iters
+    let _ = try std.sys.Stdio.write_out("METRIC $name ns=$ns_per allocs=$a_per bytes=$b_per copies=$c_per\n")
+}
+
+test "perf_memory_core: measure bdtcg latency and allocations" {
+    provide { std.sys.Host } {
+        let srcs = bdtcg_bench_sources()
+        let palette = srcs.palette.clone()
+        let dark = srcs.dark.clone()
+        let dark_b = bdtcg_bench_theme_json(true, 1u64)
+
+        // 1. resolve_cold_200
+        provide { ExprHook.Disabled } {
+            let rt_check = bdtcg_bench_build_runtime(srcs) catch {
+                err => {
+                    let _ = try std.sys.Stdio.write_out("BUILD_ERR: ${err.to_str()}\n")
+                    assert false
+                    DtcgRuntime.default()
+                }
+            }
+            let r_check = rt_check.resolve([]) catch {
+                err => {
+                    let _ = try std.sys.Stdio.write_out("RESOLVE_ERR: ${err.to_str()}\n")
+                    assert false
+                    .Missing([])
+                }
+            }
+            assert r_check.is_ready()
+            let iters: u64 = 5u64
+            let a0 = std.perf.heap_allocs()
+            let b0 = std.perf.heap_bytes()
+            let c0 = std.perf.buffer_copies()
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0u64
+            for _ in 0u64..iters {
+                let res: Result<u64, DtcgError> = try bdtcg_bench_cold_step(srcs)
+                if res is .Ok(n) { acc = acc.wrapping_add(n) }
+            }
+            let _ = acc.black_box()
+            pm_print_line("resolve_cold_200", iters, std.perf.now_ns() - t0, std.perf.heap_allocs() - a0, std.perf.heap_bytes() - b0, std.perf.buffer_copies() - c0)
+        }
+
+        // 2. resolve_repeat_200
+        let rt = bdtcg_bench_make_runtime()
+        provide { ExprHook.Disabled } {
+            let _ = try rt.resolve([])
+            let iters: u64 = 10u64
+            let a0 = std.perf.heap_allocs()
+            let b0 = std.perf.heap_bytes()
+            let c0 = std.perf.buffer_copies()
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0u64
+            for _ in 0u64..iters {
+                let res: Result<Resolution<ResolvedTokens>, DtcgError> = try rt.resolve([])
+                if res is .Ok(.Ready(toks)) { acc = acc.wrapping_add(toks.len()) }
+            }
+            let _ = acc.black_box()
+            pm_print_line("resolve_repeat_200", iters, std.perf.now_ns() - t0, std.perf.heap_allocs() - a0, std.perf.heap_bytes() - b0, std.perf.buffer_copies() - c0)
+        }
+
+        // 3. resolve_context_switch_200
+        provide { ExprHook.Disabled } {
+            let light_sel: [(str, str); 1] = [("theme", "light")]
+            let dark_sel: [(str, str); 1] = [("theme", "dark")]
+            let _ = try rt.resolve(dark_sel)
+            let iters: u64 = 10u64
+            let a0 = std.perf.heap_allocs()
+            let b0 = std.perf.heap_bytes()
+            let c0 = std.perf.buffer_copies()
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0u64
+            for i in 0u64..iters {
+                let sel = if (i & 1u64) == 0u64 { light_sel } else { dark_sel }
+                let res: Result<Resolution<ResolvedTokens>, DtcgError> = try rt.resolve(sel)
+                if res is .Ok(.Ready(toks)) { acc = acc.wrapping_add(toks.len()) }
+            }
+            let _ = acc.black_box()
+            pm_print_line("resolve_context_switch_200", iters, std.perf.now_ns() - t0, std.perf.heap_allocs() - a0, std.perf.heap_bytes() - b0, std.perf.buffer_copies() - c0)
+        }
+
+        // 4. resolve_affected_200
+        let rt_aff = bdtcg_bench_make_runtime()
+        provide { ExprHook.Disabled } {
+            let dark_sel: [(str, str); 1] = [("theme", "dark")]
+            let changed: [str; 1] = ["theme.surface"]
+            let _ = try rt_aff.replace_json_and_resolve_affected("dark.json", dark_b, dark_sel, changed)
+            let iters: u64 = 6u64
+            let a0 = std.perf.heap_allocs()
+            let b0 = std.perf.heap_bytes()
+            let c0 = std.perf.buffer_copies()
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0u64
+            for i in 0u64..iters {
+                let src = if (i & 1u64) == 0u64 { dark } else { dark_b }
+                let res: Result<Resolution<AffectedResolution>, DtcgError> = try rt_aff.replace_json_and_resolve_affected("dark.json", src, dark_sel, changed)
+                if res is .Ok(.Ready(aff)) { acc = acc.wrapping_add(aff.items_view().len()) }
+            }
+            let _ = acc.black_box()
+            pm_print_line("resolve_affected_200", iters, std.perf.now_ns() - t0, std.perf.heap_allocs() - a0, std.perf.heap_bytes() - b0, std.perf.buffer_copies() - c0)
+        }
+
+        // 5. flatten_200
+        let disc: Result<Resolution<Vec<SourceOccurrence>>, DtcgError> = try rt.discover_active([])
+        let sources: Vec<SourceOccurrence> = match move disc {
+            .Ok(.Ready(s)) => s,
+            .Ok(.Missing(_)) | .Err(_) => [],
+        }
+        let limits = RuntimeLimits.default()
+        let _ = try flatten_sources(sources, limits)
+        let iters_flat: u64 = 10u64
+        let a0 = std.perf.heap_allocs()
+        let b0 = std.perf.heap_bytes()
+        let c0 = std.perf.buffer_copies()
+        let t0 = std.perf.now_ns()
+        let acc_flat: u64 = 0u64
+        for _ in 0u64..iters_flat {
+            let fl: Result<FlattenedSources, DtcgError> = try flatten_sources(sources, limits)
+            if fl is .Ok(f) { acc_flat = acc_flat.wrapping_add(f.order.len()) }
+        }
+        let _ = acc_flat.black_box()
+        pm_print_line("flatten_200", iters_flat, std.perf.now_ns() - t0, std.perf.heap_allocs() - a0, std.perf.heap_bytes() - b0, std.perf.buffer_copies() - c0)
+
+        // 6. color_math_pipeline
+        let hexes: [str; 8] = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4", "#1e293b"]
+        let iters_c: u64 = 50u64
+        let ca0 = std.perf.heap_allocs()
+        let cb0 = std.perf.heap_bytes()
+        let cc0 = std.perf.buffer_copies()
+        let ct0 = std.perf.now_ns()
+        let acc_c: u64 = 0u64
+        for _ in 0u64..iters_c {
+            for i in 0u64..8u64 {
+                let c1 = Color.from_hex(hexes[i]) ?? Color.new(.Srgb, [0.5, 0.5, 0.5], 1.0)
+                let c2 = Color.from_hex(hexes[(i + 1u64) % 8u64]) ?? Color.new(.Srgb, [0.2, 0.2, 0.2], 1.0)
+                let dark_c = c1.convert(.Oklch).convert(.DisplayP3).convert(.Lab).convert(.Hsl).clamp_to_gamut(.Srgb).mix(c2, 0.35).lighten(0.1).darken(0.05)
+                let ratio = dark_c.contrast(c2)
+                let hex = dark_c.to_hex()
+                acc_c = acc_c.wrapping_add(hex.len()).wrapping_add(if ratio > 1.0 { 1u64 } else { 0u64 })
+            }
+        }
+        let _ = acc_c.black_box()
+        pm_print_line("color_math_pipeline", iters_c, std.perf.now_ns() - ct0, std.perf.heap_allocs() - ca0, std.perf.heap_bytes() - cb0, std.perf.buffer_copies() - cc0)
+
+        // 7. typed_projection_200
+        let resolved = bdtcg_bench_resolve_or_empty(rt, [])
+        let exts = ValueExtensions.all()
+        let iters_t: u64 = 20u64
+        let ta0 = std.perf.heap_allocs()
+        let tb0 = std.perf.heap_bytes()
+        let tc0 = std.perf.buffer_copies()
+        let tt0 = std.perf.now_ns()
+        let acc_t: u64 = 0u64
+        for _ in 0u64..iters_t {
+            for tok in resolved.items_view() {
+                let tv: Result<TypedValue, DtcgError> = try tok.typed(exts)
+                if tv is .Ok(v) {
+                    let _ = v.token_type()
+                    acc_t = acc_t.wrapping_add(1u64)
+                }
+            }
+        }
+        let _ = acc_t.black_box()
+        pm_print_line("typed_projection_200", iters_t, std.perf.now_ns() - tt0, std.perf.heap_allocs() - ta0, std.perf.heap_bytes() - tb0, std.perf.buffer_copies() - tc0)
+
+        // 8. export_fingerprint_200
+        let iters_e: u64 = 10u64
+        let ea0 = std.perf.heap_allocs()
+        let eb0 = std.perf.heap_bytes()
+        let ec0 = std.perf.buffer_copies()
+        let et0 = std.perf.now_ns()
+        let acc_e: u64 = 0u64
+        for _ in 0u64..iters_e {
+            let doc = resolved.to_document()
+            let enc = encode_canonical_json(doc)
+            acc_e = acc_e.wrapping_add(enc.len())
+        }
+        let _ = acc_e.black_box()
+        pm_print_line("export_fingerprint_200", iters_e, std.perf.now_ns() - et0, std.perf.heap_allocs() - ea0, std.perf.heap_bytes() - eb0, std.perf.buffer_copies() - ec0)
+
+        // 9. json_ext_roundtrip
+        let iters_j: u64 = 20u64
+        let ja0 = std.perf.heap_allocs()
+        let jb0 = std.perf.heap_bytes()
+        let jc0 = std.perf.buffer_copies()
+        let jt0 = std.perf.now_ns()
+        let acc_j: u64 = 0u64
+        for _ in 0u64..iters_j {
+            let parsed_res: Result<std.json.Value, std.json.Bad> = try parse_json_last_wins(palette)
+            if parsed_res is .Ok(parsed) {
+                let nodes = json_node_count(parsed)
+                let enc = encode_canonical_json(parsed)
+                acc_j = acc_j.wrapping_add(nodes).wrapping_add(enc.len())
+            }
+        }
+        let _ = acc_j.black_box()
+        pm_print_line("json_ext_roundtrip", iters_j, std.perf.now_ns() - jt0, std.perf.heap_allocs() - ja0, std.perf.heap_bytes() - jb0, std.perf.buffer_copies() - jc0)
+
+        // 10. validate_values_all_types
+        let samples = bdtcg_bench_validation_samples()
+        let iters_v: u64 = 100u64
+        let va0 = std.perf.heap_allocs()
+        let vb0 = std.perf.heap_bytes()
+        let vc0 = std.perf.buffer_copies()
+        let vt0 = std.perf.now_ns()
+        let acc_v: u64 = 0u64
+        for _ in 0u64..iters_v {
+            for i in 0u64..16u64 {
+                let pair = samples[i]
+                let vr: Result<(), ValueValidationError> = try validate_value_with(pair.0, pair.1, exts)
+                if vr.is_ok() { acc_v = acc_v.wrapping_add(1u64) }
+            }
+        }
+        let _ = acc_v.black_box()
+        pm_print_line("validate_values_all_types", iters_v, std.perf.now_ns() - vt0, std.perf.heap_allocs() - va0, std.perf.heap_bytes() - vb0, std.perf.buffer_copies() - vc0)
+
+        assert resolved.len() >= 180u64
+    }
+}

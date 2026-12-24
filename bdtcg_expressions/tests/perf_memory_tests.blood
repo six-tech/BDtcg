@@ -1,0 +1,93 @@
+namespace bdtcg_expressions
+
+// Memory & latency metrics test for `bdtcg_expressions`.
+
+priv fn expr_bench_doc_js_32() -> str {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("{\"base\":{\"$$type\":\"color\",\"primary\":{\"$$value\":{\"colorSpace\":\"srgb\",\"components\":[0.23,0.51,0.96]}},\"surface\":{\"$$value\":{\"colorSpace\":\"srgb\",\"components\":[0.98,0.98,0.99]}}},\"space\":{\"$$type\":\"dimension\",\"unit\":{\"$$value\":{\"value\":4,\"unit\":\"px\"}}},\"computed\":{\"$$type\":\"color\"")
+    for i in 0u64..16u64 {
+        let step_f: f64 = (i + 1u64).to_f64() * 0.04
+        out.push_str(",\"c")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"colorSpace\":\"srgb\",\"components\":[0.5,0.5,0.5]},\"$$extensions\":{\"dxn.dtcg.expressions\":{\"imports\":{\"dxn.dtcg/color\":\"color\"},\"inputs\":{\"a\":\"{base.primary}\",\"b\":\"{base.surface}\"},\"js\":\"color.mix(a, b, ")
+        out.push_str("$step_f")
+        out.push_str(")\"}}}")
+    }
+    out.push_str("},\"sizes\":{\"$$type\":\"dimension\"")
+    for i in 0u64..16u64 {
+        let mult = i + 1u64
+        out.push_str(",\"s")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"value\":4,\"unit\":\"px\"},\"$$extensions\":{\"dxn.dtcg.expressions\":{\"inputs\":{\"u\":\"{space.unit}\"},\"js\":\"({ value: u.value * ")
+        out.push_u64(mult)
+        out.push_str(", unit: u.unit })\"}}}")
+    }
+    out.push_str("}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn expr_pm_print_line(name: str, iters: u64, dt_ns: u64, allocs: u64, bytes: u64, copies: u64) needs { std.sys.Stdio } {
+    let ns_per = dt_ns / iters
+    let a_per = allocs / iters
+    let b_per = bytes / iters
+    let c_per = copies / iters
+    let _ = try std.sys.Stdio.write_out("METRIC $name ns=$ns_per allocs=$a_per bytes=$b_per copies=$c_per\n")
+}
+
+test "perf_memory_expr: measure bdtcg_expressions latency and allocations" {
+    provide { std.sys.Host } {
+        provide { bquickjs.QuickJs, boxc.TsCompiler.Oxc, NativeCallHook.None } {
+            let doc = expr_bench_doc_js_32()
+            let rt_res: Result<bdtcg.DtcgRuntime, bdtcg.DtcgError> = try bdtcg.DtcgRuntime.from_json("tokens.json", doc)
+            let rt: bdtcg.DtcgRuntime = match move rt_res {
+                .Ok(r) => r,
+                .Err(_) => bdtcg.DtcgRuntime.default(),
+            }
+            let opts = ExpressionOptions.default()
+
+            let warm_res: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try resolve_with_expressions(rt, [], opts)
+            assert warm_res is .Ok(.Ready(_))
+
+            let iters: u64 = 5u64
+            let a0 = std.perf.heap_allocs()
+            let b0 = std.perf.heap_bytes()
+            let c0 = std.perf.buffer_copies()
+            let t0 = std.perf.now_ns()
+            let acc1: u64 = 0u64
+            for _ in 0u64..iters {
+                let res: Result<bdtcg.Resolution<bdtcg.ResolvedTokens>, bdtcg.DtcgError> = try resolve_with_expressions(rt, [], opts)
+                if res is .Ok(.Ready(toks)) { acc1 = acc1.wrapping_add(toks.len()) }
+            }
+            let _ = acc1.black_box()
+            expr_pm_print_line("expr_resolve_js_32", iters, std.perf.now_ns() - t0, std.perf.heap_allocs() - a0, std.perf.heap_bytes() - b0, std.perf.buffer_copies() - c0)
+
+            let base_res: Result<std.json.Value, std.json.Bad> = try bdtcg.parse_json_last_wins("{\"value\":16,\"unit\":\"px\"}")
+            let base_val: std.json.Value = match move base_res {
+                .Ok(v) => v,
+                .Err(_) => .Null,
+            }
+            let expr = StandaloneExpression.ts("const scale: number = 1.5; ({ value: base.value * scale, unit: base.unit })")
+                .with_input("base", base_val)
+            let eval_res: Result<ExpressionEvaluator, bdtcg.DtcgError> = try ExpressionEvaluator.new(ExpressionOptions.default(), bdtcg.ValueExtensions.default())
+            match move eval_res {
+                .Ok(eval) => {
+                    let _ = try eval.evaluate_typed(expr, "dimension")
+                    let iters2: u64 = 10u64
+                    let ea0 = std.perf.heap_allocs()
+                    let eb0 = std.perf.heap_bytes()
+                    let ec0 = std.perf.buffer_copies()
+                    let et0 = std.perf.now_ns()
+                    let acc2: u64 = 0u64
+                    for _ in 0u64..iters2 {
+                        let vr: Result<std.json.Value, bdtcg.DtcgError> = try eval.evaluate_typed(expr, "dimension")
+                        if vr is .Ok(v) { acc2 = acc2.wrapping_add((bdtcg.json_get_f64(v, "value") ?? 0.0).to_u64()) }
+                    }
+                    let _ = acc2.black_box()
+                    expr_pm_print_line("expr_standalone_ts_batch", iters2, std.perf.now_ns() - et0, std.perf.heap_allocs() - ea0, std.perf.heap_bytes() - eb0, std.perf.buffer_copies() - ec0)
+                    eval.close()
+                }
+                .Err(_) => assert false,
+            }
+        }
+    }
+}

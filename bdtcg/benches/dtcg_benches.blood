@@ -1,0 +1,432 @@
+namespace bdtcg
+
+// Performance benchmark suite covering the core DTCG 2025.10 runtime, resolver,
+// flattener, 14-space Color 4 math, typed projections, export/fingerprinting,
+// canonical JSON encoding, and value validation.
+
+priv fn bdtcg_bench_root_json() -> str {
+    """
+    {
+      "version": "2025.10",
+      "resolutionOrder": [
+        { "$$ref": "#/sets/base" },
+        { "$$ref": "#/modifiers/theme" }
+      ],
+      "sets": {
+        "base": {
+          "sources": [
+            { "$$ref": "palette.json" },
+            { "$$ref": "foundation.json" }
+          ]
+        }
+      },
+      "modifiers": {
+        "theme": {
+          "default": "light",
+          "contexts": {
+            "light": [{ "$$ref": "light.json" }],
+            "dark": [{ "$$ref": "dark.json" }]
+          }
+        }
+      }
+    }
+    """
+}
+
+priv fn bdtcg_bench_palette_json() -> str {
+    let out = std.bytes.Bytes.with_capacity(8192)
+    out.push_str("{\"palette\":{\"$$type\":\"color\",\"$$description\":\"Base palette\"")
+    for g in 0u64..8u64 {
+        out.push_str(",\"hue")
+        out.push_u64(g)
+        out.push_str("\":{")
+        for s in 0u64..10u64 {
+            if s > 0u64 {
+                out.push_byte(',')
+            }
+            let r: u64 = (20u64 + g * 28u64 + s * 4u64) % 256u64
+            let gr: u64 = (40u64 + s * 20u64) % 256u64
+            let bl: u64 = (220u64 - g * 18u64 - s * 8u64) % 256u64
+            let rf: f64 = r.to_f64() / 255.0
+            let gf: f64 = gr.to_f64() / 255.0
+            let bf: f64 = bl.to_f64() / 255.0
+            out.push_str("\"s")
+            out.push_u64(s)
+            out.push_str("\":{\"$$value\":{\"colorSpace\":\"srgb\",\"components\":[")
+            out.push_str("$rf")
+            out.push_byte(',')
+            out.push_str("$gf")
+            out.push_byte(',')
+            out.push_str("$bf")
+            out.push_str("]}}")
+        }
+        out.push_byte('}')
+    }
+    out.push_str("},\"space\":{\"$$type\":\"dimension\"")
+    for i in 0u64..24u64 {
+        out.push_str(",\"d")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"value\":")
+        out.push_u64((i + 1u64) * 4u64)
+        out.push_str(",\"unit\":\"px\"}}")
+    }
+    out.push_str("},\"duration\":{\"$$type\":\"duration\"")
+    for i in 0u64..8u64 {
+        out.push_str(",\"t")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"value\":")
+        out.push_u64((i + 1u64) * 50u64)
+        out.push_str(",\"unit\":\"ms\"}}")
+    }
+    out.push_str("},\"ease\":{\"$$type\":\"cubicBezier\"")
+    for i in 0u64..8u64 {
+        out.push_str(",\"c")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":[0.2,0.0,0.4,1.0]}")
+    }
+    out.push_str("},\"font\":{\"family\":{\"$$type\":\"fontFamily\",\"sans\":{\"$$value\":[\"Inter\",\"sans-serif\"]},\"mono\":{\"$$value\":[\"JetBrains Mono\",\"monospace\"]}},\"weight\":{\"$$type\":\"fontWeight\",\"regular\":{\"$$value\":400},\"bold\":{\"$$value\":700}}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn bdtcg_bench_foundation_json() -> str {
+    let out = std.bytes.Bytes.with_capacity(8192)
+    out.push_str("{\"semantic\":{\"$$type\":\"color\"")
+    for i in 0u64..32u64 {
+        let g = i % 8u64
+        let s = i % 10u64
+        out.push_str(",\"c")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":\"{palette.hue")
+        out.push_u64(g)
+        out.push_str(".s")
+        out.push_u64(s)
+        out.push_str("}\"}")
+    }
+    out.push_str("},\"extended\":{\"$$extends\":\"{semantic}\",\"c0\":{\"$$value\":\"{palette.hue1.s5}\"},\"extra\":{\"$$value\":\"{semantic.c1}\"}}")
+    out.push_str(",\"comp\":{\"border\":{\"$$type\":\"border\"")
+    for i in 0u64..12u64 {
+        out.push_str(",\"b")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"color\":\"{semantic.c")
+        out.push_u64(i)
+        out.push_str("}\",\"width\":\"{space.d0}\",\"style\":\"solid\"}}")
+    }
+    out.push_str("},\"shadow\":{\"$$type\":\"shadow\"")
+    for i in 0u64..12u64 {
+        out.push_str(",\"sh")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"color\":\"{semantic.c")
+        out.push_u64(i)
+        out.push_str("}\",\"offsetX\":\"{space.d0}\",\"offsetY\":\"{space.d1}\",\"blur\":\"{space.d2}\",\"spread\":\"{space.d0}\"}}")
+    }
+    out.push_str("},\"type\":{\"$$type\":\"typography\"")
+    for i in 0u64..12u64 {
+        out.push_str(",\"ty")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"fontFamily\":\"{font.family.sans}\",\"fontSize\":\"{space.d3}\",\"fontWeight\":\"{font.weight.regular}\",\"letterSpacing\":\"{space.d0}\",\"lineHeight\":1.5}}")
+    }
+    out.push_str("},\"grad\":{\"$$type\":\"gradient\"")
+    for i in 0u64..8u64 {
+        out.push_str(",\"g")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":[{\"color\":\"{semantic.c0}\",\"position\":0.0},{\"color\":\"{semantic.c1}\",\"position\":1.0}]}")
+    }
+    out.push_str("},\"trans\":{\"$$type\":\"transition\"")
+    for i in 0u64..8u64 {
+        out.push_str(",\"tr")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":{\"duration\":\"{duration.t0}\",\"delay\":\"{duration.t1}\",\"timingFunction\":\"{ease.c0}\"}}")
+    }
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn bdtcg_bench_theme_json(is_dark: bool, tweak: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048)
+    let base_hue: u64 = if is_dark { 6u64 } else { 0u64 }
+    let base_step: u64 = if is_dark { (8u64 + tweak) % 10u64 } else { (1u64 + tweak) % 10u64 }
+    out.push_str("{\"theme\":{\"$$type\":\"color\",\"surface\":{\"$$value\":\"{palette.hue")
+    out.push_u64(base_hue)
+    out.push_str(".s")
+    out.push_u64(base_step)
+    out.push_str("}\"},\"onSurface\":{\"$$value\":\"{palette.hue")
+    out.push_u64((base_hue + 1u64) % 8u64)
+    out.push_str(".s")
+    out.push_u64((base_step + 5u64) % 10u64)
+    out.push_str("}\"}")
+    for i in 0u64..16u64 {
+        out.push_str(",\"accent")
+        out.push_u64(i)
+        out.push_str("\":{\"$$value\":\"{semantic.c")
+        out.push_u64((i + tweak) % 32u64)
+        out.push_str("}\"}")
+    }
+    out.push_str("}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv struct BdtcgBenchSources {
+    priv root: str
+    priv palette: str
+    priv foundation: str
+    priv light: str
+    priv dark: str
+}
+
+priv fn bdtcg_bench_sources() -> BdtcgBenchSources {
+    BdtcgBenchSources {
+        root: bdtcg_bench_root_json(),
+        palette: bdtcg_bench_palette_json(),
+        foundation: bdtcg_bench_foundation_json(),
+        light: bdtcg_bench_theme_json(false, 0u64),
+        dark: bdtcg_bench_theme_json(true, 0u64),
+    }
+}
+
+priv fn bdtcg_bench_build_runtime(srcs: BdtcgBenchSources) -> DtcgRuntime fails { DtcgError } {
+    let rt = DtcgRuntime.from_json("root.json", srcs.root)?
+    rt.provide_json("palette.json", srcs.palette)?
+    rt.provide_json("foundation.json", srcs.foundation)?
+    rt.provide_json("light.json", srcs.light)?
+    rt.provide_json("dark.json", srcs.dark)?
+    rt
+}
+
+priv fn bdtcg_bench_make_runtime() -> DtcgRuntime {
+    let res: Result<DtcgRuntime, DtcgError> = try bdtcg_bench_build_runtime(bdtcg_bench_sources())
+    match move res {
+        .Ok(rt) => rt,
+        .Err(_) => DtcgRuntime.default(),
+    }
+}
+
+priv fn bdtcg_bench_resolve_or_empty(rt: DtcgRuntime, sel: [(str, str)]) -> ResolvedTokens {
+    provide { ExprHook.Disabled } {
+        let res: Result<Resolution<ResolvedTokens>, DtcgError> = try rt.resolve(sel)
+        match move res {
+            .Ok(.Ready(t)) => t,
+            .Ok(.Missing(_)) | .Err(_) => ResolvedTokens.new(),
+        }
+    }
+}
+
+priv fn bdtcg_bench_cold_step(srcs: BdtcgBenchSources) -> u64 needs { ExprHook } fails { DtcgError } {
+    let rt = bdtcg_bench_build_runtime(srcs)?
+    match rt.resolve([])? {
+        .Ready(tokens) => tokens.len(),
+        .Missing(_) => 0u64,
+    }
+}
+
+priv fn bdtcg_bench_parse_or_null(text: str) -> std.json.Value {
+    let res: Result<std.json.Value, std.json.Bad> = try parse_json_last_wins(text)
+    match move res {
+        .Ok(v) => v,
+        .Err(_) => .Null,
+    }
+}
+
+priv fn bdtcg_bench_validation_samples() -> [(str, std.json.Value); 16] {
+    [
+        ("color", bdtcg_bench_parse_or_null("{\"colorSpace\":\"srgb\",\"components\":[0.2,0.4,0.8],\"alpha\":0.9,\"hex\":\"#3366cc\"}")),
+        ("dimension", bdtcg_bench_parse_or_null("{\"value\":16,\"unit\":\"px\"}")),
+        ("fontFamily", bdtcg_bench_parse_or_null("[\"Inter\",\"sans-serif\"]")),
+        ("fontWeight", bdtcg_bench_parse_or_null("600")),
+        ("duration", bdtcg_bench_parse_or_null("{\"value\":250,\"unit\":\"ms\"}")),
+        ("cubicBezier", bdtcg_bench_parse_or_null("[0.2,0.0,0.4,1.0]")),
+        ("number", bdtcg_bench_parse_or_null("1.5")),
+        ("strokeStyle", bdtcg_bench_parse_or_null("{\"dashArray\":[{\"value\":4,\"unit\":\"px\"},{\"value\":2,\"unit\":\"px\"}],\"lineCap\":\"round\"}")),
+        ("border", bdtcg_bench_parse_or_null("{\"color\":{\"colorSpace\":\"srgb\",\"components\":[0,0,0]},\"width\":{\"value\":1,\"unit\":\"px\"},\"style\":\"solid\"}")),
+        ("transition", bdtcg_bench_parse_or_null("{\"duration\":{\"value\":200,\"unit\":\"ms\"},\"delay\":{\"value\":0,\"unit\":\"ms\"},\"timingFunction\":[0.2,0,0.4,1]}")),
+        ("shadow", bdtcg_bench_parse_or_null("[{\"color\":{\"colorSpace\":\"srgb\",\"components\":[0,0,0],\"alpha\":0.25},\"offsetX\":{\"value\":0,\"unit\":\"px\"},\"offsetY\":{\"value\":4,\"unit\":\"px\"},\"blur\":{\"value\":12,\"unit\":\"px\"},\"spread\":{\"value\":0,\"unit\":\"px\"}}]")),
+        ("gradient", bdtcg_bench_parse_or_null("[{\"color\":{\"colorSpace\":\"srgb\",\"components\":[1,0,0]},\"position\":0},{\"color\":{\"colorSpace\":\"srgb\",\"components\":[0,0,1]},\"position\":1}]")),
+        ("typography", bdtcg_bench_parse_or_null("{\"fontFamily\":[\"Inter\",\"sans-serif\"],\"fontSize\":{\"value\":16,\"unit\":\"px\"},\"fontWeight\":400,\"letterSpacing\":{\"value\":0,\"unit\":\"px\"},\"lineHeight\":1.5}")),
+        ("dxn.dtcg.blur", bdtcg_bench_parse_or_null("{\"radius\":{\"value\":8,\"unit\":\"px\"},\"kind\":\"background\"}")),
+        ("dxn.dtcg.string", bdtcg_bench_parse_or_null("\"hello\"")),
+        ("dxn.dtcg.boolean", bdtcg_bench_parse_or_null("true")),
+    ]
+}
+
+/// Cold resolution of a 200+ token multi-source design system from raw JSON strings.
+pub fn bench_resolve_cold_200(mut b: std.perf.Bencher) -> u64 {
+    let srcs = bdtcg_bench_sources()
+    let acc: u64 = 0u64
+    provide { ExprHook.Disabled } {
+        while b.step() {
+            let res: Result<u64, DtcgError> = try bdtcg_bench_cold_step(srcs)
+            if res is .Ok(n) {
+                acc = acc.wrapping_add(n)
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// Repeated resolution of the same loaded 200+ token runtime and selection.
+pub fn bench_resolve_repeat_200(mut b: std.perf.Bencher) -> u64 {
+    let rt = bdtcg_bench_make_runtime()
+    let acc: u64 = 0u64
+    provide { ExprHook.Disabled } {
+        while b.step() {
+            let res: Result<Resolution<ResolvedTokens>, DtcgError> = try rt.resolve([])
+            if res is .Ok(.Ready(tokens)) {
+                acc = acc.wrapping_add(tokens.len())
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// Context-switching (`light` <-> `dark`) on a loaded 200+ token runtime.
+pub fn bench_resolve_context_switch_200(mut b: std.perf.Bencher) -> u64 {
+    let rt = bdtcg_bench_make_runtime()
+    let light_sel: [(str, str); 1] = [("theme", "light")]
+    let dark_sel: [(str, str); 1] = [("theme", "dark")]
+    let flip: u64 = 0u64
+    let acc: u64 = 0u64
+    provide { ExprHook.Disabled } {
+        while b.step() {
+            let sel = if (flip & 1u64) == 0u64 { light_sel } else { dark_sel }
+            flip = flip.wrapping_add(1u64)
+            let res: Result<Resolution<ResolvedTokens>, DtcgError> = try rt.resolve(sel)
+            if res is .Ok(.Ready(tokens)) {
+                acc = acc.wrapping_add(tokens.len())
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// Incremental `replace_json_and_resolve_affected` on one changed theme source.
+pub fn bench_resolve_affected_200(mut b: std.perf.Bencher) -> u64 {
+    let rt = bdtcg_bench_make_runtime()
+    let dark_a = bdtcg_bench_theme_json(true, 0u64)
+    let dark_b = bdtcg_bench_theme_json(true, 1u64)
+    let dark_sel: [(str, str); 1] = [("theme", "dark")]
+    let changed: [str; 1] = ["theme.surface"]
+    let flip: u64 = 0u64
+    let acc: u64 = 0u64
+    provide { ExprHook.Disabled } {
+        while b.step() {
+            let next_json = if (flip & 1u64) == 0u64 { dark_b } else { dark_a }
+            flip = flip.wrapping_add(1u64)
+            let res: Result<Resolution<AffectedResolution>, DtcgError> = try rt.replace_json_and_resolve_affected("dark.json", next_json, dark_sel, changed)
+            if res is .Ok(.Ready(aff)) {
+                acc = acc.wrapping_add(aff.items_view().len())
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// Direct `flatten_sources` on discovered active sources of the 200+ token graph.
+pub fn bench_flatten_200(mut b: std.perf.Bencher) -> u64 {
+    let rt = bdtcg_bench_make_runtime()
+    let disc: Result<Resolution<Vec<SourceOccurrence>>, DtcgError> = try rt.discover_active([])
+    let sources: Vec<SourceOccurrence> = match move disc {
+        .Ok(.Ready(s)) => s,
+        .Ok(.Missing(_)) | .Err(_) => [],
+    }
+    let limits = RuntimeLimits.default()
+    let acc: u64 = 0u64
+    while b.step() {
+        let res: Result<FlattenedSources, DtcgError> = try flatten_sources(sources, limits)
+        if res is .Ok(flat) {
+            acc = acc.wrapping_add(flat.order.len())
+        }
+    }
+    acc.black_box()
+}
+
+/// 14-space CSS Color 4 conversion, gamut clamping, mixing, contrast, and hex I/O.
+pub fn bench_color_math_pipeline(mut b: std.perf.Bencher) -> u64 {
+    let hexes: [str; 8] = [
+        "#3b82f6", "#ef4444", "#10b981", "#f59e0b",
+        "#8b5cf6", "#ec4899", "#06b6d4", "#1e293b",
+    ]
+    let acc: u64 = 0u64
+    while b.step() {
+        let i: u64 = 0u64
+        while i < 8u64 {
+            let c1 = Color.from_hex(hexes[i]) ?? Color.new(.Srgb, [0.5, 0.5, 0.5], 1.0)
+            let c2 = Color.from_hex(hexes[(i + 1u64) % 8u64]) ?? Color.new(.Srgb, [0.2, 0.2, 0.2], 1.0)
+            let dark = c1
+                .convert(.Oklch)
+                .convert(.DisplayP3)
+                .convert(.Lab)
+                .convert(.Hsl)
+                .clamp_to_gamut(.Srgb)
+                .mix(c2, 0.35)
+                .lighten(0.1)
+                .darken(0.05)
+            let ratio = dark.contrast(c2)
+            let hex = dark.to_hex()
+            acc = acc.wrapping_add(hex.len()).wrapping_add(if ratio > 1.0 { 1u64 } else { 0u64 })
+            i += 1u64
+        }
+    }
+    acc.black_box()
+}
+
+/// Typed value projection (`ResolvedToken.typed`) across all 200+ resolved tokens.
+pub fn bench_typed_projection_200(mut b: std.perf.Bencher) -> u64 {
+    let rt = bdtcg_bench_make_runtime()
+    let resolved = bdtcg_bench_resolve_or_empty(rt, [])
+    let exts = ValueExtensions.all()
+    let acc: u64 = 0u64
+    while b.step() {
+        for tok in resolved.items_view() {
+            let res: Result<TypedValue, DtcgError> = try tok.typed(exts)
+            if res is .Ok(tv) {
+                let _ = tv.token_type()
+                acc = acc.wrapping_add(1u64)
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// DTCG document export (`to_document`) and canonical JSON serialization.
+pub fn bench_export_fingerprint_200(mut b: std.perf.Bencher) -> u64 {
+    let rt = bdtcg_bench_make_runtime()
+    let resolved = bdtcg_bench_resolve_or_empty(rt, [])
+    let acc: u64 = 0u64
+    while b.step() {
+        let doc = resolved.to_document()
+        let enc = encode_canonical_json(doc)
+        acc = acc.wrapping_add(enc.len())
+    }
+    acc.black_box()
+}
+
+/// `json_ext` last-wins parse, node counting, and canonical JSON serialization.
+pub fn bench_json_ext_roundtrip(mut b: std.perf.Bencher) -> u64 {
+    let payload = bdtcg_bench_palette_json()
+    let acc: u64 = 0u64
+    while b.step() {
+        let res: Result<std.json.Value, std.json.Bad> = try parse_json_last_wins(payload)
+        if res is .Ok(parsed) {
+            let nodes = json_node_count(parsed)
+            let encoded = encode_canonical_json(parsed)
+            acc = acc.wrapping_add(nodes).wrapping_add(encoded.len())
+        }
+    }
+    acc.black_box()
+}
+
+/// Direct `validate_value_with` across all 13 DTCG 2025.10 + 3 extension token types.
+pub fn bench_validate_values_all_types(mut b: std.perf.Bencher) -> u64 {
+    let samples = bdtcg_bench_validation_samples()
+    let exts = ValueExtensions.all()
+    let acc: u64 = 0u64
+    while b.step() {
+        for i in 0u64..16u64 {
+            let pair = samples[i]
+            let res: Result<(), ValueValidationError> = try validate_value_with(pair.0, pair.1, exts)
+            if res.is_ok() {
+                acc = acc.wrapping_add(1u64)
+            }
+        }
+    }
+    acc.black_box()
+}

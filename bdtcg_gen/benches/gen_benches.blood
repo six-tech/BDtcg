@@ -1,0 +1,89 @@
+namespace bdtcg_gen
+
+// Performance benchmarks for the two-stage codegen scanner, validator, and emitters.
+
+priv fn gen_bench_sample_source() -> str {
+    let out = std.bytes.Bytes.with_capacity(8192)
+    out.push_str("namespace design_system\n\n")
+    for s in 0u64..6u64 {
+        out.push_str("/// @dtcg_tokens(root: \"ds.group")
+        out.push_u64(s)
+        out.push_str("\")\n")
+        out.push_str("pub struct GroupTokens")
+        out.push_u64(s)
+        out.push_str(" {\n")
+        for f in 0u64..12u64 {
+            out.push_str("    /// @dtcg(path: \"item_")
+            out.push_u64(f)
+            out.push_str("\")\n")
+            if f % 3u64 == 0u64 {
+                out.push_str("    pub color_")
+                out.push_u64(f)
+                out.push_str(": bdtcg.Color\n")
+            } else if f % 3u64 == 1u64 {
+                out.push_str("    pub size_")
+                out.push_u64(f)
+                out.push_str(": bdtcg.Dimension\n")
+            } else {
+                out.push_str("    pub shadow_")
+                out.push_u64(f)
+                out.push_str(": Option<bdtcg.Shadow>\n")
+            }
+        }
+        out.push_str("}\n\n")
+    }
+    for m in 0u64..3u64 {
+        out.push_str("/// @expression_module(specifier: \"acme/math")
+        out.push_u64(m)
+        out.push_str("\")\n")
+        out.push_str("pub struct MathMod")
+        out.push_u64(m)
+        out.push_str(" {}\n\n")
+        for fn_i in 0u64..8u64 {
+            out.push_str("/// Scales a dimension or mixes colors.\n")
+            out.push_str("pub fn MathMod")
+            out.push_u64(m)
+            out.push_str(".calc_")
+            out.push_u64(fn_i)
+            out.push_str("(a: f64, b: f64, label: str) -> f64 {\n")
+            out.push_str("    a + b + label.len().to_f64()\n")
+            out.push_str("}\n\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn gen_bench_scan_and_validate_step(src: str) -> ValidatedBundle fails { CodegenError } {
+    let scanned = scan_source("design_system.blood", src)?
+    validate_bundle(scanned.structs, scanned.fns)?
+}
+
+/// Scans Blood source doc tags and validates all 27 codegen rules.
+pub fn bench_gen_scan_validate(mut b: std.perf.Bencher) -> u64 {
+    let src = gen_bench_sample_source()
+    let acc: u64 = 0u64
+    while b.step() {
+        let res: Result<ValidatedBundle, CodegenError> = try gen_bench_scan_and_validate_step(src)
+        if res is .Ok(bundle) {
+            acc = acc.wrapping_add(bundle.token_structs.len()).wrapping_add(bundle.expr_modules.len())
+        }
+    }
+    acc.black_box()
+}
+
+/// Emits generated Blood glue code and `.d.ts` TypeScript declarations from a validated bundle.
+pub fn bench_gen_emit_all(mut b: std.perf.Bencher) -> u64 {
+    let src = gen_bench_sample_source()
+    let bundle_res: Result<ValidatedBundle, CodegenError> = try gen_bench_scan_and_validate_step(src)
+    let bundle: ValidatedBundle = match move bundle_res {
+        .Ok(bu) => bu,
+        .Err(_) => ValidatedBundle { token_structs: [], expr_modules: [] },
+    }
+    let acc: u64 = 0u64
+    while b.step() {
+        let blood_code = emit_generated_blood("design_system", bundle)
+        let dts_code = emit_dts(bundle.expr_modules)
+        acc = acc.wrapping_add(blood_code.len()).wrapping_add(dts_code.len())
+    }
+    acc.black_box()
+}

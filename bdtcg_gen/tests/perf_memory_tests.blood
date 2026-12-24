@@ -1,0 +1,50 @@
+namespace bdtcg_gen
+
+// Memory & latency metrics test for `bdtcg_gen`.
+
+priv fn gen_pm_print_line(name: str, iters: u64, dt_ns: u64, allocs: u64, bytes: u64, copies: u64) needs { std.sys.Stdio } {
+    let ns_per = dt_ns / iters
+    let a_per = allocs / iters
+    let b_per = bytes / iters
+    let c_per = copies / iters
+    let _ = try std.sys.Stdio.write_out("METRIC $name ns=$ns_per allocs=$a_per bytes=$b_per copies=$c_per\n")
+}
+
+test "perf_memory_gen: measure bdtcg_gen latency and allocations" {
+    provide { std.sys.Host } {
+        let src = gen_bench_sample_source()
+        let bundle_res: Result<ValidatedBundle, CodegenError> = try gen_bench_scan_and_validate_step(src)
+        let bundle0: ValidatedBundle = match move bundle_res {
+            .Ok(bu) => bu,
+            .Err(_) => ValidatedBundle { token_structs: [], expr_modules: [] },
+        }
+        assert bundle0.token_structs.len() == 6u64
+        assert bundle0.expr_modules.len() == 3u64
+
+        let iters: u64 = 20u64
+        let a0 = std.perf.heap_allocs()
+        let b0 = std.perf.heap_bytes()
+        let c0 = std.perf.buffer_copies()
+        let t0 = std.perf.now_ns()
+        let acc1: u64 = 0u64
+        for _ in 0u64..iters {
+            let bu: Result<ValidatedBundle, CodegenError> = try gen_bench_scan_and_validate_step(src)
+            if bu is .Ok(v) { acc1 = acc1.wrapping_add(v.token_structs.len()) }
+        }
+        let _ = acc1.black_box()
+        gen_pm_print_line("gen_scan_validate", iters, std.perf.now_ns() - t0, std.perf.heap_allocs() - a0, std.perf.heap_bytes() - b0, std.perf.buffer_copies() - c0)
+
+        let ea0 = std.perf.heap_allocs()
+        let eb0 = std.perf.heap_bytes()
+        let ec0 = std.perf.buffer_copies()
+        let et0 = std.perf.now_ns()
+        let acc2: u64 = 0u64
+        for _ in 0u64..iters {
+            let bc = emit_generated_blood("design_system", bundle0)
+            let dts = emit_dts(bundle0.expr_modules)
+            acc2 = acc2.wrapping_add(bc.len()).wrapping_add(dts.len())
+        }
+        let _ = acc2.black_box()
+        gen_pm_print_line("gen_emit_all", iters, std.perf.now_ns() - et0, std.perf.heap_allocs() - ea0, std.perf.heap_bytes() - eb0, std.perf.buffer_copies() - ec0)
+    }
+}
