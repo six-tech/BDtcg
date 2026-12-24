@@ -58,12 +58,37 @@ pub fn ColorSpace.name(me: ColorSpace) -> str {
 }
 
 pub fn ColorSpace.from_name(name: str) -> Option<ColorSpace> {
-    for space in ALL_COLOR_SPACES {
-        if space.name() == name {
-            return .Some(space)
-        }
+    if name == "srgb" {
+        .Some(.Srgb)
+    } else if name == "oklch" {
+        .Some(.Oklch)
+    } else if name == "display-p3" {
+        .Some(.DisplayP3)
+    } else if name == "srgb-linear" {
+        .Some(.SrgbLinear)
+    } else if name == "hsl" {
+        .Some(.Hsl)
+    } else if name == "hwb" {
+        .Some(.Hwb)
+    } else if name == "lab" {
+        .Some(.Lab)
+    } else if name == "lch" {
+        .Some(.Lch)
+    } else if name == "oklab" {
+        .Some(.Oklab)
+    } else if name == "a98-rgb" {
+        .Some(.A98Rgb)
+    } else if name == "prophoto-rgb" {
+        .Some(.ProphotoRgb)
+    } else if name == "rec2020" {
+        .Some(.Rec2020)
+    } else if name == "xyz-d65" {
+        .Some(.XyzD65)
+    } else if name == "xyz-d50" {
+        .Some(.XyzD50)
+    } else {
+        .None
     }
-    .None
 }
 
 /// One color component: a number, or the `"none"` keyword.
@@ -375,6 +400,10 @@ priv fn req_str(v: std.json.Value) -> str {
     v.as_str() ?? ""
 }
 
+priv fn req_str_view(v: std.json.Value) -> view str {
+    v.as_str_view() ?? ""
+}
+
 priv fn parse_component(v: std.json.Value) -> Component {
     match v.as_f64() {
         .Some(n) => .Number { value: n },
@@ -383,7 +412,7 @@ priv fn parse_component(v: std.json.Value) -> Component {
 }
 
 priv fn parse_color_unchecked(value: std.json.Value) -> Color {
-    let space_name = req_str(req_field(value, "colorSpace"))
+    let space_name: view str = req_str_view(req_field(value, "colorSpace"))
     let color_space = ColorSpace.from_name(space_name) ?? .Srgb
     let comps_val = req_field(value, "components")
     let c0: Component = .None
@@ -414,7 +443,7 @@ priv fn parse_color_unchecked(value: std.json.Value) -> Color {
 }
 
 priv fn parse_dimension_unchecked(value: std.json.Value) -> Dimension {
-    let unit_str = req_str(req_field(value, "unit"))
+    let unit_str: view str = req_str_view(req_field(value, "unit"))
     Dimension {
         value: req_f64(req_field(value, "value")),
         unit: if unit_str == "px" { .Px } else { .Rem },
@@ -422,7 +451,7 @@ priv fn parse_dimension_unchecked(value: std.json.Value) -> Dimension {
 }
 
 priv fn parse_duration_unchecked(value: std.json.Value) -> Duration {
-    let unit_str = req_str(req_field(value, "unit"))
+    let unit_str: view str = req_str_view(req_field(value, "unit"))
     Duration {
         value: req_f64(req_field(value, "value")),
         unit: if unit_str == "ms" { .Ms } else { .S },
@@ -430,22 +459,23 @@ priv fn parse_duration_unchecked(value: std.json.Value) -> Duration {
 }
 
 priv fn parse_font_family_unchecked(value: std.json.Value) -> FontFamily {
-    let names: Vec<str> = []
     match value {
         .List { items } => {
-            for i in 0u64..std.buf.len<std.json.Value>(items) {
+            let n = std.buf.len<std.json.Value>(items)
+            let names: Vec<str> = Vec.with_capacity<str>(n)
+            for i in 0u64..n {
                 names.push(req_str(std.buf.get<std.json.Value>(items, i)))
             }
+            FontFamily { names }
         }
-        _ => names.push(req_str(value)),
+        _ => FontFamily { names: [req_str(value)] },
     }
-    FontFamily { names }
 }
 
 priv fn parse_font_weight_unchecked(value: std.json.Value) -> FontWeight {
     match value.as_f64() {
         .Some(n) => FontWeight { value: n },
-        .None => FontWeight { value: FontWeight.keyword(req_str(value)) ?? 400.0 },
+        .None => FontWeight { value: FontWeight.keyword(req_str_view(value)) ?? 400.0 },
     }
 }
 
@@ -488,16 +518,18 @@ priv fn parse_stroke_style_unchecked(value: std.json.Value) -> StrokeStyle {
         .Some(keyword) => return .Style { style: parse_line_style(keyword) },
         .None => {}
     }
-    let dash_array: Vec<Dimension> = []
-    match req_field(value, "dashArray") {
+    let dash_array: Vec<Dimension> = match req_field(value, "dashArray") {
         .List { items } => {
-            for i in 0u64..std.buf.len<std.json.Value>(items) {
-                dash_array.push(parse_dimension_unchecked(std.buf.get<std.json.Value>(items, i)))
+            let n = std.buf.len<std.json.Value>(items)
+            let out: Vec<Dimension> = Vec.with_capacity<Dimension>(n)
+            for i in 0u64..n {
+                out.push(parse_dimension_unchecked(std.buf.get<std.json.Value>(items, i)))
             }
+            out
         }
-        _ => {}
+        _ => [],
     }
-    let cap_str = req_str(req_field(value, "lineCap"))
+    let cap_str: view str = req_str_view(req_field(value, "lineCap"))
     let line_cap: LineCap = if cap_str == "round" {
         .Round
     } else if cap_str == "butt" {
@@ -540,33 +572,35 @@ priv fn parse_shadow_layer_unchecked(value: std.json.Value) -> ShadowLayer {
 }
 
 priv fn parse_shadow_unchecked(value: std.json.Value) -> Shadow {
-    let layers: Vec<ShadowLayer> = []
     match value {
         .List { items } => {
-            for i in 0u64..std.buf.len<std.json.Value>(items) {
+            let n = std.buf.len<std.json.Value>(items)
+            let layers: Vec<ShadowLayer> = Vec.with_capacity<ShadowLayer>(n)
+            for i in 0u64..n {
                 layers.push(parse_shadow_layer_unchecked(std.buf.get<std.json.Value>(items, i)))
             }
+            Shadow { layers }
         }
-        _ => layers.push(parse_shadow_layer_unchecked(value)),
+        _ => Shadow { layers: [parse_shadow_layer_unchecked(value)] },
     }
-    Shadow { layers }
 }
 
 priv fn parse_gradient_unchecked(value: std.json.Value) -> Gradient {
-    let stops: Vec<GradientStop> = []
     match value {
         .List { items } => {
-            for i in 0u64..std.buf.len<std.json.Value>(items) {
+            let n = std.buf.len<std.json.Value>(items)
+            let stops: Vec<GradientStop> = Vec.with_capacity<GradientStop>(n)
+            for i in 0u64..n {
                 let stop = std.buf.get<std.json.Value>(items, i)
                 stops.push(GradientStop {
                     color: parse_color_unchecked(req_field(stop, "color")),
                     position: std.f64.clamp(req_f64(req_field(stop, "position")), 0.0, 1.0),
                 })
             }
+            Gradient { stops }
         }
-        _ => {}
+        _ => Gradient { stops: [] },
     }
-    Gradient { stops }
 }
 
 priv fn parse_typography_unchecked(value: std.json.Value) -> Typography {
@@ -585,7 +619,7 @@ priv fn parse_typography_unchecked(value: std.json.Value) -> Typography {
 }
 
 priv fn parse_blur_unchecked(value: std.json.Value) -> Blur {
-    let k = req_str(req_field(value, "kind"))
+    let k: view str = req_str_view(req_field(value, "kind"))
     Blur {
         kind: if k == "layer" { .Layer } else { .Background },
         radius: parse_dimension_unchecked(req_field(value, "radius")),
