@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "2278416ca4f24ec6db8c3899e769c0bb30298f14",
+  "lastStableCommit": "5f9ed4d9f4344c6a9a3358754e5d284a5f24cea1",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "2278416ca4f24ec6db8c3899e769c0bb30298f14"
+      "lastStableCommit": "5f9ed4d9f4344c6a9a3358754e5d284a5f24cea1"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 28,
+  "nextExperimentIndex": 29,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -360,6 +360,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "2278416ca4f24ec6db8c3899e769c0bb30298f14"
+    },
+    {
+      "id": "7ca070d1-d5a7-4823-9ab0-29ab6fe554c2",
+      "index": 28,
+      "type": "hypothesis",
+      "name": "Move-Based flatten_sources_owned Eliminating Source Tree Clones",
+      "path": "2026-12-24-28-move-based-flatten-sources-owned-eliminating-source-tree-clones.json",
+      "startedAt": "2026-12-24T01:29:51Z",
+      "finishedAt": "2026-12-24T01:30:34Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "5f9ed4d9f4344c6a9a3358754e5d284a5f24cea1"
     }
   ]
 }

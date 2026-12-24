@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "id": "7ca070d1-d5a7-4823-9ab0-29ab6fe554c2",
+  "loopId": "6011c1a6-9d9c-476b-983d-91a4f8f4570f",
+  "index": 28,
+  "type": "hypothesis",
+  "name": "Move-Based flatten_sources_owned Eliminating Source Tree Clones",
+  "slug": "move-based-flatten-sources-owned-eliminating-source-tree-clones",
+  "path": "2026-12-24-28-move-based-flatten-sources-owned-eliminating-source-tree-clones.json",
+  "createdAt": "2026-12-24T01:29:51Z",
+  "startedAt": "2026-12-24T01:29:51Z",
+  "finishedAt": "2026-12-24T01:30:34Z",
+  "state": "done",
+  "status": "success",
+  "checkpointCommit": "386dba972783d9ebc3dafe42880e83bdeef4d0c0",
+  "resultCommit": "5f9ed4d9f4344c6a9a3358754e5d284a5f24cea1",
+  "repositories": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "checkpointCommit": "386dba972783d9ebc3dafe42880e83bdeef4d0c0",
+      "resultCommit": "5f9ed4d9f4344c6a9a3358754e5d284a5f24cea1",
+      "status": "success"
+    },
+    {
+      "name": "bjs",
+      "path": "../BJs",
+      "role": "referenced",
+      "checkpointCommit": "41ca39059e5da37213d43e6462e98ae79df6f67c",
+      "resultCommit": "",
+      "status": "unchanged"
+    }
+  ],
+  "repositoryCommits": [
+    {
+      "name": "main",
+      "path": ".",
+      "role": "main",
+      "commit": "5f9ed4d9f4344c6a9a3358754e5d284a5f24cea1"
+    }
+  ],
+  "atomicDiscipline": {
+    "oneHypothesisOnly": true,
+    "singleImplementationAttempt": true,
+    "noUnplannedFixesInsideExperiment": true,
+    "failedAttemptRequiresImmediateRevert": true,
+    "successfulAttemptRequiresCommitBeforeNextExperiment": true,
+    "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
+  },
+  "primaryTarget": "wasm/web with headed Playwright and WebGPU enabled",
+  "hypothesisMarkdown": "",
+  "measurementPlanMarkdown": "",
+  "expectedOutcomeMarkdown": "",
+  "diagnostics": {
+    "playwright": [],
+    "tinto": [],
+    "counters": [],
+    "artifacts": []
+  },
+  "measurements": [
+    {
+      "metric": "resolve_repeat_200",
+      "before": "8921 allocs, 2202992 B, 6282 copies",
+      "after": "7975 allocs, 2092168 B, 5336 copies",
+      "delta": "-946 allocs, -111 KB, -946 copies",
+      "source": "perf_memory_core"
+    },
+    {
+      "metric": "resolve_affected_200",
+      "before": "21500 allocs, 4345328 B, 15529 copies",
+      "after": "19608 allocs, 4123680 B, 13637 copies",
+      "delta": "-1892 allocs, -222 KB, -1892 copies",
+      "source": "perf_memory_core"
+    }
+  ],
+  "reportMarkdown": "",
+  "decisionMarkdown": "",
+  "notes": ""
+}
