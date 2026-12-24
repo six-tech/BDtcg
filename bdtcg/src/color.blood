@@ -601,37 +601,51 @@ pub fn Color.to_hex(me: Color) -> str {
     let r = std.f64.clamp(std.f64.round(rgb[0] * 255.0), 0.0, 255.0).to_u8()
     let g = std.f64.clamp(std.f64.round(rgb[1] * 255.0), 0.0, 255.0).to_u8()
     let b = std.f64.clamp(std.f64.round(rgb[2] * 255.0), 0.0, 255.0).to_u8()
-    let out = std.bytes.Bytes.with_capacity(7)
-    out.push_byte('#')
-    out.push_byte(hex_nibble(r >> 4))
-    out.push_byte(hex_nibble(r & 0x0f))
-    out.push_byte(hex_nibble(g >> 4))
-    out.push_byte(hex_nibble(g & 0x0f))
-    out.push_byte(hex_nibble(b >> 4))
-    out.push_byte(hex_nibble(b & 0x0f))
-    out.to_str() catch { std.Malformed { .. } => "#000000" }
+    let buf: [u8; 7] = [
+        '#',
+        hex_nibble(r >> 4),
+        hex_nibble(r & 0x0f),
+        hex_nibble(g >> 4),
+        hex_nibble(g & 0x0f),
+        hex_nibble(b >> 4),
+        hex_nibble(b & 0x0f),
+    ]
+    std.text.from_utf8_slice(buf) catch { std.Malformed { .. } => "#000000" }
 }
 
 /// Parses a 6-digit sRGB hex color (`#rrggbb`, any case) with alpha `1`.
 pub fn Color.from_hex(hex: str) -> Option<Color> {
-    if hex.len() != 7 || hex.byte(0) != '#' {
+    let raw: [u8] = hex
+    if raw.len() != 7 || raw[0] != '#' {
         return .None
     }
-    let .Some(r0) = hex_digit_value(hex.byte(1)) else { return .None }
-    let .Some(r1) = hex_digit_value(hex.byte(2)) else { return .None }
-    let .Some(g0) = hex_digit_value(hex.byte(3)) else { return .None }
-    let .Some(g1) = hex_digit_value(hex.byte(4)) else { return .None }
-    let .Some(b0) = hex_digit_value(hex.byte(5)) else { return .None }
-    let .Some(b1) = hex_digit_value(hex.byte(6)) else { return .None }
+    let .Some(r0) = hex_digit_value(raw[1]) else { return .None }
+    let .Some(r1) = hex_digit_value(raw[2]) else { return .None }
+    let .Some(g0) = hex_digit_value(raw[3]) else { return .None }
+    let .Some(g1) = hex_digit_value(raw[4]) else { return .None }
+    let .Some(b0) = hex_digit_value(raw[5]) else { return .None }
+    let .Some(b1) = hex_digit_value(raw[6]) else { return .None }
     let r = ((r0 << 4) | r1).to_f64() / 255.0
     let g = ((g0 << 4) | g1).to_f64() / 255.0
     let b = ((b0 << 4) | b1).to_f64() / 255.0
-    let lower_hex = std.text.ascii_lower_str(hex)
-    let base = Color.new(.Srgb, [r, g, b], 1.0)
+    let lower_buf: [u8; 7] = [
+        '#',
+        hex_nibble(r0),
+        hex_nibble(r1),
+        hex_nibble(g0),
+        hex_nibble(g1),
+        hex_nibble(b0),
+        hex_nibble(b1),
+    ]
+    let lower_hex = std.text.from_utf8_slice(lower_buf) catch { std.Malformed { .. } => "#000000" }
     .Some(Color {
-        color_space: base.color_space,
-        components: base.components,
-        alpha: base.alpha,
+        color_space: .Srgb,
+        components: [
+            .Number { value: r },
+            .Number { value: g },
+            .Number { value: b },
+        ],
+        alpha: 1.0,
         hex: .Some(move lower_hex),
     })
 }
