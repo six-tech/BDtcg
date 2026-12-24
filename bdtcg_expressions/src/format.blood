@@ -115,12 +115,16 @@ pub const JS_RESERVED_WORDS: [str; 48] = [
 
 /// Whether `name` is one of the 48 strict-mode ES module reserved words.
 pub fn is_js_reserved_word(name: str) -> bool {
-    for word in JS_RESERVED_WORDS {
-        if word == name {
-            return true
-        }
+    match name {
+        "arguments" | "await" | "break" | "case" | "catch" | "class" | "const" | "continue"
+        | "debugger" | "default" | "delete" | "do" | "else" | "enum" | "eval" | "export"
+        | "extends" | "false" | "finally" | "for" | "function" | "if" | "implements"
+        | "import" | "in" | "instanceof" | "interface" | "let" | "new" | "null" | "package"
+        | "private" | "protected" | "public" | "return" | "static" | "super" | "switch"
+        | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with"
+        | "yield" => true,
+        _ => false,
     }
-    false
 }
 
 /// Whether a module specifier is relative or absolute rather than bare.
@@ -166,6 +170,147 @@ priv fn declare_local_name(
     names.push(name.clone())
 }
 
+priv fn parse_expression_object_view(
+    resource: bdtcg.ResourceId,
+    path: str,
+    ext_val: view std.json.Value,
+) -> Expression needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    match ext_val {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            let js_idx: Option<u64> = .None
+            let ts_idx: Option<u64> = .None
+            let inputs_idx: Option<u64> = .None
+            let imports_idx: Option<u64> = .None
+            for i in 0u64..n {
+                let key = std.buf.get<str>(keys, i)
+                if key == "js" {
+                    js_idx = .Some(i)
+                } else if key == "ts" {
+                    ts_idx = .Some(i)
+                } else if key == "inputs" {
+                    inputs_idx = .Some(i)
+                } else if key == "imports" {
+                    imports_idx = .Some(i)
+                } else {
+                    fail expr_error(resource, path, "unknown expression member `$key`")
+                }
+            }
+            let (language, member, src_i): (ExpressionLanguage, str, u64) = match js_idx {
+                .Some(si) => {
+                    if ts_idx.is_some() {
+                        fail expr_error(resource, path, "an expression has either `js` or `ts`, not both")
+                    }
+                    (ExpressionLanguage.JavaScript, "js", si)
+                }
+                .None => match ts_idx {
+                    .Some(si) => (ExpressionLanguage.TypeScript, "ts", si),
+                    .None => fail expr_error(resource, path, "an expression needs `js` or `ts`"),
+                },
+            }
+            let source = match std.buf.get<std.json.Value>(values, src_i).as_str() {
+                .Some(s) => s,
+                .None => fail expr_error(resource, path, "`$member` must be a string"),
+            }
+            let names: Vec<str> = []
+            let inputs: Vec<(str, std.json.Value)> = []
+            match inputs_idx {
+                .None => {}
+                .Some(ii) => match std.buf.get<std.json.Value>(values, ii) {
+                    .Object { keys: ikeys, values: ivals } => {
+                        let m = std.num.min<u64>(std.buf.len<str>(ikeys), std.buf.len<std.json.Value>(ivals))
+                        inputs = Vec.with_capacity<(str, std.json.Value)>(m)
+                        for j in 0u64..m {
+                            let name = std.buf.get<str>(ikeys, j).clone()
+                            declare_local_name(mut names, resource, path, name, "`inputs`")?
+                            inputs.push((move name, std.buf.get<std.json.Value>(ivals, j).clone()))
+                        }
+                    }
+                    _ => fail expr_error(resource, path, "`inputs` must be an object"),
+                },
+            }
+            let imports: Vec<(str, ExpressionImport)> = match imports_idx {
+                .None => [],
+                .Some(mi) => parse_imports_value_view(resource, path, std.buf.get<std.json.Value>(values, mi), mut names, "tokens")?,
+            }
+            Expression {
+                language,
+                source,
+                inputs,
+                imports,
+            }
+        }
+        _ => fail expr_error(
+            resource,
+            path,
+            "`${bdtcg.EXPRESSION_EXTENSION}` must be an object",
+        ),
+    }
+}
+
+priv fn parse_imports_value_view(
+    resource: bdtcg.ResourceId,
+    path: str,
+    raw_imports: view std.json.Value,
+    mut names: Vec<str>,
+    owner_label: str,
+) -> Vec<(str, ExpressionImport)> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
+    match raw_imports {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(std.buf.len<str>(keys), std.buf.len<std.json.Value>(values))
+            let parsed: Vec<(str, ExpressionImport)> = Vec.with_capacity(n)
+            for i in 0u64..n {
+                let specifier = std.buf.get<str>(keys, i)
+                if specifier.is_empty() {
+                    fail expr_error(resource, path, "`imports`: a module specifier must not be empty")
+                }
+                if is_relative(specifier) {
+                    fail expr_error(
+                        resource,
+                        path,
+                        "`imports`: `$specifier` is relative; $owner_label import modules by bare specifier",
+                    )
+                }
+                let member = "`imports` `$specifier`"
+                let imported = std.buf.get<std.json.Value>(values, i)
+                let binding: ExpressionImport = match imported {
+                    .Str { value: ns } => {
+                        let ns_owned = ns.clone()
+                        declare_local_name(mut names, resource, path, ns_owned, member)?
+                        .Namespace { name: move ns_owned }
+                    }
+                    .List { items } => {
+                        let m = std.buf.len<std.json.Value>(items)
+                        let list: Vec<str> = Vec.with_capacity(m)
+                        for j in 0u64..m {
+                            let entry = std.buf.get<std.json.Value>(items, j)
+                            let name = match entry.as_str() {
+                                .Some(s) => s,
+                                .None => fail expr_error(
+                                    resource,
+                                    path,
+                                    "$member: imported names must be strings",
+                                ),
+                            }
+                            declare_local_name(mut names, resource, path, name, member)?
+                            list.push(name)
+                        }
+                        .Names { names: list }
+                    }
+                    _ => fail expr_error(
+                        resource,
+                        path,
+                        "$member must be an array of export names or a namespace name",
+                    ),
+                }
+                parsed.push((specifier.clone(), move binding))
+            }
+            parsed
+        }
+        _ => fail expr_error(resource, path, "`imports` must be an object"),
+    }
+}
+
 /// Parses and validates the token's expression when its `$extensions` object
 /// declares `dxn.dtcg.expressions`.
 pub fn token_expression(
@@ -173,67 +318,10 @@ pub fn token_expression(
     path: str,
     extensions: std.json.Value,
 ) -> Option<Expression> needs { bjs.TsCompiler } fails { bdtcg.DtcgError } {
-    let ext_val = match bdtcg.json_get_cloned(extensions, bdtcg.EXPRESSION_EXTENSION) {
-        .Some(v) => v,
-        .None => return .None,
+    let .Some(ext_val) = bdtcg.json_get_view(extensions, bdtcg.EXPRESSION_EXTENSION) else {
+        return .None
     }
-    let obj = match bdtcg.JsonObject.from_value(ext_val) {
-        .Some(o) => o,
-        .None => fail expr_error(
-            resource,
-            path,
-            "`${bdtcg.EXPRESSION_EXTENSION}` must be an object",
-        ),
-    }
-    for key in obj.keys {
-        if key != "js" && key != "ts" && key != "inputs" && key != "imports" {
-            fail expr_error(resource, path, "unknown expression member `$key`")
-        }
-    }
-    let js_opt = obj.get_cloned("js")
-    let ts_opt = obj.get_cloned("ts")
-    let (language, member, source_val) = match (js_opt, ts_opt) {
-        (.Some(_), .Some(_)) => fail expr_error(
-            resource,
-            path,
-            "an expression has either `js` or `ts`, not both",
-        ),
-        (.Some(src), .None) => (ExpressionLanguage.JavaScript, "js", src),
-        (.None, .Some(src)) => (ExpressionLanguage.TypeScript, "ts", src),
-        (.None, .None) => fail expr_error(resource, path, "an expression needs `js` or `ts`"),
-    }
-    let source = match source_val.as_str() {
-        .Some(s) => s,
-        .None => fail expr_error(resource, path, "`$member` must be a string"),
-    }
-    let names: Vec<str> = []
-    let inputs: Vec<(str, std.json.Value)> = []
-    match obj.get_cloned("inputs") {
-        .None => {}
-        .Some(raw_inputs) => match bdtcg.JsonObject.from_value(raw_inputs) {
-            .Some(inp_obj) => {
-                for i in 0u64..inp_obj.keys.len() {
-                    let name = inp_obj.keys[i]
-                    declare_local_name(mut names, resource, path, name, "`inputs`")?
-                    inputs.push((name.clone(), inp_obj.values[i].clone()))
-                }
-            }
-            .None => fail expr_error(resource, path, "`inputs` must be an object"),
-        },
-    }
-    let imports: Vec<(str, ExpressionImport)> = match obj.get_cloned("imports") {
-        .None => [],
-        .Some(raw_imports) => match bdtcg.JsonObject.from_value(raw_imports) {
-            .Some(imp_obj) => parse_imports(resource, path, imp_obj, mut names, "tokens")?,
-            .None => fail expr_error(resource, path, "`imports` must be an object"),
-        },
-    }
-    .Some(Expression {
-        language,
-        source,
-        inputs,
-        imports,
-    })
+    .Some(parse_expression_object_view(resource, path, ext_val)?)
 }
 
 /// Parses and validates an `imports` object, enforcing bare specifiers,
@@ -304,10 +392,5 @@ pub fn parse_token_expression_json(
     let ext_val = bdtcg.parse_json_last_wins(ext_json) catch {
         err => fail expr_error(resource, path, "invalid expression JSON: ${err.expected} at ${err.at}")
     }
-    let wrapped = bdtcg.JsonObject.with_capacity(1)
-    wrapped.insert(bdtcg.EXPRESSION_EXTENSION.clone(), move ext_val)
-    match token_expression(resource, path, wrapped.into_value())? {
-        .Some(expr) => expr,
-        .None => fail expr_error(resource, path, "missing expression extension"),
-    }
+    parse_expression_object_view(resource, path, ext_val)?
 }
