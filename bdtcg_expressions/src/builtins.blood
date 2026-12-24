@@ -159,17 +159,27 @@ pub fn color_module() -> NativeModule {
 }
 
 priv fn dimension_json(value: f64, unit: str) -> std.json.Value {
-    let obj = bdtcg.JsonObject.with_capacity(2)
-    obj.insert("value", bdtcg.json_number(value))
-    obj.insert("unit", bdtcg.json_str(unit.clone()))
-    obj.into_value()
+    let kbuf: buf<str> = std.buf.new<str>()
+    let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.buf.reserve<str>(mut kbuf, 2u64)
+    std.buf.reserve<std.json.Value>(mut vbuf, 2u64)
+    std.buf.push<str>(mut kbuf, "value")
+    std.buf.push<std.json.Value>(mut vbuf, bdtcg.json_number(value))
+    std.buf.push<str>(mut kbuf, "unit")
+    std.buf.push<std.json.Value>(mut vbuf, bdtcg.json_str(unit.clone()))
+    .Object { keys: kbuf, values: vbuf }
 }
 
 priv fn duration_json(value: f64, unit: str) -> std.json.Value {
-    let obj = bdtcg.JsonObject.with_capacity(2)
-    obj.insert("value", bdtcg.json_number(value))
-    obj.insert("unit", bdtcg.json_str(unit.clone()))
-    obj.into_value()
+    let kbuf: buf<str> = std.buf.new<str>()
+    let vbuf: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    std.buf.reserve<str>(mut kbuf, 2u64)
+    std.buf.reserve<std.json.Value>(mut vbuf, 2u64)
+    std.buf.push<str>(mut kbuf, "value")
+    std.buf.push<std.json.Value>(mut vbuf, bdtcg.json_number(value))
+    std.buf.push<str>(mut kbuf, "unit")
+    std.buf.push<std.json.Value>(mut vbuf, bdtcg.json_str(unit.clone()))
+    .Object { keys: kbuf, values: vbuf }
 }
 
 priv fn builtin_unit(args: [std.json.Value], index: u64, first: str, second: str) -> Result<str, NativeError> {
@@ -185,10 +195,13 @@ priv fn builtin_unit(args: [std.json.Value], index: u64, first: str, second: str
 }
 
 priv fn builtin_color(args: [std.json.Value], index: u64) -> Result<bdtcg.Color, NativeError> {
-    match native_arg_typed(args, index, "color") {
-        .Ok(.Color { value }) => .Ok(value),
-        .Ok(_) => .Err(.Type { message: "argument ${index + 1} is not a valid color" }),
-        .Err(err) => .Err(err.clone()),
+    if index >= args.len() {
+        return .Err(.Type { message: "argument ${index + 1} is not a valid color" })
+    }
+    try {
+        Result.Ok(bdtcg.Color.from_json(args[index])?)
+    } catch {
+        err => .Err(.Type { message: "argument ${index + 1} is not a valid color: ${err.to_str()}" }),
     }
 }
 
@@ -258,10 +271,11 @@ pub fn dispatch_builtin(op: BuiltinOp, args: [std.json.Value]) -> Result<std.jso
             .Ok(duration_json(v, u))
         }
         .ToPx => {
-            let dim = match native_arg_typed(args, 0, "dimension") {
-                .Ok(.Dimension { value }) => value,
-                .Ok(_) => return .Err(.Type { message: "argument 1 is not a valid dimension" }),
-                .Err(e) => return .Err(e.clone()),
+            if args.len() == 0u64 {
+                return .Err(.Type { message: "argument 1 is not a valid dimension" })
+            }
+            let dim = bdtcg.Dimension.from_json(args[0]) catch {
+                err => return .Err(.Type { message: "argument 1 is not a valid dimension: ${err.to_str()}" }),
             }
             let rem_base = match native_arg_f64(args, 1) {
                 .Ok(n) => n,
@@ -270,10 +284,11 @@ pub fn dispatch_builtin(op: BuiltinOp, args: [std.json.Value]) -> Result<std.jso
             .Ok(bdtcg.json_number(dim.to_px(rem_base)))
         }
         .ToMillis => {
-            let dur = match native_arg_typed(args, 0, "duration") {
-                .Ok(.Duration { value }) => value,
-                .Ok(_) => return .Err(.Type { message: "argument 1 is not a valid duration" }),
-                .Err(e) => return .Err(e.clone()),
+            if args.len() == 0u64 {
+                return .Err(.Type { message: "argument 1 is not a valid duration" })
+            }
+            let dur = bdtcg.Duration.from_json(args[0]) catch {
+                err => return .Err(.Type { message: "argument 1 is not a valid duration: ${err.to_str()}" }),
             }
             .Ok(bdtcg.json_number(dur.to_millis()))
         }
