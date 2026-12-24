@@ -96,7 +96,26 @@ pub fn SourceOccurrence.selected_origin(me: SourceOccurrence, parts: [str]) -> S
 
 /// Applies non-`$ref` sibling members of `reference` onto this occurrence's object.
 pub fn SourceOccurrence.overlay(move me: SourceOccurrence, reference: SourceOccurrence) -> SourceOccurrence fails { DtcgError } {
-    let target_obj = match JsonObject.from_value(me.value) {
+    if !me.value.is_object() {
+        fail invalid_document(me.resource, "reference target must be an object")
+    }
+    let has_overrides: bool = match reference.value {
+        .Object { keys, .. } => {
+            let n = std.buf.len<str>(keys)
+            for i in 0u64..n {
+                if std.buf.get<str>(keys, i) != r"$ref" {
+                    break true
+                }
+            } else {
+                false
+            }
+        }
+        _ => fail invalid_document(reference.resource, "reference object must be an object"),
+    }
+    if !has_overrides {
+        return move me
+    }
+    let target_obj = match json_object_from_owned(move me.value) {
         .Some(obj) => obj,
         .None => fail invalid_document(me.resource, "reference target must be an object"),
     }
