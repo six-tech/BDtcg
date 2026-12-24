@@ -11,13 +11,13 @@
   "status": "",
   "createdAt": "2026-12-24T01:04:55Z",
   "finishedAt": null,
-  "lastStableCommit": "8ed81aff487202b0342ba59b4748dcbbe9c4c264",
+  "lastStableCommit": "f10486b3a9b468b15730ac8ce8be3c3c5e8d5958",
   "repositories": [
     {
       "name": "main",
       "path": ".",
       "role": "main",
-      "lastStableCommit": "8ed81aff487202b0342ba59b4748dcbbe9c4c264"
+      "lastStableCommit": "f10486b3a9b468b15730ac8ce8be3c3c5e8d5958"
     },
     {
       "name": "bjs",
@@ -35,7 +35,7 @@
     "rule": "Run exactly the printed hypothesis. If the attempted change fails, degrades, or suggests a different fix, revert to the checkpoint and finish this experiment as failure. Start a new experiment for the next idea."
   },
   "currentExperimentId": null,
-  "nextExperimentIndex": 42,
+  "nextExperimentIndex": 43,
   "experiments": [
     {
       "id": "1ec2602b-a926-42af-bd95-c2bc4c197be9",
@@ -528,6 +528,18 @@
       "state": "done",
       "status": "success",
       "resultCommit": "8ed81aff487202b0342ba59b4748dcbbe9c4c264"
+    },
+    {
+      "id": "4ffaabd6-6e22-4853-985f-eda09359af04",
+      "index": 42,
+      "type": "hypothesis",
+      "name": "Eliminate Duplicate Discovery and Flatten in resolve_with_expressions",
+      "path": "2026-12-24-42-eliminate-duplicate-discovery-and-flatten-in-resolve-with-expressions.json",
+      "startedAt": "2026-12-24T01:51:53Z",
+      "finishedAt": "2026-12-24T01:55:43Z",
+      "state": "done",
+      "status": "success",
+      "resultCommit": "f10486b3a9b468b15730ac8ce8be3c3c5e8d5958"
     }
   ]
 }
